@@ -19,6 +19,17 @@ receive the installed launcher's arguments. The checks cover direct launches,
 unknown and missing vendors, text, JSON, ordered events, model and effort
 selection, native usage, failure exits, missing terminal records, local session
 handoff, external history and list/forget commands.
+The installed `h-agent serve` is also started on a random loopback port with
+generated bearer tokens for two scopes, a temporary home and the fake CLIs
+(`rest-session-check`, standard library only). It checks that liveness is the
+only public route; that a named conversation created with Claude keeps its
+exchange across a service restart and a switch to Codex, then Grok, with
+`history_turns_included` of 0, 1 and 2 and the earlier exchange present in what
+the fake CLI received; that `history_turns=0` skips recall; that another scope
+sees none of the sessions or jobs and cannot forget them; that list and forget
+affect only the caller's scope; and that service conversations stay out of the
+standalone CLI namespace. The service process group is killed on every exit,
+including failure.
 The harness checks that no Redis command ran. It needs no login, model,
 Redis instance or SDK. Run `make test` for the rest of the offline suite.
 

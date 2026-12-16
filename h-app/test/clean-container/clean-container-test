@@ -168,6 +168,11 @@ h-agent session forget research
 test -z "$(h-agent session list)"
 ok 'list and forget local sessions'
 
+# --- installed REST service --------------------------------------------------
+FAKE_CLI_STDIN_LOG="$tmp/fake-stdin.log" "$here/rest-session-check" "$prefix/bin/h-agent" "$tmp/work" \
+    >"$tmp/rest.out" 2>"$tmp/rest.err" || fail 'installed REST session check' "$(cat "$tmp/rest.out" "$tmp/rest.err")"
+while IFS= read -r line; do ok "REST: ${line#ok - }"; done <"$tmp/rest.out"
+
 [ ! -e "$tmp/redis-called" ] || fail 'standalone run touched Redis' "$(cat "$tmp/redis-called")"
 ok 'no Redis access'
 printf '\n%s passed\n' "$pass"

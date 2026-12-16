@@ -2,7 +2,8 @@
 # Fake native vendor CLI. Install it under the names claude, codex, agy and
 # grok; the invoked name picks the vendor. It never touches the network and
 # needs no credentials. Each call appends its argv as a JSON array to
-# $FAKE_CLI_LOG. FAKE_SCENARIO selects the behaviour:
+# $FAKE_CLI_LOG; with FAKE_CLI_STDIN_LOG set it also keeps headless stdin.
+# FAKE_SCENARIO selects the behaviour:
 #   ok (default)  valid vendor output with a terminal record
 #   no-terminal   events but no terminal record, exit 0
 #   exit-error    valid output, then nonzero exit
@@ -46,6 +47,10 @@ if [ "$headless" = 0 ]; then
     exit 0
 fi
 echo "fake-$vendor diagnostic noise" >&2
+# Opt-in: keep what the launcher sent on stdin so tests can inspect rendered history.
+if [ -n "${FAKE_CLI_STDIN_LOG:-}" ] && [ ! -t 0 ]; then
+    jq -Rs -c --arg v "$vendor" '{vendor:$v,stdin:.}' >>"$FAKE_CLI_STDIN_LOG"
+fi
 
 emit() { printf '%s\n' "$1"; }
 case "$vendor:$mode" in
