@@ -33,7 +33,8 @@ ha_read_profiles() {
                 all(.[]; only(["model","effort"]) and (.model | scalar_id) and
                     (if has("effort") then .effort | level($cli) else true end)));
         def profile:
-            only(["effort","vendors","claude_tools","mcp_servers"]) and
+            only(["effort","vendors","toolset","claude_tools","mcp_servers"]) and
+            (if has("toolset") then .toolset == "lean" or .toolset == "full" else true end) and
             (if has("effort") then .effort | level("common") else true end) and
             (if has("vendors") then .vendors | vendors else true end) and
             (if has("claude_tools") then .claude_tools |
@@ -82,7 +83,8 @@ ha_resolve_tuning() {
     local native_model="" native_effort=0 native_tools=0 native_mcp=0
     model=""
     effort=high
-    tools="Bash Read Write Edit Glob Grep"
+    toolset=lean
+    tools=Bash
     profile_mcp=null
     resume=${AGENT_RESUME:-0}
     case "$resume" in
@@ -134,6 +136,7 @@ ha_resolve_tuning() {
             {model: $id,
              effort: (($local | map(select(.model == $id))[0].effort) // $p.effort //
                       ($base | map(select(.model == $id))[0].effort) // "high"),
+             toolset: ($p.toolset // "lean"),
              tools: ($p.claude_tools | if . then join(" ") else null end),
              mcp: $p.mcp_servers}' <<<"$config") || {
             echo 'error: unknown AGENT_PROFILE. Run h-agent profile list.' >&2
@@ -141,6 +144,8 @@ ha_resolve_tuning() {
         }
         model=$(jq -r '.model // empty' <<<"$selected")
         effort=$(jq -r '.effort' <<<"$selected")
+        toolset=$(jq -r '.toolset' <<<"$selected")
+        if [ "$toolset" = full ]; then tools="Bash Read Write Edit Glob Grep"; fi
         tools=$(jq -r --arg default "$tools" '.tools // $default' <<<"$selected")
         profile_mcp=$(jq -c '.mcp' <<<"$selected")
     fi

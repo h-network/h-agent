@@ -13,10 +13,11 @@
 
 # h-agent
 
-`h-agent` launches Claude Code, Codex, agy or [Grok Build](https://github.com/xai-org/grok-build) with consistent unattended-mode
-flags. It selects a vendor account and tuning profile independently, captures
-commands to a local log, forks sessions and can point Claude Code at a local
-inference endpoint.
+`h-agent` gives Claude Code, Codex, agy and [Grok Build](https://github.com/xai-org/grok-build)
+one command line. Launch the native CLI, [run a single turn](docs/run.md)
+or [serve authenticated jobs with shared conversation history](docs/middleware.md).
+The defaults keep a small shell-based tool set. A named profile can opt into
+more tools. Accounts select logins independently of profiles.
 
 The wrapper is standalone: it does not create a user, change identity, or
 assume a particular username or home path. The selected CLI runs as the caller
@@ -74,7 +75,9 @@ curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/main/install.sh |
 
 Set `H_AGENT_VERSION` to install another Git ref, `H_AGENT_REPOSITORY` to use a
 fork, or `H_AGENT_INSTALL_URL` to download `h-agent` itself from a custom URL.
-`seedAccount`, `h-agent-tuning.sh`, `seedProfile`, `setupConfigDir`, their shared library and `h-agent-capture`
+The `h-agent-lean-*.sh` helpers and `h_agent/` Python modules must be available
+beside the launcher. `seedAccount`, `h-agent-tuning.sh`, `seedProfile`,
+`setupConfigDir`, their shared library and `h-agent-capture`
 download as siblings of that URL by default (same directory, their own
 filenames). Override them individually with `H_AGENT_SEEDACCOUNT_URL`,
 `H_AGENT_TUNING_URL`, `H_AGENT_SEEDPROFILE_URL`,
@@ -112,9 +115,10 @@ package, for example:
 make install DESTDIR=/tmp/package-root PREFIX=/usr
 ```
 
-The target machine must provide Bash 4 or newer. A Makefile installation does
-not install the agent CLIs; use the one-line installer above or provide a
-supported CLI on `PATH`.
+Provide Bash 4+ and a supported CLI on `PATH` when installing with Make.
+Direct launch stays in Bash. Profiles and the shared MCP registry use `jq`.
+`run` adds Python 3.10+ with its standard library. Only `serve` requires
+h-sessions and Redis with JSON and Search. No mode needs a vendor SDK.
 
 ## Use
 
@@ -124,6 +128,11 @@ h-agent claude --resume
 h-agent agy
 h-agent codex
 h-agent grok
+h-agent run claude "Summarize this repository"
+h-agent run codex --json "Which tests cover the installer?"
+printf '%s\n' 'Explain the build' | h-agent run agy --stream -
+h-agent run grok --effort low "List the entry points"
+h-agent serve --help
 h-agent account prepare claude work
 h-agent account login claude work
 h-agent account status claude work
@@ -144,9 +153,13 @@ h-agent --log claude            # only claude's entries
 h-agent --help
 ```
 
-Approval prompts are skipped by default. This is intended for externally
-sandboxed environments. Set `AGENT_SKIP_PERMISSIONS=0` when that is not
-appropriate.
+Direct launches and `run` skip approval prompts by default for use in
+externally sandboxed environments. Set `AGENT_SKIP_PERMISSIONS=0` to keep
+vendor approval settings. `serve` defaults to 0 and requires explicit
+launch authorization and an operator-selected workspace.
+
+See [one-shot output and lean defaults](docs/run.md), [offline tests and
+vLLM](docs/clean-container.md) and [verification results](docs/verification.md).
 
 All configuration is supplied at runtime, so the same installation works for
 any account and home directory:
@@ -157,7 +170,9 @@ any account and home directory:
 - `AGENT_MODEL` selects a model for this run. An empty value leaves the choice to the CLI.
 - `AGENT_RESUME=1` continues the latest native session. The default adds no resume argument.
 - `AGENT_SKIP_PERMISSIONS`: `1` to add unattended-mode flags (default), `0` not to
-- `AGENT_CLAUDE_TOOLS`: space-separated Claude tool list; empty means unrestricted
+- `AGENT_CLAUDE_TOOLS` selects Claude built-ins. The default is `Bash`.
+  Supply a space-separated list, `none` for no built-ins or an empty string
+  for Claude's native defaults.
 - `AGENT_IDLE_COMPACTION`: `0` (default) turns claude's idle compaction off for the launch, `1` leaves it on; passed via `--settings`, so it beats `settings.json`
 - `AGENT_EFFORT` sets reasoning effort for all four CLIs. It defaults to `high`. An empty value uses the CLI's default. Claude and agy take `--effort`, Codex takes a `-c model_reasoning_effort` override and Grok takes `--reasoning-effort`. Supported values depend on the selected model.
 - `AGENT_PROVIDER_URL`: local endpoint URL (Claude only)
@@ -205,8 +220,9 @@ h-agent --log grok
 
 The launcher passes through [Grok's native output](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/14-headless-mode.md),
 stdin and exit status. `json` returns a single object. `streaming-json` emits
-one event per line. Grok's default launcher flags are `--always-approve` and
-`--reasoning-effort high`. An explicit `--permission-mode`, `--effort` or
+one event per line. Grok's default launcher flags include `--always-approve`,
+`--reasoning-effort high` and [lean tool controls](docs/grok-adapter.md).
+An explicit `--permission-mode`, `--effort` or
 `--reasoning-effort` takes precedence over the corresponding default.
 `AGENT_SKIP_PERMISSIONS=0` leaves approvals to Grok. The launcher leaves
 Grok's sandbox settings alone. Use `AGENT_EFFORT=''` for a model that

@@ -9,6 +9,9 @@ all:
 
 install:
 	install -d "$(DESTDIR)$(bindir)"
+	install -d "$(DESTDIR)$(bindir)/h_agent"
+	install -m 0644 h-app/h_agent/*.py "$(DESTDIR)$(bindir)/h_agent/"
+	install -m 0644 h-app/h-agent-lean-*.sh "$(DESTDIR)$(bindir)/"
 	install -m 0755 h-app/h-agent "$(DESTDIR)$(bindir)/h-agent"
 	install -m 0755 h-app/seedAccount "$(DESTDIR)$(bindir)/seedAccount"
 	install -m 0755 h-app/h-agent-tuning.sh "$(DESTDIR)$(bindir)/h-agent-tuning.sh"
@@ -18,6 +21,9 @@ install:
 	install -m 0755 h-app/h-agent-capture "$(DESTDIR)$(bindir)/h-agent-capture"
 
 uninstall:
+	rm -f $(foreach file,$(wildcard h-app/h_agent/*.py),"$(DESTDIR)$(bindir)/h_agent/$(notdir $(file))")
+	-rmdir "$(DESTDIR)$(bindir)/h_agent"
+	rm -f $(foreach file,$(wildcard h-app/h-agent-lean-*.sh),"$(DESTDIR)$(bindir)/$(notdir $(file))")
 	rm -f "$(DESTDIR)$(bindir)/h-agent"
 	rm -f "$(DESTDIR)$(bindir)/seedAccount"
 	rm -f "$(DESTDIR)$(bindir)/h-agent-tuning.sh"
@@ -35,3 +41,5 @@ test:
 	./h-app/test/profile-test
 	./h-app/test/accounts-test
 	./h-app/test/tuning-test
+	PYTHONPATH=h-app python3 -B -m unittest discover -s h-app/test -p 'test_*.py'
+	./h-app/test/clean-container/run.sh --host

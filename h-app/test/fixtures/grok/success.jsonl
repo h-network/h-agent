@@ -1,0 +1,10 @@
+{"type":"thought","data":"Looking at the request."}
+{"type":"text","data":"Let me check."}
+{"type":"tool_call","toolCallId":"call_1","title":"Run","kind":"execute","status":"in_progress","toolName":"run_terminal_cmd","rawInput":{"command":"echo secret-token"},"content":[],"locations":[]}
+{"type":"tool_call_update","toolCallId":"call_1","status":"in_progress","content":[],"locations":[]}
+{"type":"tool_call_update","toolCallId":"call_1","status":"completed","content":[],"rawOutput":{"stdout":"secret-token"},"locations":[]}
+{"type":"usage","messageId":"resp_1","stopReason":"tool_use","usage":{"input_tokens":600,"output_tokens":20,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"reasoning_tokens":0},"signature":"sig-abc"}
+{"type":"text","data":"The answer "}
+{"type":"text","data":"is 42."}
+{"type":"usage","messageId":"resp_2","stopReason":"end_turn","usage":{"input_tokens":212,"output_tokens":25,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"reasoning_tokens":0},"signature":"sig-def"}
+{"type":"end","stopReason":"end_turn","sessionId":"sess-1","requestId":"req-1","usage":{"input_tokens":812,"output_tokens":45,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"reasoning_tokens":0,"total_tokens":857},"num_turns":2,"modelUsage":{"grok-4.6":{"inputTokens":812,"outputTokens":45,"modelCalls":2,"costUSD":0.001}},"total_cost_usd":0.001}

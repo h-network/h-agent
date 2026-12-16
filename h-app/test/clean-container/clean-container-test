@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# Clean-install test for h-agent. Runs inside the container (see Dockerfile) or
+# directly on a host (see run.sh --host). Installs the checkout with make
+# install into a temporary prefix, then drives the installed launcher against
+# fake native CLIs. No Redis, network, credentials or real vendor CLI is used.
+#
+#   KEEP_TMP=1     keep the temporary directory for inspection
+set -euo pipefail
+
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+checkout=${H_AGENT_CHECKOUT:-$(CDPATH='' cd -- "$here/../../.." && pwd)}
+tmp=$(mktemp -d)
+if [ "${KEEP_TMP:-0}" = 1 ]; then echo "tmp: $tmp"; else trap 'rm -rf "$tmp"' EXIT; fi
+
+for tool in make jq python3 bash install; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "missing required tool: $tool" >&2; exit 2; }
+done
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' \
+    || { echo 'Python 3.10 or newer is required' >&2; exit 2; }
+
+# Isolated environment: scrub everything that could reach a real account.
+for v in $(compgen -e | grep -E '^(AGENT_|H_AGENT_|ANTHROPIC_|OPENAI_|XAI_|GROK_|GEMINI_|CODEX_|CLAUDE_|REDIS)' || true); do
+    unset "$v"
+done
+export HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/home/.config" XDG_DATA_HOME="$tmp/home/.local/share"
+export AGENT_MCP_FILE="$tmp/mcp.json" AGENT_CAPTURE=0
+export FAKE_CLI_LOG="$tmp/fake.log"
+mkdir -p "$HOME" "$tmp/work" "$tmp/fakebin"
+prefix="$tmp/prefix"
+
+pass=0
+ok()   { pass=$((pass + 1)); printf 'ok - %s\n' "$1"; }
+fail() { printf 'not ok - %s\n' "$1" >&2; [ -n "${2:-}" ] && printf '%s\n' "$2" | sed 's/^/    /' >&2; exit 1; }
+
+# --- install -----------------------------------------------------------------
+make -C "$checkout" install PREFIX="$prefix" >"$tmp/install.out" 2>&1 \
+    || fail 'make install' "$(cat "$tmp/install.out")"
+for f in h-agent seedAccount h-agent-tuning.sh seedProfile setupConfigDir \
+         h-agent-profile-lib.sh h-agent-capture; do
+    [ -x "$prefix/bin/$f" ] || fail "installed file missing: $f"
+done
+ok 'make install to a temporary prefix'
+
+for v in claude codex agy grok; do ln -s "$here/fixtures/fake-cli" "$tmp/fakebin/$v"; done
+# Installed bin first so the test cannot pick up a shared install.
+export PATH="$prefix/bin:$tmp/fakebin:/usr/local/bin:/usr/bin:/bin"
+[ "$(command -v h-agent)" = "$prefix/bin/h-agent" ] || fail 'h-agent does not resolve to the temporary prefix'
+# Redis tripwires shadow any real client or server; standalone use must not call them.
+for r in redis-server redis-cli; do
+    printf '#!/bin/sh\necho "%s called" >>"%s/redis-called"\nexit 1\n' "$r" "$tmp" >"$tmp/fakebin/$r"
+    chmod +x "$tmp/fakebin/$r"
+done
+cd "$tmp/work"
+fake_calls() { cat "$FAKE_CLI_LOG" 2>/dev/null || true; }
+reset_log() { : >"$FAKE_CLI_LOG"; }
+
+# --- help --------------------------------------------------------------------
+help=$(h-agent --help) || fail 'installed --help exits nonzero'
+grep -Fq h-agent <<<"$help" || fail 'help does not mention h-agent'
+ok 'installed help'
+
+# --- direct launcher ---------------------------------------------------------
+for v in claude codex agy grok; do
+    reset_log
+    h-agent "$v" -p "direct prompt" >"$tmp/out" 2>"$tmp/err" || fail "direct launcher $v" "$(cat "$tmp/err")"
+    n=$(jq -s --arg v "$v" '[.[] | select(.[0]==$v and (index("direct prompt")!=null))] | length' "$FAKE_CLI_LOG")
+    [ "$n" = 1 ] || fail "direct launcher $v did not pass the prompt through once" "$(fake_calls)"
+done
+ok 'direct launcher passes native arguments to claude, codex, agy and grok'
+
+status=0
+h-agent no-such-vendor >/dev/null 2>"$tmp/err" || status=$?
+[ "$status" = 2 ] || fail "unknown vendor exit status is $status, expected 2"
+ok 'unknown vendor is rejected'
+
+status=0
+PATH="$prefix/bin:/usr/bin:/bin" h-agent grok >/dev/null 2>"$tmp/err" || status=$?
+[ "$status" = 127 ] || fail "missing native CLI exit status is $status, expected 127"
+ok 'missing native CLI exits 127'
+
+# --- h-agent run -------------------------------------------------------------
+# Native raw usage each fake CLI reports on success.
+usage_of() {
+    case "$1" in
+        claude) echo '{"input_tokens":11,"cache_read_input_tokens":7,"output_tokens":3}' ;;
+        codex)  echo '{"input_tokens":1250,"cached_input_tokens":800,"output_tokens":32}' ;;
+        agy)    echo '{"input_tokens":20,"output_tokens":4,"thinking_tokens":2,"cache_read_tokens":9}' ;;
+        grok)   echo '{"inputTokens":30,"outputTokens":5}' ;;
+    esac
+}
+
+terminal_count() { jq -s '[.[] | select(.type=="run.completed" or .type=="run.failed" or .type=="run.cancelled")] | length' <<<"$1"; }
+
+for v in claude codex agy grok; do
+    # plain text: only the final answer
+    reset_log
+    out=$(h-agent run "$v" "say hi" 2>"$tmp/err") || fail "run $v (text)" "$(cat "$tmp/err")"
+    [ "$out" = 'fake answer' ] || fail "run $v text output was: $out"
+    ok "run $v: plain text is the final answer only"
+
+    # --json: one record, raw usage unchanged
+    reset_log
+    out=$(h-agent run "$v" --json "say hi" 2>"$tmp/err") || fail "run $v --json" "$(cat "$tmp/err")"
+    jq -e . >/dev/null <<<"$out" || fail "run $v --json is not one JSON document" "$out"
+    [ "$(jq -s length <<<"$out")" = 1 ] || fail "run $v --json emitted more than one record" "$out"
+    jq -e --arg v "$v" --argjson u "$(usage_of "$v")" \
+        '.provider==$v and .status=="completed" and .response=="fake answer" and .usage==$u and (.run_id|type=="string")' \
+        <<<"$out" >/dev/null || fail "run $v --json record" "$out"
+    grep -q 'diagnostic noise' <<<"$out" && fail "run $v --json leaked stderr onto stdout"
+    ok "run $v --json: completed, native usage unchanged"
+
+    # --stream: ordered events, exactly one terminal outcome, last
+    reset_log
+    out=$(h-agent run "$v" --stream "say hi" 2>"$tmp/err") || fail "run $v --stream" "$(cat "$tmp/err")"
+    [ "$(terminal_count "$out")" = 1 ] || fail "run $v --stream terminal count" "$out"
+    jq -s -e --arg v "$v" --argjson u "$(usage_of "$v")" '
+        (map(.sequence) as $s | $s == ($s | sort) and ($s | unique | length) == ($s | length))
+        and (map(.run_id) | unique | length == 1)
+        and (.[-1].type=="run.completed" and .[-1].usage==$u and .[-1].response=="fake answer" and .[-1].provider==$v)' \
+        <<<"$out" >/dev/null || fail "run $v --stream events" "$out"
+    ok "run $v --stream: ordered events, one terminal, native usage unchanged"
+
+    # --model / --effort translation
+    reset_log
+    h-agent run "$v" --json --model test-model --effort low "say hi" >/dev/null 2>"$tmp/err" \
+        || fail "run $v --model --effort" "$(cat "$tmp/err")"
+    jq -s -e 'map(join(" ")) | any(test("test-model") and test("low"))' "$FAKE_CLI_LOG" >/dev/null \
+        || fail "run $v did not forward model and effort" "$(fake_calls)"
+    ok "run $v: --model and --effort reach the native CLI"
+
+    # failures: no terminal record, nonzero exit
+    for sc in no-terminal exit-error; do
+        reset_log
+        status=0
+        out=$(FAKE_SCENARIO=$sc h-agent run "$v" --stream "say hi" 2>/dev/null) || status=$?
+        [ "$status" != 0 ] || fail "run $v $sc exited 0"
+        [ "$(terminal_count "$out")" = 1 ] || fail "run $v $sc terminal count" "$out"
+        jq -s -e '.[-1].type=="run.failed"' <<<"$out" >/dev/null || fail "run $v $sc was not run.failed" "$out"
+    done
+    ok "run $v: missing terminal record or nonzero exit yields one run.failed and a nonzero status"
+done
+
+# Vendor-declared failure keeps native usage.
+status=0
+out=$(FAKE_SCENARIO=vendor-error h-agent run codex --stream "say hi" 2>/dev/null) || status=$?
+[ "$status" != 0 ] || fail 'codex turn.failed exited 0'
+jq -s -e '[.[]|select(.type=="run.completed")]|length==0' <<<"$out" >/dev/null || fail 'codex turn.failed reported completed' "$out"
+jq -s -e '.[-1].type=="run.failed" and .[-1].usage=={"input_tokens":5,"cached_input_tokens":2,"output_tokens":0}' \
+    <<<"$out" >/dev/null || fail 'codex turn.failed lost native usage' "$out"
+ok 'codex turn.failed is run.failed with native usage preserved'
+
+[ ! -e "$tmp/redis-called" ] || fail 'standalone run touched Redis' "$(cat "$tmp/redis-called")"
+ok 'no Redis access'
+printf '\n%s passed\n' "$pass"

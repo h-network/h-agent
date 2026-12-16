@@ -525,6 +525,19 @@ download_verified "$seedprofile_url" "$tmpdir/seedProfile"
 download_verified "$setupconfigdir_url" "$tmpdir/setupConfigDir"
 download_verified "$profilelib_url" "$tmpdir/h-agent-profile-lib.sh"
 download_verified "$capture_url" "$tmpdir/h-agent-capture"
+for vendor in claude codex agy grok; do
+    script=h-agent-lean-$vendor.sh
+    download_verified "$base_download_url/$script" "$tmpdir/$script"
+done
+mkdir -p "$tmpdir/h_agent"
+for module in __init__ __main__ runner claude codex agy grok server jobs worker sessions; do
+    file=h_agent/$module.py
+    download_file "$base_download_url/$file" "$tmpdir/$file"
+    if [ ! -s "$tmpdir/$file" ] || ! head -n 1 "$tmpdir/$file" | grep -q '^# SPDX-License-Identifier:'; then
+        echo "error: unexpected download for $file" >&2
+        exit 1
+    fi
+done
 
 cli_ok=()
 cli_failed=()
@@ -541,6 +554,9 @@ if [ -z "$destdir" ] && [ "${H_AGENT_SEED_CONFIG:-1}" = 1 ]; then
 fi
 
 install -d "$bindir"
+install -d "$bindir/h_agent"
+install -m 0644 "$tmpdir"/h_agent/*.py "$bindir/h_agent/"
+install -m 0644 "$tmpdir"/h-agent-lean-*.sh "$bindir/"
 install -m 0755 "$download" "$bindir/h-agent"
 install -m 0755 "$tmpdir/seedAccount" "$bindir/seedAccount"
 install -m 0755 "$tmpdir/h-agent-tuning.sh" "$bindir/h-agent-tuning.sh"
