@@ -87,7 +87,8 @@ explicit and stdin-only. Choose the output independently with `--json`,
 and optional history limits. If present, `history` must be an oldest-first
 array of complete user/assistant pairs with string `content`. An assistant
 message can include `completed_at` in UTC, formatted as `YYYY-MM-DDTHH:MM:SSZ`
-with optional fractional seconds. An age filter requires it on every pair.
+with an optional fraction of one to six digits before `Z`. An age filter
+requires it on every pair.
 Duplicate JSON keys, unknown fields, mixed sources (even `--session` plus
 `history: []`) and invalid roles or limits fail before a CLI starts.
 
@@ -103,8 +104,10 @@ Current user message
 What codeword did I ask you to remember?
 ```
 
-Continuation lines are quoted with `> `. If no pair qualifies, only the
-original prompt is sent. Quoted text remains user-supplied input.
+History line breaks, including Unicode line and paragraph separators, become
+a newline followed by `> `. The byte budget counts this rendered text.
+The current prompt keeps its original line breaks. If no pair qualifies,
+only the original prompt is sent. Quoted text remains user-supplied input.
 
 The calling application is the only writer for external history. For
 example, h-mesh resolves agent identity, workspace and authorized context,
