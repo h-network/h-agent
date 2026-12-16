@@ -100,7 +100,7 @@ profile selection, ordinary launches keep their built-in defaults.
         "codex": [{"model": "gpt-5.5", "effort": "medium"}]
       }
     },
-    "quick": {"effort": "low"},
+    "quick": {"effort": "low", "history_turns": 2, "history_age": "2h", "history_budget_bytes": 16384},
     "with-docs": {"mcp_servers": ["docs"]},
     "offline-tools": {"mcp_servers": []}
   }
@@ -153,6 +153,21 @@ automatically retries a failed request on another model, vendor or account.
 The vendor validates model availability and the effort levels it supports.
 `AGENT_SKIP_PERMISSIONS`, `AGENT_CAPTURE`, `AGENT_IDLE_COMPACTION` and
 `AGENT_MCP` remain operator settings outside the profile.
+
+### History limits
+
+The `quick` profile above selects at most two complete exchanges from the
+last two hours within 16 KiB of rendered dialogue. All three fields are
+optional. Selecting a profile alone never creates a session.
+
+```sh
+h-agent run claude --profile quick --session review "Explain the failure"
+h-agent run codex --profile quick --session review --history-turns 0 "Check independently"
+```
+
+Explicit flags override JSON input values, then the selected profile, then
+defaults. The second call saves the new exchange while skipping recall.
+See [history settings and units](sessions.md#limit-the-context).
 
 ### Select MCP servers
 
@@ -216,4 +231,5 @@ native history inspection and purge, and its rollback path has been tested.
 
 This is the standalone h-agent interface for [issue #4](https://github.com/h-network/h-agent/issues/4).
 h-mesh caller changes are separate. For a fresh turn use [`h-agent run`](run.md).
-For conversation continuity across providers use [`h-agent serve`](middleware.md).
+For conversation continuity across providers use [`--session`](sessions.md)
+or [`h-agent serve`](middleware.md).

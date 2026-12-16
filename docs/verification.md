@@ -62,11 +62,9 @@ records](vllm-usage.json) preserve the provider's fields. A separate
 streaming run with the new 4,096-token local output default completed
 successfully. Hosted runs keep their previous output settings.
 
-We also submitted two requests to the HTTP service with the same scope
-and chat. Between the requests we restarted the service and changed the
-workspace and Claude home. The model recalled a fresh random codeword
-exactly, with tools disabled. After reconnecting to both event streams,
-the session store contained exactly the original four messages.
+The earlier Redis-backed draft also passed a two-request HTTP check
+across a process restart. See the [current file-based checks](#reproducible-checks)
+below for the replacement implementation.
 
 ## A real tool round trip
 
@@ -98,14 +96,20 @@ h-agent grok mcp remove --scope user NAME
 - `make test` runs the shell suites, adapter and HTTP tests, followed by
   the [temporary installation checks](clean-container.md). CI also builds
   a non-root Debian container and runs the installation checks offline.
-- The [Redis integration test](middleware.md#test-against-disposable-redis)
-  used Redis 8.0.2 with JSON and Search, h-sessions from `d4dba0f` and
-  fake vendor executables. All 12 cross-vendor handoffs and four
+- The [local handoff test](../h-app/test/test_handoff.py) uses the real HTTP
+  service with fake vendor executables. All 12 cross-vendor handoffs and four
   same-vendor controls recalled the correct marker after a process restart.
   History contained exactly two user and two assistant messages per chat
-  after replay. The suite also checked tenant and chat separation,
-  concurrent services, queued and running cancellation, a lost commit reply,
-  duplicate writes and lost lease ownership.
+  after replay. The suite also checked scope and conversation separation,
+  concurrent services, queued and running cancellation, and list/forget.
+  [Storage tests](../h-app/test/test_sessions.py) cover interrupted and
+  duplicate writes, including a simulated lost commit acknowledgement.
+- In a separate live check, Claude Code used two offline vLLM endpoints
+  serving Qwen3-VL-8B-Instruct and Qwen4-35B-A3B. Each recalled a fresh
+  random codeword from a named session, from structured stdin and across
+  a REST restart. Each process used a fresh vendor configuration directory
+  and workspace. Zero recall suppressed the codeword while preserving the
+  new exchange. These checks cover one vendor and short contexts.
 - The optional [vLLM smoke test](clean-container.md#optional-vllm-check)
   also passed against a local Anthropic protocol stub with Claude Code
   sending the selected model ID and zero tools.

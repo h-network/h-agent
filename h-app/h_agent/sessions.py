@@ -1,177 +1,172 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-"""Bounded recall and atomic exchange writes for the h-sessions hot tier."""
+"""Private, single-host JSON Lines transcripts. Each line is a committed pair."""
 
+from collections import deque
 from contextlib import contextmanager, suppress
+from datetime import datetime, timezone
+import fcntl
 import hashlib
 import json
 import os
-import threading
-import time
+from pathlib import Path
+import shutil
+import stat
+from urllib.parse import quote, unquote
+
+from .history import Exchange, text, timestamp, unique
 
 
-def history_prompt(turns, prompt, messages=6, budget=30 * 1024):
-    """Quote complete messages, including multiline text, newest first to fit."""
-    heading = "Prior conversation (quoted history)\n"
-    end = "\nCurrent user message\n"
-    left = budget - len((heading + end).encode())
-    selected = []
-    for turn in reversed(turns):
-        if len(selected) >= messages:
-            break
-        role = turn["role"]
-        if role not in ("assistant", "user"):
-            raise ValueError("Unexpected conversation role")
-        content = turn["content"].replace("\r\n", "\n").replace("\r", "\n")
-        line = f"[{role}] " + content.replace("\n", "\n> ") + "\n"
-        left -= len(line.encode("utf-8"))
-        if left < 0:
-            break
-        selected.append(line)
-    prefix = heading + "".join(reversed(selected)) + end if selected else ""
-    return prefix + prompt, len(selected) < len(turns)
+def filename(name):
+    if (not isinstance(name, str) or not name.strip() or name in (".", "..")
+            or any(ord(char) < 32 or ord(char) == 127 for char in name)):
+        raise ValueError("expected a nonempty session name")
+    encoded = quote(name, safe="")
+    if len(encoded) > 225:
+        raise ValueError("session name exceeds 225 encoded bytes")
+    return encoded + ".jsonl"
 
 
-def limits():
-    messages = int(os.environ.get("H_AGENT_HISTORY_MESSAGES", "6"))
-    budget = int(os.environ.get("H_AGENT_HISTORY_BYTES", str(30 * 1024)))
-    if not 0 <= messages <= 128 or not 0 <= budget <= 1024 * 1024:
-        raise ValueError("Invalid history budget")
-    return messages, budget
-
-
-def connection():
-    import redis
-
-    # No implicit localhost or inherited Redis database. Only the operator's
-    # explicit service URL may select the h-sessions instance.
-    return redis.Redis.from_url(os.environ["H_AGENT_REDIS_URL"], decode_responses=True,
-                                socket_timeout=3, socket_connect_timeout=3)
-
-
-def check_ready():
+@contextmanager
+def directory(scope):
+    """Anchor all operations to directory handles, including replace/unlink."""
+    parts = [".h-agent", "sessions"]
+    if scope is not None:
+        parts += ["http", hashlib.sha256(scope.encode()).hexdigest()]
+    fd = os.open(Path.home(), os.O_DIRECTORY | os.O_RDONLY)
     try:
-        import h_sessions  # noqa: F401
-        limits()
-        with connection() as client:
-            info = client.execute_command("COMMAND", "INFO", "JSON.MSET", "FT.SEARCH")
-            if len(info) != 2 or not all(info.values()):
-                raise RuntimeError
-    except Exception:
-        raise RuntimeError("h-sessions requires Redis with JSON and Search") from None
+        for part in parts:
+            with suppress(FileExistsError):
+                os.mkdir(part, 0o700, dir_fd=fd)
+            child = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY, dir_fd=fd)
+            os.close(fd)
+            fd = child
+            info = os.fstat(fd)
+            if info.st_uid != os.geteuid() or info.st_mode & (0o022 if part == ".h-agent" else 0o077):
+                raise PermissionError("unsafe session directory")
+        yield fd
+    finally:
+        os.close(fd)
 
 
-# SessionStore.write_turn writes one role at a time. JSON.MSET commits both
-# documents as a unit. Check the lease in the same Redis script as the write
-# so a worker that lost ownership cannot commit over a newer conversation.
-_COMMIT = """
-if redis.call('EXISTS', KEYS[2]) == 1 then return 0 end
-if redis.call('GET', KEYS[1]) ~= ARGV[1] then return -1 end
-if redis.call('EXISTS', KEYS[3], KEYS[4]) > 0 then return -2 end
-redis.call('JSON.MSET', KEYS[3], '$', ARGV[3], KEYS[4], '$', ARGV[4])
-redis.call('EXPIRE', KEYS[3], ARGV[2])
-redis.call('EXPIRE', KEYS[4], ARGV[2])
-redis.call('SET', KEYS[2], '1', 'EX', ARGV[2])
-return 1
-"""
+@contextmanager
+def _file(directory_fd, name, flags=os.O_RDONLY):
+    fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=directory_fd)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1):
+            raise PermissionError("unsafe session file")
+        yield fd
+    finally:
+        os.close(fd)
 
-_MONITOR = """
-if redis.call('EXISTS', KEYS[2]) == 0 then
-    redis.call('XADD', KEYS[1], 'MAXLEN', '~', 10000, '*', 'record', ARGV[1])
-    redis.call('SET', KEYS[2], '1', 'EX', ARGV[2])
-end
-return 1
-"""
+
+def names(scope=None):
+    found = []
+    with directory(scope) as fd:
+        for entry in os.listdir(fd):
+            if not entry.endswith(".jsonl"):
+                continue
+            name = unquote(entry[:-6])
+            try:
+                if filename(name) == entry:
+                    with _file(fd, entry):
+                        found.append(name)
+            except (FileNotFoundError, ValueError):
+                continue
+    return sorted(found)
+
+
+@contextmanager
+def locked(name, scope=None, cancel=None):
+    """Keep the lock inode stable across transcript replacement and deletion."""
+    path = filename(name)
+    lock = ".lock-" + hashlib.sha256(path.encode()).hexdigest()
+    with directory(scope) as fd, _file(fd, lock, os.O_RDWR | os.O_CREAT) as handle:
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if cancel is None:
+                    raise
+                if cancel.wait(0.05):
+                    yield None
+                    return
+        chat = Conversation(fd, path)
+        # A writer killed before rename may have left a private copy. Once
+        # locked, no live writer can own it. Forget must remove it too.
+        with suppress(FileNotFoundError):
+            os.unlink(chat.scratch, dir_fd=fd)
+        yield chat
+
+
+def forget(name, scope=None):
+    with locked(name, scope) as conversation:
+        fd, path = conversation.fd, conversation.path
+        with _file(fd, path):
+            os.unlink(path, dir_fd=fd)
+            os.fsync(fd)
 
 
 class Conversation:
-    def __init__(self, client, scope, chat_id, run_id):
-        from h_bus import Vab
-        from h_sessions import SessionStore
+    """Only valid while the caller holds the session lock."""
 
-        # Hash the exact authorized scope, without case folding or punctuation
-        # substitutions that could merge two different callers' histories.
-        segment = hashlib.sha256(scope.encode()).hexdigest()[:48]
-        self.vab = Vab("h-agent", segment)
-        self.store = SessionStore(self.vab, os.environ["H_AGENT_REDIS_URL"])
-        self.store.r = self.client = client
-        self.store._ensure_indexes()
-        self.chat_id = chat_id
-        self.prefix = f"{self.vab.prefix()}:h-agent"
-        chat = f"{self.prefix}:chat:{chat_id}"
-        self.marker = f"{chat}:commit:{run_id}"
-        self.lock = client.lock(f"{chat}:lease", timeout=30, thread_local=False)
-        self.lost = threading.Event()
+    def __init__(self, fd, path):
+        self.fd = fd
+        self.path = path
+        self.scratch = ".pending-" + hashlib.sha256(path.encode()).hexdigest()
 
-    @contextmanager
-    def lease(self, cancel):
-        """Serialize this chat across processes, allowing unrelated chats to run."""
-        while not cancel.is_set():
-            if self.lock.acquire(blocking=False):
-                break
-            cancel.wait(0.1)
-        else:
-            yield False
-            return
-        stop = threading.Event()
-
-        def renew():
-            while not stop.wait(8):
-                try:
-                    self.lock.reacquire()
-                except Exception:
-                    self.lost.set()
-                    cancel.set()
-                    return
-
-        thread = threading.Thread(target=renew, daemon=True)
-        thread.start()
+    def read(self, run_id, turns):
+        # Keep one extra exchange so a count limit is visible in metadata.
+        recent = deque(maxlen=turns + 1)
         try:
-            yield True
+            with _file(self.fd, self.path) as fd, os.fdopen(fd, "rb", closefd=False) as src:
+                for line in src:
+                    if not line.endswith(b"\n"):
+                        raise ValueError("incomplete exchange")
+                    row = json.loads(line.decode(), object_pairs_hook=unique)
+                    if not isinstance(row, dict) or row.keys() != {
+                            "run_id", "prompt", "response", "completed_at"}:
+                        raise ValueError("invalid exchange")
+                    if text(row["run_id"]) == run_id:
+                        return None
+                    recent.append(Exchange(text(row["prompt"]), text(row["response"]),
+                                           timestamp(row["completed_at"])))
+        except FileNotFoundError:
+            pass
+        return recent
+
+    def _replace(self, record):
+        # A crash can leave a private scratch file, never a partial transcript.
+        scratch = self.scratch
+        try:
+            with _file(self.fd, scratch, os.O_WRONLY | os.O_CREAT | os.O_EXCL) as target:
+                with os.fdopen(target, "wb", closefd=False) as out:
+                    try:
+                        with _file(self.fd, self.path) as old, os.fdopen(old, "rb", closefd=False) as src:
+                            shutil.copyfileobj(src, out)
+                    except FileNotFoundError:
+                        pass
+                    out.write(record)
+                    out.flush()
+                    os.fsync(target)
+            os.replace(scratch, self.path, src_dir_fd=self.fd, dst_dir_fd=self.fd)
+            os.fsync(self.fd)
         finally:
-            stop.set()
-            thread.join()
-            with suppress(Exception):
-                self.lock.release()  # Redis also expires a lost lease.
+            with suppress(FileNotFoundError):
+                os.unlink(scratch, dir_fd=self.fd)
 
-    def recall(self, prompt):
-        messages, budget = limits()
-        turns = self.store.recent_for_chat(self.chat_id, limit=messages + 1)
-        self.last = int(turns[-1]["__key"].rsplit(":", 1)[1]) if turns else 0
-        return history_prompt(turns, prompt, messages, budget)
-
-    def commit(self, prompt, answer):
-        from h_sessions import HOT_TTL_SEC, _hot_key
-
-        seconds, micros = self.client.time()
-        timestamp = max(seconds * 1_000_000 + micros, self.last + 1)
-        keys = [self.lock.name, self.marker]
-        args = [self.lock.local.token, HOT_TTL_SEC]
-        for offset, (role, content) in enumerate((("user", prompt), ("assistant", answer))):
-            stamp = timestamp + offset
-            keys.append(_hot_key(self.vab, self.chat_id, stamp))
-            args.append(json.dumps(dict(chat_id=str(self.chat_id), role=role,
-                                        content=content, ts=stamp / 1_000_000)))
-        # Retrying the same commit also covers a lost reply after a successful
-        # write. Never repeat the vendor call as part of storage recovery.
-        for delay in (0, 0.1, 0.4):
-            if delay:
-                time.sleep(delay)
-            try:
-                code = self.client.eval(_COMMIT, len(keys), *keys, *args)
-            except Exception:
-                if delay == 0.4:
-                    raise
+    def commit(self, run_id, prompt, response):
+        row = dict(run_id=run_id, prompt=prompt, response=response,
+                   completed_at=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
+        record = (json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
+        try:
+            self._replace(record)
+        except OSError:
+            # A rename may have succeeded before an uncertain acknowledgement.
+            # Recheck under the same lock. Only retry storage, never inference.
+            if self.read(run_id, 0) is None:
+                os.fsync(self.fd)
             else:
-                if code < 0:
-                    raise RuntimeError("Chat commit lost ownership or timestamp")
-                return
-
-    def monitor(self, event):
-        from h_sessions import HOT_TTL_SEC
-
-        fields = ("run_id", "agent_name", "provider", "model", "requested_model",
-                  "status", "duration_ms", "usage", "usage_is_incomplete")
-        record = {key: event[key] for key in fields if key in event}
-        self.client.eval(_MONITOR, 2, self.prefix + ":completions",
-                         self.prefix + ":reported:" + event["run_id"],
-                         json.dumps(record, allow_nan=False), HOT_TTL_SEC)
+                self._replace(record)

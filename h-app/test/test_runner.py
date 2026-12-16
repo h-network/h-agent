@@ -147,6 +147,71 @@ class RunTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(json.loads(proc.stdout)["response"], "--example")
 
+    def request(self, data, *args, status=0):
+        proc = subprocess.run([LAUNCHER, "run", "claude", "--json", *args, "-"],
+                              input=data, timeout=8, **self.options)
+        self.assertEqual(proc.returncode, status, proc.stderr)
+        if status == 2:
+            self.assertNotIn("native diagnostic", proc.stderr)
+            self.assertNotIn("Traceback", proc.stderr)
+            self.assertFalse(proc.stdout)
+            return None
+        return json.loads(proc.stdout)
+
+    def test_explicit_json_stdin_has_no_local_side_effects(self):
+        user = "-q\n" + "☃line\n" * 2000
+        data = json.dumps({"prompt": user, "history": [
+            {"role": "user", "content": "first"},
+            {"role": "assistant", "content": "reply", "completed_at": "2025-01-01T00:00:00Z"}]})
+        self.assertEqual(self.request(data)["response"], data)
+        result = self.request(data, "--input-format", "json")
+        self.assertEqual(result["response"], "Prior conversation (quoted history)\n"
+                         "[user] first\n[assistant] reply\n\nCurrent user message\n" + user)
+        self.assertEqual(result["history_turns_included"], 1)
+        self.assertFalse(result["history_truncated"])
+        self.assertFalse((self.directory / ".h-agent").exists())
+
+    def test_invalid_inputs_stop_before_execution(self):
+        for data in ('{"prompt":"a","prompt":"b"}', "null", "[", '{"prompt":"p","history":{}}',
+                     '{"prompt":"a","scope":"demo"}', '{"prompt":false}', '{"prompt":"\\ud800"}',
+                     '{"prompt":"p","history":[{"role":"user","content":"q"}]}'):
+            self.request(data, "--input-format", "json", status=2)
+        self.request('{"prompt":"a","history":[]}', "--input-format", "json", "--session", "a", status=2)
+        for option, value in (("--history-age", "soon"), ("--history-turns", "-1"),
+                              ("--history-bytes", "2G"), ("--session", "..")):
+            self.request("prompt", option, value, status=2)
+        self.assertFalse((self.directory / ".h-agent").exists())
+
+    def test_profile_request_and_flag_precedence(self):
+        config = self.directory / "my profiles.json"
+        config.write_text(json.dumps({"profiles": {"review": {
+            "history_turns": 0, "history_age": "7d", "history_budget_bytes": 2048}}}))
+        self.options["env"]["AGENT_PROFILE_FILE"] = str(config)
+        opts = ["--input-format", "json", "--profile", "review"]
+        data = {"prompt": "new", "history": [
+            {"role": "user", "content": "old"},
+            {"role": "assistant", "content": "response"}]}
+        self.request(json.dumps(data), *opts, status=2)
+        data["history"][1]["completed_at"] = "2021-01-01T00:00:00Z"
+        self.assertEqual(self.request(json.dumps(data), *opts)["response"], "new")
+        data.update(history_turns=1, history_age="9999d")
+        self.assertIn("[user] old", self.request(json.dumps(data), *opts)["response"])
+        self.assertEqual(self.request(json.dumps(data), *opts, "--history-turns", "0")["response"], "new")
+        self.assertEqual(self.request(json.dumps(data), *opts, "--history-bytes", "0")["response"], "new")
+
+    def test_local_session_and_external_input_are_equivalent(self):
+        first = self.request("question", "--session", "research")
+        self.assertEqual(first["history_turns_included"], 0)
+        local = self.request("next", "--session", "research")
+        external = self.request(json.dumps({"prompt": "next", "history": [
+            {"role": "user", "content": "question"},
+            {"role": "assistant", "content": first["response"]}]}), "--input-format", "json")
+        self.assertEqual(local["response"], external["response"])
+        self.assertEqual(local["history_turns_included"], 1)
+        path = self.directory / ".h-agent/sessions/research.jsonl"
+        self.assertEqual([json.loads(r)["prompt"] for r in path.read_text().splitlines()], ["question", "next"])
+        self.assertEqual(self.request("new")["response"], "new")
+
     def test_unsupported_effort_stops_before_launch(self):
         proc = subprocess.run([LAUNCHER, "run", "claude", "--effort", "none", "hello"],
                               timeout=5, **self.options)

@@ -11,20 +11,16 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import unquote
 
+from . import history, sessions
+from .history import unique
 from .jobs import Jobs, Problem
 from .runner import EFFORTS
 
 TOKEN_ENV = "H_AGENT_SERVE_TOKENS"
 TOKEN = r"[A-Za-z0-9._~+/-]{32,512}={0,2}"
 ROUTE = re.compile(r"/api/runs/([a-f0-9]{32})(?:/(cancel|events))?")
-
-
-def unique(pairs):
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError
-    return result
 
 
 def credentials(raw):
@@ -41,16 +37,16 @@ def credentials(raw):
 
 
 def validate(data):
-    if not isinstance(data, dict) or data.keys() - {"provider", "chat_id", "prompt", "model", "effort"}:
+    allowed = {"provider", "conversation_id", "prompt", "model", "effort"} | history.FIELDS
+    if not isinstance(data, dict) or data.keys() - allowed:
         raise ValueError
     provider = data.get("provider")
-    chat = data.get("chat_id")
+    sessions.filename(data.get("conversation_id"))
+    history.options(data)
     prompt = data.get("prompt")
     model = data.setdefault("model", None)
     effort = data.setdefault("effort", None)
     if not isinstance(provider, str) or provider not in EFFORTS:
-        raise ValueError
-    if type(chat) is not int or not -(2**63) <= chat < 2**63:
         raise ValueError
     if not isinstance(prompt, str) or not prompt.strip() or "\0" in prompt:
         raise ValueError
@@ -128,6 +124,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(202, jobs.submit(owner, scope, key, self.submission()))
 
         path, sep, query = self.path.partition("?")
+        if not sep and (path == "/api/sessions" or path.startswith("/api/sessions/")):
+            return self.session_request(scope, path)
         match = ROUTE.fullmatch(path)
         if not match:
             raise Problem(404, "not_found")
@@ -156,6 +154,25 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200 if "result" in state else 202, state)
         if not sep and not action and self.command == "GET":
             return self.reply(200, state)
+        raise Problem(404, "not_found")
+
+    def session_request(self, scope, path):
+        try:
+            if self.command == "GET" and path == "/api/sessions":
+                return self.reply(200, {"sessions": sessions.names(scope)})
+            match = re.fullmatch(r"/api/sessions/([^/]+)", path)
+            if self.command == "DELETE" and match:
+                if re.search(r"%(?![0-9a-fA-F]{2})", match[1]):
+                    raise ValueError
+                name = unquote(match[1], errors="strict")
+                sessions.forget(name, scope)
+                return self.reply(200, {"forgotten": name})
+        except BlockingIOError:
+            raise Problem(409, "session_busy") from None
+        except FileNotFoundError:
+            raise Problem(404, "not_found") from None
+        except OSError:
+            raise Problem(503, "history_unavailable") from None
         raise Problem(404, "not_found")
 
     def stream(self, run, cursor):
@@ -191,6 +208,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
     do_POST = do_GET
+    do_DELETE = do_GET
 
 
 class Server(ThreadingHTTPServer):
@@ -224,7 +242,7 @@ class Server(ThreadingHTTPServer):
 
 def main(argv):
     parser = argparse.ArgumentParser(prog="h-agent serve", allow_abbrev=False,
-                                     description="Loopback only. Configure H_AGENT_SERVE_TOKENS and H_AGENT_REDIS_URL.")
+                                     description="Local file sessions on loopback. Configure H_AGENT_SERVE_TOKENS.")
     parser.add_argument("--allow-launch", action="store_true", required=True,
                         help="allow agent execution in an externally isolated environment")
     parser.add_argument("--workspace", type=Path, required=True)
@@ -235,13 +253,14 @@ def main(argv):
         return exc.code
     try:
         callers = credentials(os.environ.pop(TOKEN_ENV, ""))
+        history.Limits.resolve(os.environ, {}, service=True)
         if not args.workspace.is_dir() or not 1 <= args.port <= 65535:
             raise ValueError
         if os.environ.get("AGENT_SKIP_PERMISSIONS") != "1":
             os.environ["AGENT_SKIP_PERMISSIONS"] = "0"
         with Server(args.port, callers, str(args.workspace.resolve())) as server:
             # TERM from a service manager must also cancel isolated vendor
-            # process groups and release any conversation leases.
+            # process groups and release conversation locks.
             previous = signal.signal(signal.SIGTERM, signal.default_int_handler)
             try:
                 server.serve_forever()
@@ -250,6 +269,6 @@ def main(argv):
     except KeyboardInterrupt:
         return 0
     except (ValueError, OSError, RuntimeError):
-        print("serve: check tokens, workspace and port", file=sys.stderr)
+        print("serve: check tokens, workspace, port and history settings", file=sys.stderr)
         return 2
     return 0

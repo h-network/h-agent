@@ -149,6 +149,25 @@ jq -s -e '.[-1].type=="run.failed" and .[-1].usage=={"input_tokens":5,"cached_in
     <<<"$out" >/dev/null || fail 'codex turn.failed lost native usage' "$out"
 ok 'codex turn.failed is run.failed with native usage preserved'
 
+out=$(printf '%s' '{"prompt":"next","history":[{"role":"user","content":"q"},{"role":"assistant","content":"a"}]}' |
+    h-agent run codex --input-format json --json - 2>"$tmp/err")
+jq -e '.history_turns_included == 1 and .history_truncated == false' <<<"$out" >/dev/null
+test ! -e "$HOME/.h-agent/sessions"
+ok 'structured stdin leaves no local conversation'
+
+h-agent run claude --session research "first" >/dev/null 2>"$tmp/err"
+out=$(h-agent run grok --session research --history-age 2h --history-bytes 16K --stream "next" 2>"$tmp/err")
+jq -se '.[-1].history_turns_included == 1 and .[-1].type == "run.completed"' <<<"$out" >/dev/null
+out=$(h-agent run agy --session research --history-turns 0 --json "independent" 2>"$tmp/err")
+jq -e '.history_turns_included == 0 and .history_truncated == true' <<<"$out" >/dev/null
+jq -se 'map(.prompt) == ["first","next","independent"]' "$HOME/.h-agent/sessions/research.jsonl" >/dev/null
+ok 'named sessions retain original exchanges across vendors and zero recall'
+
+h-agent session list --json | jq -e '. == ["research"]' >/dev/null
+h-agent session forget research
+test -z "$(h-agent session list)"
+ok 'list and forget local sessions'
+
 [ ! -e "$tmp/redis-called" ] || fail 'standalone run touched Redis' "$(cat "$tmp/redis-called")"
 ok 'no Redis access'
 printf '\n%s passed\n' "$pass"

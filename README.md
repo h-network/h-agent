@@ -14,8 +14,9 @@
 # h-agent
 
 `h-agent` gives Claude Code, Codex, agy and [Grok Build](https://github.com/xai-org/grok-build)
-one command line. Launch the native CLI, [run a single turn](docs/run.md)
-or [serve authenticated jobs with shared conversation history](docs/middleware.md).
+one command line. Launch the native CLI, [run a single turn](docs/run.md),
+[continue a local session](docs/sessions.md) or
+[serve authenticated HTTP jobs](docs/middleware.md).
 The defaults keep a small shell-based tool set. A named profile can opt into
 more tools. Accounts select logins independently of profiles.
 
@@ -117,8 +118,8 @@ make install DESTDIR=/tmp/package-root PREFIX=/usr
 
 Provide Bash 4+ and a supported CLI on `PATH` when installing with Make.
 Direct launch stays in Bash. Profiles and the shared MCP registry use `jq`.
-`run` adds Python 3.10+ with its standard library. Only `serve` requires
-h-sessions and Redis with JSON and Search. No mode needs a vendor SDK.
+`run`, `session` and `serve` use Python 3.10+ with the standard library
+on POSIX systems. No mode needs Redis, a vendor SDK or a separate session service.
 
 ## Use
 
@@ -132,6 +133,9 @@ h-agent run claude "Summarize this repository"
 h-agent run codex --json "Which tests cover the installer?"
 printf '%s\n' 'Explain the build' | h-agent run agy --stream -
 h-agent run grok --effort low "List the entry points"
+h-agent run claude --session research "Investigate the failing import"
+h-agent run codex --session research --history-turns 3 --history-age 2h "Review the findings"
+h-agent session list
 h-agent serve --help
 h-agent account prepare claude work
 h-agent account login claude work
@@ -158,7 +162,11 @@ externally sandboxed environments. Set `AGENT_SKIP_PERMISSIONS=0` to keep
 vendor approval settings. `serve` defaults to 0 and requires explicit
 launch authorization and an operator-selected workspace.
 
-See [one-shot output and lean defaults](docs/run.md), [offline tests and
+`run` is stateless by default. `--session` reads and writes local conversation
+files. An application that owns history can instead pass complete pairs on
+stdin with `--input-format json`. All three history limits apply to the model
+input independently of storage. See [sessions and external input](docs/sessions.md),
+[one-shot output and lean defaults](docs/run.md), [offline tests and
 vLLM](docs/clean-container.md) and [verification results](docs/verification.md).
 
 All configuration is supplied at runtime, so the same installation works for

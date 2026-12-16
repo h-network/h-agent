@@ -22,7 +22,10 @@ Use `-` or an omitted prompt to read to EOF on stdin. Prefer stdin for
 sensitive or large text. An argument supplied to h-agent itself is visible
 to the OS. Use `--` before a prompt starting with a dash. The vendor receives
 text on a pipe. Grok reopens `/dev/stdin` and trims surrounding whitespace.
-Only a nonempty text prompt is accepted.
+Supply a nonblank prompt. Use `--session NAME` to keep a local conversation,
+or pipe a request with `--input-format json` to supply external history.
+See [session examples and limits](sessions.md). JSON input and JSON output
+are independent.
 
 `--model`, `--effort`, `--account` and `--profile` override their environment
 settings for this request. See [model preferences](accounts-and-profiles.md).
@@ -43,7 +46,7 @@ Plain text writes the final response followed by a newline. Diagnostics go
 to stderr. `--json` writes one terminal object. A typical Codex result is
 
 ```json
-{"run_id":"80c14fbc8bfa47b787777112203a4904","provider":"codex","status":"completed","duration_ms":321,"response":"The Makefile runs the tests.","vendor_session_id":"thread-1","usage":{"input_tokens":11,"cached_input_tokens":0,"output_tokens":2}}
+{"run_id":"80c14fbc8bfa47b787777112203a4904","provider":"codex","status":"completed","duration_ms":321,"response":"The Makefile runs the tests.","vendor_session_id":"thread-1","usage":{"input_tokens":11,"cached_input_tokens":0,"output_tokens":2},"history_turns_included":0,"history_truncated":false}
 ```
 
 `--stream` writes JSON Lines. Each record has `run_id`, `provider`,
@@ -52,7 +55,7 @@ to stderr. `--json` writes one terminal object. A typical Codex result is
 ```jsonl
 {"run_id":"abc","provider":"codex","sequence":1,"type":"run.started"}
 {"run_id":"abc","provider":"codex","sequence":2,"type":"assistant.message","text":"Hello"}
-{"run_id":"abc","provider":"codex","sequence":3,"type":"run.completed","duration_ms":314,"status":"completed","response":"Hello"}
+{"run_id":"abc","provider":"codex","sequence":3,"type":"run.completed","duration_ms":314,"status":"completed","response":"Hello","history_turns_included":0,"history_truncated":false}
 ```
 
 - Render `assistant.delta` chunks as a draft. `assistant.message` may repeat
@@ -98,4 +101,4 @@ Every `run` starts fresh even if `AGENT_RESUME=1` is inherited. Claude uses
 `--no-session-persistence` and Codex uses `--ephemeral`. Other CLIs may keep
 local transcripts. Use `h-agent <cli> ...` for native resume, continue, and
 other passthrough flags. For bounded cross-vendor history use
-[the HTTP service](middleware.md).
+[named sessions or structured stdin](sessions.md) or [the HTTP service](middleware.md).

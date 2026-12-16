@@ -17,12 +17,13 @@ there. `KEEP_TMP=1` keeps the host test directory for inspection.
 Both paths run `make install` into a temporary prefix. Fake native CLIs
 receive the installed launcher's arguments. The checks cover direct launches,
 unknown and missing vendors, text, JSON, ordered events, model and effort
-selection, native usage, failure exits and missing terminal records.
+selection, native usage, failure exits, missing terminal records, local session
+handoff, external history and list/forget commands.
 The harness checks that no Redis command ran. It needs no login, model,
 Redis instance or SDK. Run `make test` for the rest of the offline suite.
 
-For persistence, use the separate [Redis handoff test](middleware.md#test-against-disposable-redis).
-It uses real Redis and h-sessions with fake CLIs. See also
+`make test` includes the [HTTP restart and handoff tests](../h-app/test/test_handoff.py).
+These run real service processes with private temporary homes and fake CLIs. See also
 [the checks with real CLI binaries](verification.md).
 
 ## Optional vLLM check

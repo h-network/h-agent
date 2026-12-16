@@ -17,7 +17,8 @@ usage() {
   h-network/h-agent // unattended launcher for claude · codex · agy · grok
 
 usage: h-agent [claude|agy|codex|grok] [args...]
-       h-agent run <cli> [--json | --stream] [--model ID] [--effort LEVEL] [PROMPT]
+       h-agent run <cli> [--json | --stream] [--session NAME] [options] [PROMPT|-]
+       h-agent session list [--json] | h-agent session forget NAME
        h-agent serve --help
        h-agent account <prepare|login|status> <cli> NAME
        h-agent profile <list|check>
@@ -27,8 +28,13 @@ usage: h-agent [claude|agy|codex|grok] [args...]
        h-agent probeProvider <url> [model-id]
        h-agent --log [agent-name]
 
-  run      one fresh turn, prompt from argv or stdin (Python 3.10+)
-  serve    optional authenticated HTTP API with Redis-backed conversations
+  run      one fresh turn, stateless unless --session saves a local conversation
+           --input-format json accepts external history on stdin
+           --history-turns N, --history-age 2h, --history-bytes 16K
+           see h-agent run --help for model, effort, account and profile flags
+  session  list or forget local conversations
+  serve    optional authenticated HTTP API with local conversation files
+           run, session and serve require Python 3.10+
   claude   --dangerously-skip-permissions, Bash by default
   agy      --dangerously-skip-permissions
   codex    --dangerously-bypass-approvals-and-sandbox
@@ -576,7 +582,7 @@ self_dir=${BASH_SOURCE[0]%/*}
 if [ "$self_dir" = "${BASH_SOURCE[0]}" ]; then self_dir=.; fi
 self_dir=$(CDPATH='' cd -- "$self_dir" && pwd) || exit 1
 case "${1:-}" in
-    run|serve)
+    run|session|serve)
         if ! command -v python3 >/dev/null 2>&1; then
             echo "error: h-agent $1 needs Python 3.10 or newer" >&2
             exit 127

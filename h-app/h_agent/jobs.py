@@ -81,34 +81,25 @@ class Jobs:
 
     def submit(self, owner, scope, key, params):
         digest = hashlib.sha256(json.dumps(params, sort_keys=True).encode()).digest()
-        # Do not hold the event lock across a Redis call. Recheck retries
-        # under the lock after readiness to make admission atomic.
-        for ready in (False, True):
-            with self.changed:
-                if self.closed:
-                    raise Problem(503, "unavailable")
-                if key:
-                    for run in self.runs.values():
-                        if run.owner == owner and run.key == key:
-                            if run.digest != digest:
-                                raise Problem(409, "key_conflict")
-                            return run.snapshot()
-                if len(self.pending) + len(self.busy) >= MAX_ACTIVE:
-                    raise Problem(429, "busy")
-                if ready:
-                    if len(self.runs) >= MAX_RUNS:
-                        oldest = next(k for k, r in self.runs.items() if r.result)
-                        del self.runs[oldest]
-                    run = Run(owner, key, digest, params["provider"])
-                    self.runs[run.id] = run
-                    self.pending[run.id] = (scope, params)
-                    self._dispatch()
-                    return run.snapshot()
-            try:
-                from .worker import check_ready
-                check_ready()
-            except Exception:
-                raise Problem(503, "unavailable") from None
+        with self.changed:
+            if self.closed:
+                raise Problem(503, "unavailable")
+            if key:
+                for run in self.runs.values():
+                    if run.owner == owner and run.key == key:
+                        if run.digest != digest:
+                            raise Problem(409, "key_conflict")
+                        return run.snapshot()
+            if len(self.pending) + len(self.busy) >= MAX_ACTIVE:
+                raise Problem(429, "busy")
+            if len(self.runs) >= MAX_RUNS:
+                oldest = next(k for k, r in self.runs.items() if r.result)
+                del self.runs[oldest]
+            run = Run(owner, key, digest, params["provider"])
+            self.runs[run.id] = run
+            self.pending[run.id] = (scope, params)
+            self._dispatch()
+            return run.snapshot()
 
     def _trim(self, latest):
         # Keep the latest terminal accessible even when it alone exceeds
@@ -126,7 +117,7 @@ class Jobs:
         for rid, (scope, params) in list(self.pending.items()):
             if len(self.busy) >= WORKERS:
                 break
-            chat = (scope, params["chat_id"])
+            chat = (scope, params["conversation_id"])
             if chat not in self.busy:
                 self.busy.add(chat)
                 del self.pending[rid]

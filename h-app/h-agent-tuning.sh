@@ -32,8 +32,14 @@ ha_read_profiles() {
                 .key as $cli | .value | type == "array" and length > 0 and
                 all(.[]; only(["model","effort"]) and (.model | scalar_id) and
                     (if has("effort") then .effort | level($cli) else true end)));
+        def count($max): type == "number" and . == floor and . >= 0 and . <= $max;
         def profile:
-            only(["effort","vendors","toolset","claude_tools","mcp_servers"]) and
+            only(["effort","vendors","toolset","claude_tools","mcp_servers",
+                  "history_turns","history_age","history_budget_bytes"]) and
+            (if has("history_turns") then .history_turns | count(64) else true end) and
+            (if has("history_budget_bytes") then .history_budget_bytes | count(1048576) else true end) and
+            (if has("history_age") then .history_age |
+                type == "string" and test("^[1-9][0-9]{0,8}[mhd]\\z") else true end) and
             (if has("toolset") then .toolset == "lean" or .toolset == "full" else true end) and
             (if has("effort") then .effort | level("common") else true end) and
             (if has("vendors") then .vendors | vendors else true end) and
@@ -51,7 +57,7 @@ ha_read_profiles() {
             (if has("profiles") then .profiles | type == "object" and all(to_entries[];
                 (.key | test("^[A-Za-z0-9_][A-Za-z0-9_.-]*\\z")) and (.value | profile))
              else true end))' "$file" 2>/dev/null || {
-        echo 'error: invalid profiles.json. Check vendor names, model and effort pairs, tools and MCP names. Unknown fields are rejected.' >&2
+        echo 'error: invalid profiles.json. Check vendors, model and effort pairs, history limits, tools and MCP names. Unknown fields are rejected.' >&2
         return 2
     }
 }

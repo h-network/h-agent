@@ -60,6 +60,9 @@ for bad in '{"profiles":{"review":{"toolset":"unsafe"}}}' '{"profiles":{"review"
     '{"profiles":{"review":{"mcp_servers":["a","a"]}}}' \
     '{"profiles":{"review":{"mcp_servers":["../b"]}}}' \
     '{"profiles":{"review":{"effort":[]}}}' \
+    '{"profiles":{"review":{"history_age":"2weeks"}}}' \
+    '{"profiles":{"review":{"history_turns":1.5}}}' \
+    '{"profiles":{"review":{"history_budget_bytes":-1}}}' \
     '{"vendors":{"claude":[{"model":"one","effort":"none"}]}}' \
     '{"vendors":{"codex":[{"model":"--config"}]}}' \
     '{"vendors":{"grok":[]}}' '{"vendors":{"other":[]}}' \
@@ -81,7 +84,7 @@ cat >"$AGENT_PROFILE_FILE" <<'EOF'
       "claude":[{"model":"review-model","effort":"medium"},{"model":"other","effort":"max"}],
       "codex":[{"model":"cx","effort":"low"},{"model":"cx2","effort":"xhigh"}]
     }},
-    "shared":{"toolset":"full","effort":"high"},
+    "shared":{"toolset":"full","effort":"high","history_turns":0,"history_age":"2h","history_budget_bytes":16384},
     "docs":{"mcp_servers":["docs"]},
     "local":{"mcp_servers":["local"]},
     "none":{"mcp_servers":[]},

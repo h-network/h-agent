@@ -1,4 +1,4 @@
-"""Loopback-only tests. No vendor binaries, service credentials or Redis."""
+"""Loopback-only tests. No vendor binaries, service credentials or external storage."""
 
 import contextlib
 import http.client
@@ -19,7 +19,7 @@ from h_agent import jobs, server
 FIRST = "a" * 32
 SECOND = "b" * 32
 TOKENS = json.dumps({FIRST: "shared", SECOND: "shared"})
-BODY = {"provider": "codex", "chat_id": 42, "prompt": "-hello\n世界"}
+BODY = {"provider": "codex", "conversation_id": "research", "prompt": "-hello\n世界"}
 BASE = "/api/runs"
 
 
@@ -32,7 +32,6 @@ class ServerTests(unittest.TestCase):
         self.release = threading.Event()
         self.started = threading.Event()
         self.worker = types.ModuleType("h_agent.worker")
-        self.worker.check_ready = Mock()
         self.worker.execute = Mock(side_effect=self.execute)
         self.use(patch.dict(sys.modules, {"h_agent.worker": self.worker}))
         self.http = server.Server(0, server.credentials(TOKENS), self.home)
@@ -100,7 +99,9 @@ class ServerTests(unittest.TestCase):
     def test_invalid_requests_never_launch(self):
         for change in ({"cwd": "/"}, {"flags": []}, {"endpoint": "secret"},
                        {"credentials": {}}, {"mcp": {}}, {"scope": "other"},
-                       {"model": "--help"}, {"provider": []}, {"chat_id": True},
+                       {"model": "--help"}, {"provider": []}, {"chat_id": 42},
+                       {"conversation_id": True}, {"conversation_id": ""}, {"history": []},
+                       {"history_turns": True}, {"history_age": "soon"}, {"history_budget_bytes": -1},
                        {"prompt": " "}, {"prompt": "\ud800"}, {"effort": "unknown"},
                        {"provider": "claude", "effort": "none"}):
             response = self.request(body=BODY | change)
@@ -108,7 +109,6 @@ class ServerTests(unittest.TestCase):
             self.assertNotIn(b"secret", response.read())
         for size in (65537, 140000):
             self.assertEqual(self.request(body=BODY | {"prompt": "x"*size}).status, 413)
-        self.worker.check_ready.assert_not_called()
         self.worker.execute.assert_not_called()
 
     def test_retry_and_failure(self):
@@ -117,9 +117,10 @@ class ServerTests(unittest.TestCase):
         result, = self.events(path)
         self.assertEqual(result["type"], "run.failed")
         self.assertNotIn("secret", str(result))
-        self.worker.check_ready.side_effect = RuntimeError("secret")
         self.assertEqual(self.submit(key="key"), path)
         self.assertEqual(self.request(body=BODY | {"prompt": "other"}, key="key").status, 409)
+        self.assertEqual(self.request(body=BODY | {"history_turns": 1}, key="key").status, 409)
+        self.http.jobs.close()
         unavailable = self.request(body=BODY)
         self.assertEqual(unavailable.status, 503)
         self.assertNotIn(b"secret", unavailable.read())
@@ -174,7 +175,7 @@ class ServerTests(unittest.TestCase):
     def test_parallel_chats_and_count_gap(self):
         path = self.submit()
         self.assertTrue(self.started.wait(2))
-        other = self.submit(BODY | {"chat_id": 43})
+        other = self.submit(BODY | {"conversation_id": "other"})
         self.assertEqual(json.load(self.request(other))["status"], "running")
         with patch.object(jobs, "MAX_EVENTS", 1):
             self.release.set()

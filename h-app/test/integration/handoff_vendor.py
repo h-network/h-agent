@@ -25,7 +25,9 @@ if prompt.startswith("Wait "):
         time.sleep(0.02)
     else:
         sys.exit(1)
-if prompt.endswith("Recall"):
+if prompt.endswith("Inspect input"):
+    reply = prompt
+elif prompt.endswith("Recall"):
     words = re.findall(r"^\[user\] (?:Wait|Remember) ([0-9a-f]+)$", prompt, re.M)
     reply = words[-1] if words else "unknown"
 else:
