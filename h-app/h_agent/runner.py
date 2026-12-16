@@ -173,6 +173,10 @@ def invoke(run, prompt, *, env, cwd, cancel):
     args, stdin = module.command(prompt)
     # One-shot requests never inherit an interactive continue directive.
     child_env = dict(env, AGENT_RESUME="0")
+    if provider == "claude" and env.get("AGENT_PROVIDER_URL"):
+        # Claude Code can request 32k output tokens even for a two-token
+        # reply. A local server may reject that before starting inference.
+        child_env.setdefault("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "4096")
     try:
         process = subprocess.Popen(
             [str(LAUNCHER), provider, *args], env=child_env, cwd=cwd,

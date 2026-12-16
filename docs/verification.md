@@ -38,6 +38,36 @@ and smaller schemas. Actual billed tokens, model quality, interactive tool
 sets and the number of shell calls needed for real editing tasks remain
 unmeasured.
 
+## Offline model check
+
+Claude Code 2.1.311 sent `Reply with the single word: pong` to a local
+Qwen3-VL-8B-Instruct model through vLLM's Anthropic-compatible endpoint.
+Its context window was 16,384 tokens. The native 32,000-token output
+request failed before inference with HTTP 400. We set
+`CLAUDE_CODE_MAX_OUTPUT_TOKENS=1024` for the comparison, kept effort high,
+disabled MCP and capture, left approvals with the vendor and used a
+fresh home for each launch. Each configuration completed once, with
+no retries, returning `pong`. All reported cache counters were zero.
+
+| Claude built-ins | Input tokens | Output tokens | Duration |
+| --- | ---: | ---: | ---: |
+| Previous six-tool profile | 6,753 | 2 | 1,922 ms |
+| Default Bash | 4,719 | 2 | 1,440 ms |
+| No tools | 3,508 | 2 | 1,175 ms |
+
+This prompt used 2,034 fewer input tokens with Bash than with six tools
+(30.1%). The test measures one short exchange per setting. It does not
+predict savings on coding tasks or other models. The [native usage
+records](vllm-usage.json) preserve the provider's fields. A separate
+streaming run with the new 4,096-token local output default completed
+successfully. Hosted runs keep their previous output settings.
+
+We also submitted two requests to the HTTP service with the same scope
+and chat. Between the requests we restarted the service and changed the
+workspace and Claude home. The model recalled a fresh random codeword
+exactly, with tools disabled. After reconnecting to both event streams,
+the session store contained exactly the original four messages.
+
 ## A real tool round trip
 
 A local stdio MCP server exposed one read-only tool. Each test created a

@@ -20,6 +20,8 @@ from pathlib import Path
 prompt = sys.stdin.read()
 assert prompt not in sys.argv and "--continue" not in sys.argv
 assert Path.cwd() == Path.home()
+if prompt == "check budget":
+    prompt = os.environ.get("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "unset")
 print("native diagnostic", file=sys.stderr)
 if prompt == "wait":
     child = subprocess.Popen([sys.executable, "-c", """
@@ -151,3 +153,11 @@ class RunTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertIn("unsupported effort", proc.stderr)
         self.assertNotIn("native diagnostic", proc.stderr)
+
+    def test_local_output_limit_preserves_overrides_and_hosted_defaults(self):
+        self.assertEqual(self.stream("check budget")[-1]["response"], "unset")
+        self.options["env"].update(AGENT_PROVIDER_URL="http://127.0.0.1:8000/v1",
+                                   AGENT_PROVIDER_MODEL="test")
+        self.assertEqual(self.stream("check budget")[-1]["response"], "4096")
+        self.options["env"]["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = "512"
+        self.assertEqual(self.stream("check budget")[-1]["response"], "512")

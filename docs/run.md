@@ -30,6 +30,13 @@ For local Claude endpoints use `AGENT_PROVIDER_MODEL`. A model or effort
 rejected by a vendor fails the run. h-agent never retries inference on
 another model. A vendor may warn when it ignores an effort setting.
 
+For Claude with `AGENT_PROVIDER_URL`, `run` and `serve` default to a
+4,096-token output budget. Claude Code can otherwise request 32,000 output
+tokens, which exceeds the entire context of some local models. Set
+`CLAUDE_CODE_MAX_OUTPUT_TOKENS` to override this limit. Leave room for
+instructions, tools, prior dialogue and your prompt. Direct launches
+and hosted Claude runs retain their native defaults.
+
 ## Choose an output format
 
 Plain text writes the final response followed by a newline. Diagnostics go

@@ -179,6 +179,9 @@ any account and home directory:
 - `AGENT_PROVIDER_MODEL`: model exposed by the endpoint
 - `AGENT_PROVIDER_SMALL_MODEL`: optional smaller model
 - `AGENT_PROVIDER_TOKEN`: optional endpoint token
+- `CLAUDE_CODE_MAX_OUTPUT_TOKENS` overrides the local Claude output budget
+  for `run` and `serve` (4,096 by default). Direct launches inherit Claude's
+  own setting.
 - `AGENT_CAPTURE` enables logging by default. Set it to `0` to disable logging.
 - `AGENT_CAPTURE_FILE`: capture log path (default `~/.local/state/h-agent/commands.jsonl`)
 - `AGENT_NAME`: instance label recorded as `name` in each log entry (e.g. a framework's per-agent name)

@@ -41,7 +41,8 @@ h-app/test/clean-container/vllm-smoke
 
 The script runs the real `h-agent run claude --json` in a temporary home
 and workspace. It drops unrelated environment settings, turns off capture,
-MCP and built-in tools, and sends the fixed prompt `Reply with the single word: pong`.
+MCP and built-in tools, caps output at 1,024 tokens and sends the fixed
+prompt `Reply with the single word: pong`.
 It checks for a completed Claude result containing just `pong` with optional
 punctuation. It prints a length and usage keys, never the token. Native stderr
 is withheld unless you set `VLLM_SMOKE_STDERR=1`. Review diagnostics locally
