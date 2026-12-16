@@ -105,7 +105,11 @@ def timestamp(value):
     if not isinstance(value, str) or not re.fullmatch(
             r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z", value):
         raise ValueError("expected a UTC completed_at such as 2026-12-16T10:00:00Z")
-    return datetime.fromisoformat(value[:-1]).replace(tzinfo=timezone.utc).timestamp()
+    # Python 3.10 fromisoformat only accepts three or six fractional digits.
+    seconds, dot, fraction = value[:-1].partition(".")
+    if dot:
+        seconds += "." + fraction.ljust(6, "0")
+    return datetime.fromisoformat(seconds).replace(tzinfo=timezone.utc).timestamp()
 
 
 @dataclass(frozen=True)
@@ -134,8 +138,9 @@ def parse_history(messages, limits):
 
 
 def _quote(role, content):
-    lines = content.replace("\r\n", "\n").replace("\r", "\n")
-    return f"[{role}] " + lines.replace("\n", "\n> ") + "\n"
+    # Match str.splitlines boundaries, including a final empty continuation.
+    quoted = re.sub(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]", "\n> ", content)
+    return f"[{role}] {quoted}\n"
 
 
 def render(exchanges, prompt, limits, *, now=None):
