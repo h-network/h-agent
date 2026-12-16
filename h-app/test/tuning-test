@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+set -euo pipefail
+
+if [ "${1:-}" != --isolated ]; then
+    exec env -i PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" bash "$0" --isolated
+fi
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export HOME=$tmp/home PATH="$tmp/bin:$root:$PATH" AGENT_CAPTURE=0 AGENT_SKIP_PERMISSIONS=0
+mkdir -p "$HOME" "$tmp/bin"
+cd "$HOME"
+
+cat >"$tmp/bin/vendor" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+if [ "$*" = 'mcp list --json' ]; then
+    cat "$HOME/native"
+    exit
+fi
+touch "$HOME/launched"
+jq -cn --arg token "${HAGENT_MCP_TOKEN_docs:+present}" --args \
+    '{token:$token, args:$ARGS.positional}' -- "$@"
+EOF
+chmod +x "$tmp/bin/vendor"
+for vendor in claude codex agy grok; do ln -s vendor "$tmp/bin/$vendor"; done
+
+reject() {
+    local expected=$1
+    shift
+    rm -f "$HOME/launched"
+    if "$@" >"$tmp/out" 2>"$tmp/err"; then
+        echo "not ok - expected failure mentioning $expected" >&2
+        exit 1
+    fi
+    grep -Fq -- "$expected" "$tmp/err"
+    test ! -e "$HOME/launched"
+    if grep -Fq fixture-private "$tmp/out" "$tmp/err"; then exit 1; fi
+}
+check() {
+    local filter=$1
+    shift
+    "$@" >"$tmp/result"
+    jq -e "$filter" "$tmp/result" >/dev/null || { echo "not ok - $filter" >&2; exit 1; }
+    if grep -Fq fixture-private "$tmp/result"; then exit 1; fi
+}
+
+test -z "$(h-agent profile list)"
+reject 'cannot read' env AGENT_PROFILE=missing h-agent claude
+reject 'cannot read' env AGENT_PROFILE_FILE=missing h-agent codex
+reject AGENT_RESUME env AGENT_RESUME=yes h-agent grok
+export AGENT_PROFILE_FILE="$HOME/custom profiles.json"
+for bad in '{"profiles":{"review":{"account":"fixture-private"}}}' \
+    '{"profiles":{"review":{"api_key":"fixture-private"}}}' \
+    '{"profiles":{"review":{"env":{"HOME":"other"}}}}' \
+    '{"profiles":{"review":{"skip_permissions":true}}}' \
+    '{"profiles":{"review":{"claude_tools":["Agent"]}}}' \
+    '{"profiles":{"review":{"claude_tools":[]}}}' \
+    '{"profiles":{"review":{"mcp_servers":["a","a"]}}}' \
+    '{"profiles":{"review":{"mcp_servers":["../b"]}}}' \
+    '{"profiles":{"review":{"effort":[]}}}' \
+    '{"vendors":{"claude":[{"model":"one","effort":"none"}]}}' \
+    '{"vendors":{"codex":[{"model":"--config"}]}}' \
+    '{"vendors":{"grok":[]}}' '{"vendors":{"other":[]}}' \
+    '{"profiles":{}} {}' 'fixture-private'; do
+    echo "$bad" >"$AGENT_PROFILE_FILE"
+    reject 'invalid profiles' h-agent profile check
+    reject 'invalid profiles' h-agent claude
+done
+
+cat >"$AGENT_PROFILE_FILE" <<'EOF'
+{
+  "vendors": {
+    "claude":[{"model":"ordinary","effort":"low"}],
+    "agy":[{"model":"agy-model","effort":"medium"}],
+    "grok":[{"model":"grok-model","effort":"low"}]
+  },
+  "profiles":{
+    "review":{"claude_tools":["Read","Bash"],"vendors":{
+      "claude":[{"model":"review-model","effort":"medium"},{"model":"other","effort":"max"}],
+      "codex":[{"model":"cx","effort":"low"},{"model":"cx2","effort":"xhigh"}]
+    }},
+    "shared":{"effort":"high"},
+    "docs":{"mcp_servers":["docs"]},
+    "local":{"mcp_servers":["local"]},
+    "none":{"mcp_servers":[]},
+    "bad":{"mcp_servers":["unknown"]}
+  }
+}
+EOF
+h-agent profile check >/dev/null
+test "$(h-agent profile list)" = $'bad\ndocs\nlocal\nnone\nreview\nshared'
+reject 'unknown AGENT_PROFILE' env AGENT_PROFILE=unknown h-agent agy
+check '.args | contains(["--model","ordinary","low","Edit"])' h-agent claude
+check '.args == ["-c","model_reasoning_effort=\"high\""]' h-agent codex
+check '.args == ["--model","grok-model","--reasoning-effort","high"]' env AGENT_PROFILE=shared h-agent grok
+export AGENT_PROFILE=review
+check '.args | .[:5] == ["--model","review-model","--tools","Read","Bash"] and .[-2:] == ["--effort","medium"]' h-agent claude
+check '.args | contains(["--model","other","max"])' env AGENT_MODEL=other h-agent claude
+check '.args | contains(["--model","unlisted","high"])' env AGENT_MODEL=unlisted h-agent claude
+check '.args | index("--model") == null and index("high") != null' env AGENT_MODEL='' h-agent claude
+check '.args | contains(["--model","ordinary","low"])' env AGENT_MODEL=ordinary h-agent claude
+check '.args | .[0] == "--settings" and length == 2' env AGENT_MODEL='' AGENT_EFFORT='' AGENT_CLAUDE_TOOLS='' h-agent claude
+check '.args | .[:2] == ["--tools","Bash"] and .[-3:] == ["low","--model","other"]' \
+    env AGENT_MODEL=env AGENT_EFFORT=low AGENT_CLAUDE_TOOLS=Bash h-agent claude --model other
+check '.args | .[0] == "--settings" and .[2:] == ["--tools","Bash","--model=other","--effort=low"]' \
+    h-agent claude --tools Bash --model=other --effort=low
+check '.args | .[-4:] == ["--","--model","literal","--effort=low"] and contains(["review-model","medium"])' \
+    h-agent claude -- --model literal --effort=low
+check '.args == ["-c","model_reasoning_effort=\"xhigh\"","-c","model=\"cx2\""]' \
+    env AGENT_MODEL=env h-agent codex -c 'model="cx2"'
+check '.args == ["-m","cx2","--config=model_reasoning_effort=\"medium\""]' \
+    env AGENT_EFFORT=high h-agent codex -m cx2 '--config=model_reasoning_effort="medium"'
+check '.args == ["--model","cx","-c","model_reasoning_effort=\"low\"","--profile","native"]' \
+    h-agent codex --profile native
+check '.args == ["--model","agy-model","--effort","medium","--continue"]' env AGENT_RESUME=1 h-agent agy
+check '.args == ["--model","grok-model","--reasoning-effort","low","--continue"]' env AGENT_RESUME=1 h-agent grok
+check '.args == ["-m","explicit","--effort=medium","--resume","session"]' \
+    env AGENT_RESUME=1 h-agent grok -m explicit --effort=medium --resume session
+check '.args[-2:] == ["fork","--last"]' env AGENT_RESUME=1 h-agent fork codex
+reject 'interactive Codex' env AGENT_RESUME=1 h-agent codex exec
+reject 'AGENT_PROVIDER_MODEL' env AGENT_PROVIDER_URL=http://localhost AGENT_MODEL=other h-agent claude
+check '.args | index("--model") == null' env AGENT_PROVIDER_URL=http://localhost AGENT_PROVIDER_MODEL=local h-agent claude 2>"$tmp/local"
+
+# Name selection happens before token loading. No persistent registrations on
+# profile launches. The Codex override must disable unrelated native servers.
+export AGENT_PROFILE=docs
+reject unregistered h-agent claude
+h-agent mcp add docs --url https://docs.invalid --token-file "$HOME/token" >/dev/null
+h-agent mcp add local -- local-tool >/dev/null
+reject 'requires an available token' h-agent claude
+echo 'fixture-private-token' >"$HOME/token"
+check '.token == "present" and (.args | index("--strict-mcp-config") != null) and
+       (.args[-1] | fromjson | .mcpServers | keys == ["docs"])' h-agent claude
+check '.token == "" and (.args[-1] | fromjson | .mcpServers | keys == ["local"])' \
+    env AGENT_PROFILE=local h-agent claude
+for setting in AGENT_PROFILE=none AGENT_MCP=0; do
+    check '.token == "" and .args[-1] == "--strict-mcp-config" and (.args | index("--mcp-config") == null)' \
+        env "$setting" h-agent claude
+done
+reject 'native MCP' h-agent claude --mcp-config other
+reject 'native MCP' h-agent codex -c mcp_servers.extra.enabled=true
+reject 'native MCP' h-agent codex --profile other
+reject 'native MCP' h-agent codex -C elsewhere
+echo '[{"name":"old","enabled":true}]' >"$HOME/native"
+check '.token == "present" and (.args | index("mcp_servers.old.enabled=false") != null) and
+       (.args[-1] | startswith("mcp_servers.docs="))' h-agent codex
+check '.token == "" and .args[-1] == "mcp_servers.old.enabled=false"' env AGENT_PROFILE=none h-agent codex
+echo '[{"name":"docs","enabled":true}]' >"$HOME/native"
+reject 'cannot isolate' h-agent codex
+echo 'invalid' >"$HOME/native"
+reject 'cannot isolate' h-agent codex
+for vendor in grok agy; do
+    reject 'cannot enforce' h-agent "$vendor"
+    reject 'cannot enforce' env AGENT_PROFILE=none h-agent "$vendor"
+    reject 'would persist' env AGENT_PROFILE=review h-agent "$vendor"
+    check '.token == "" and (.args | index("mcp") == null)' env AGENT_PROFILE=review AGENT_MCP=0 h-agent "$vendor"
+done
+echo 'ok - profile validation, tuning precedence, resume and MCP selection'

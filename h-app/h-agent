@@ -17,6 +17,8 @@ usage() {
   h-network/h-agent // unattended launcher for claude · codex · agy · grok
 
 usage: h-agent [claude|agy|codex|grok] [args...]
+       h-agent account <prepare|login|status> <cli> NAME
+       h-agent profile <list|check>
        h-agent fork [claude|codex|grok] [session-id]
        h-agent mcp <add|list|remove> ...      (h-agent's MCP registry)
        h-agent [claude|agy|codex|grok] mcp ... (that CLI's own mcp command)
@@ -43,6 +45,11 @@ Any further arguments are passed straight to the chosen CLI.
 
 Environment:
   AGENT_CLI               default CLI when none is named (default: claude)
+  AGENT_ACCOUNT           vendor login name (agy supports only default)
+  AGENT_PROFILE           tuning name, independent of login and AGENT_NAME
+  AGENT_PROFILE_FILE      preferences (default: ~/.config/h-agent/profiles.json)
+  AGENT_MODEL             model for this run (native arguments take priority)
+  AGENT_RESUME            1 continues the latest session in the working directory
   AGENT_SKIP_PERMISSIONS  1 (default) skips approval prompts; 0 keeps them
   AGENT_CLAUDE_TOOLS      claude's tool list (default:
                           "Bash Read Write Edit Glob Grep"; empty = unrestricted)
@@ -410,16 +417,58 @@ grok_mcp_state() {
         else "conflict" end'
 }
 
+# Codex merges -c tables into its own settings. Enumerate the effective
+# native servers, disable extras for this run and refuse name collisions.
+filter_codex_mcp() {
+    local names name
+    if ! names=$(codex mcp list --json </dev/null 2>/dev/null |
+        jq -er --argjson wanted "$profile_mcp" '
+            select(type == "array") |
+            map(.name) | select(all(.[]; type == "string" and test("^[A-Za-z0-9_-]+\\z"))) |
+            select((. - $wanted) == .) | join("\n")' 2>/dev/null); then
+        echo 'error: cannot isolate Codex MCP servers. Check codex mcp list for unavailable, invalid or conflicting names.' >&2
+        return 2
+    fi
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        mcp_codex_flags+=(-c "mcp_servers.$name.enabled=false")
+    done <<<"$names"
+}
+
 # Claude and Codex take per-launch overrides. agy and Grok use persistent
 # native registrations. Grok expands references in HTTP headers on launch.
 apply_mcp() {
-    local cli=$1 file name entry url tf te tok var
+    local cli=$1 file names name entry url tf te tok var
     local claude_servers='{}' server grok_servers header register
     file=$(mcp_file)
-    [ "${AGENT_MCP:-1}" != 0 ] && [ -s "$file" ] || return 0
-    if ! command -v jq >/dev/null 2>&1; then
-        echo "h-agent: jq not found, skipping registered MCP servers" >&2
-        return 0
+    if [ "$profile_mcp" != null ]; then
+        # A profile with an empty list still excludes native registrations.
+        if [ "${AGENT_MCP:-1}" = 0 ]; then profile_mcp='[]'; fi
+        case "$cli" in
+            claude) mcp_claude_flags+=(--strict-mcp-config) ;;
+            codex) filter_codex_mcp || return $? ;;
+            *) echo "error: $cli persists MCP registrations and cannot enforce a per-run profile server list" >&2
+               return 2 ;;
+        esac
+        [ "$profile_mcp" != '[]' ] || return 0
+        if ! jq -e --argjson wanted "$profile_mcp" '
+            type == "object" and ($wanted - keys | length == 0)' "$file" >/dev/null 2>&1; then
+            echo 'error: profile requests an unregistered MCP server. Check h-agent mcp list.' >&2
+            return 2
+        fi
+        names=$(jq -r '.[]' <<<"$profile_mcp")
+    else
+        [ "${AGENT_MCP:-1}" != 0 ] && [ -s "$file" ] || return 0
+        if ! command -v jq >/dev/null 2>&1; then
+            echo "h-agent: jq not found, skipping registered MCP servers" >&2
+            return 0
+        fi
+        names=$(jq -r 'keys[]' "$file") || return 2
+        [ -n "$names" ] || return 0
+        if [ -n "${AGENT_PROFILE:-}" ] && { [ "$cli" = agy ] || [ "$cli" = grok ]; }; then
+            echo "error: $cli would persist registered MCP servers. Set AGENT_MCP=0 to keep its native registrations." >&2
+            return 2
+        fi
     fi
     if [ "$cli" = grok ]; then
         if ! grok_servers=$(grok mcp list --json </dev/null 2>/dev/null | jq -ce 'select(type == "array")'); then
@@ -452,6 +501,10 @@ apply_mcp() {
             tok=${!te:-}
         fi
         if [ -n "$url" ] && { [ -n "$tf" ] || [ -n "$te" ]; } && [ -z "$tok" ]; then
+            if [ "$profile_mcp" != null ]; then
+                echo "error: profile MCP server '$name' requires an available token" >&2
+                return 2
+            fi
             echo "h-agent: MCP server '$name': token is empty or unreadable, skipping" >&2
             continue
         fi
@@ -491,7 +544,7 @@ apply_mcp() {
                 "${add[@]}" </dev/null >/dev/null 2>&1 || echo "h-agent: could not register MCP server '$name' with $cli" >&2
                 ;;
         esac
-    done < <(jq -r 'keys[]' "$file")
+    done <<<"$names"
     [ "$cli" = claude ] && [ "$claude_servers" != '{}' ] &&
         mcp_claude_flags+=(--mcp-config "$(jq -c '{mcpServers: .}' <<<"$claude_servers")")
     return 0
@@ -512,6 +565,26 @@ fi
 if [ "${1:-}" = --log ] || [ "${1:-}" = log ]; then
     shift
     show_log "$@"
+    exit $?
+fi
+
+self_dir=${BASH_SOURCE[0]%/*}
+if [ "$self_dir" = "${BASH_SOURCE[0]}" ]; then self_dir=.; fi
+self_dir=$(CDPATH='' cd -- "$self_dir" && pwd) || exit 1
+if [ "${1:-}" = account ] || [ "${AGENT_ACCOUNT+x}" = x ]; then
+    # shellcheck source=h-app/seedAccount
+    . "$self_dir/seedAccount" || exit 1
+    if [ "${1:-}" = account ]; then
+        shift
+        ha_account_command "$@"
+        exit $?
+    fi
+fi
+if [ "${1:-}" = profile ]; then
+    # shellcheck source=h-app/h-agent-tuning.sh
+    . "$self_dir/h-agent-tuning.sh" || exit 1
+    shift
+    ha_profile_command "$@"
     exit $?
 fi
 
@@ -569,11 +642,15 @@ if ! command -v "$cli" >/dev/null 2>&1; then
     exit 127
 fi
 
-if [ "${1:-}" = mcp ]; then
-    # Plain `h-agent mcp ...` manages h-agent's registry above.
-    # Launch flags (bypass, --tools, hooks) belong to sessions, not this.
-    exec "$cli" "$@"
+if [ "${AGENT_ACCOUNT+x}" = x ]; then
+    ha_select_account "$cli" "$AGENT_ACCOUNT" run || exit $?
 fi
+
+# Native management commands need the selected home even before sign-in.
+case "$cli:${1:-}" in
+    *:mcp|*:--help|*:-h|*:--version|claude:auth|codex:login|codex:logout|agy:login|agy:logout)
+        exec "$cli" "$@" ;;
+esac
 
 if [ "$cli" = grok ]; then
     unset H_AGENT_GROK_CAPTURE
@@ -587,11 +664,27 @@ if [ "$cli" = grok ]; then
     esac
 fi
 
+# shellcheck source=h-app/h-agent-tuning.sh
+. "$self_dir/h-agent-tuning.sh" || exit 1
+ha_resolve_tuning "$cli" "$@" || exit $?
+if [ "$resume" = 1 ]; then
+    case "$cli:${1:-}" in
+        codex:exec|codex:e)
+            echo 'error: AGENT_RESUME is for interactive Codex. Use codex exec resume for native headless runs.' >&2
+            exit 2 ;;
+        codex:*) set -- resume --last "$@" ;;
+        *) set -- --continue "$@" ;;
+    esac
+fi
+if [ "${AGENT_ACCOUNT+x}" = x ] && [ -z "${AGENT_PROVIDER_URL:-}" ]; then
+    ha_account_ready "$cli" "$AGENT_ACCOUNT" || exit $?
+fi
+
 if [ -n "${AGENT_PROVIDER_URL:-}" ]; then
     case "$cli" in
         codex|agy)
             echo "error: $cli cannot use a local inference endpoint" >&2
-            echo "       AGENT_PROVIDER_URL is set to '$AGENT_PROVIDER_URL', but only claude" >&2
+            echo "       AGENT_PROVIDER_URL is set, but only claude" >&2
             echo "       supports one. Refusing rather than starting against the vendor." >&2
             echo "       Use 'h-agent claude', or unset AGENT_PROVIDER_URL to run $cli normally." >&2
             exit 3
@@ -619,13 +712,12 @@ if [ -n "${AGENT_PROVIDER_URL:-}" ]; then
             export ANTHROPIC_DEFAULT_SONNET_MODEL="$AGENT_PROVIDER_MODEL"
             export ANTHROPIC_DEFAULT_HAIKU_MODEL="${AGENT_PROVIDER_SMALL_MODEL:-$AGENT_PROVIDER_MODEL}"
 
-            echo "h-agent: claude → $ANTHROPIC_BASE_URL (model: $AGENT_PROVIDER_MODEL)" >&2
+            echo 'h-agent: using the configured local Claude endpoint' >&2
             ;;
     esac
 fi
 
 skip="${AGENT_SKIP_PERMISSIONS:-1}"
-tools="${AGENT_CLAUDE_TOOLS-Bash Read Write Edit Glob Grep}"
 
 # Command/event capture. On by default; AGENT_CAPTURE=0
 # disables it. The capture script lives next to this launcher and logs to
@@ -633,12 +725,6 @@ tools="${AGENT_CLAUDE_TOOLS-Bash Read Write Edit Glob Grep}"
 capture_settings=""
 capture_codex_args=()
 if [ "${AGENT_CAPTURE:-1}" != 0 ] && { [ "$cli" = claude ] || [ "$cli" = codex ] || [ "$cli" = grok ]; }; then
-    self=$0
-    case "$self" in
-        */*) ;;
-        *) self=$(command -v -- "$self" 2>/dev/null || printf '%s' "$self") ;;
-    esac
-    self_dir=$(CDPATH='' cd -- "$(dirname -- "$self")" 2>/dev/null && pwd)
     capture="$self_dir/h-agent-capture"
     if [ -n "$self_dir" ] && [ -x "$capture" ]; then
         export AGENT_CAPTURE_FILE="${AGENT_CAPTURE_FILE:-$HOME/.local/state/h-agent/commands.jsonl}"
@@ -672,21 +758,21 @@ fi
 
 mcp_claude_flags=()
 mcp_codex_flags=()
-apply_mcp "$cli"
+apply_mcp "$cli" || exit $?
 
 # Reasoning effort: default high, per-launch override via AGENT_EFFORT (a
 # per-launch flag/override beats any effort set in settings). AGENT_EFFORT=''
 # falls back to each CLI's own default. claude and agy take --effort; codex
 # takes it as a -c config override and Grok takes --reasoning-effort.
-effort="${AGENT_EFFORT-high}"
-
 flags=()
+[ -n "$model" ] && flags+=(--model "$model")
 case "$cli" in
     claude)
         [ "$skip" = "1" ] && flags+=(--dangerously-skip-permissions)
-        # Shell splitting is intentional: each tool is a separate argument.
-        # shellcheck disable=SC2206
-        [ -n "$tools" ] && flags+=(--tools $tools)
+        if [ -n "$tools" ]; then
+            read -r -a tool_args <<<"$tools"
+            flags+=(--tools "${tool_args[@]}")
+        fi
         # Idle compaction: off by default, AGENT_IDLE_COMPACTION=1 turns it on.
         # Passed per launch via --settings (beats settings.json), merged into
         # the capture settings so claude gets a single --settings argument.
@@ -712,7 +798,6 @@ case "$cli" in
             case "$arg" in
                 --) break ;;
                 --permission-mode|--permission-mode=*|--always-approve|--yolo|--dangerously-skip-permissions) skip=0 ;;
-                --reasoning-effort|--reasoning-effort=*|--effort|--effort=*) effort="" ;;
             esac
         done
         [ "$skip" = "1" ] && flags+=(--always-approve)

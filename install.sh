@@ -489,24 +489,6 @@ seed_agy_hooks() {
     fi
 }
 
-seed_grok_hooks() {
-    # Grok merges separate JSON files. The launcher supplies the executable
-    # path only for capture-enabled runs, so direct grok sessions stay private.
-    local dir=${GROK_HOME:-$HOME/.grok}/hooks
-    local target=$dir/h-agent-capture.json
-    [ ! -e "$target" ] && [ ! -L "$target" ] || return 0
-    mkdir -p "$dir"
-    cat >"$target" <<'EOF'
-{
-  "hooks": {
-    "SessionStart": [{"hooks": [{"type": "command", "command": "if [ -n \"$H_AGENT_GROK_CAPTURE\" ]; then \"$H_AGENT_GROK_CAPTURE\" grok; fi"}]}],
-    "PreToolUse": [{"matcher": "^run_terminal_command$", "hooks": [{"type": "command", "command": "if [ -n \"$H_AGENT_GROK_CAPTURE\" ]; then \"$H_AGENT_GROK_CAPTURE\" grok; fi"}]}],
-    "SessionEnd": [{"hooks": [{"type": "command", "command": "if [ -n \"$H_AGENT_GROK_CAPTURE\" ]; then \"$H_AGENT_GROK_CAPTURE\" grok; fi"}]}]
-  }
-}
-EOF
-}
-
 seed_cli_config() {
     umask 077
     mkdir -p "$HOME"
@@ -514,10 +496,14 @@ seed_cli_config() {
     seed_claude_settings
     seed_claude_statusline
     seed_agy_hooks
-    seed_grok_hooks
+    # shellcheck source=h-app/seedAccount
+    . "$tmpdir/seedAccount"
+    ha_seed_grok_hooks "${GROK_HOME:-$HOME/.grok}"
     seed_codex_config
 }
 base_download_url=${url%/h-agent}
+seedaccount_url=${H_AGENT_SEEDACCOUNT_URL:-$base_download_url/seedAccount}
+tuning_url=${H_AGENT_TUNING_URL:-$base_download_url/h-agent-tuning.sh}
 seedprofile_url=${H_AGENT_SEEDPROFILE_URL:-$base_download_url/seedProfile}
 setupconfigdir_url=${H_AGENT_SETUPCONFIGDIR_URL:-$base_download_url/setupConfigDir}
 profilelib_url=${H_AGENT_PROFILELIB_URL:-$base_download_url/h-agent-profile-lib.sh}
@@ -533,6 +519,8 @@ download_verified() {
 }
 
 download_verified "$url" "$download"
+download_verified "$seedaccount_url" "$tmpdir/seedAccount"
+download_verified "$tuning_url" "$tmpdir/h-agent-tuning.sh"
 download_verified "$seedprofile_url" "$tmpdir/seedProfile"
 download_verified "$setupconfigdir_url" "$tmpdir/setupConfigDir"
 download_verified "$profilelib_url" "$tmpdir/h-agent-profile-lib.sh"
@@ -554,6 +542,8 @@ fi
 
 install -d "$bindir"
 install -m 0755 "$download" "$bindir/h-agent"
+install -m 0755 "$tmpdir/seedAccount" "$bindir/seedAccount"
+install -m 0755 "$tmpdir/h-agent-tuning.sh" "$bindir/h-agent-tuning.sh"
 install -m 0755 "$tmpdir/seedProfile" "$bindir/seedProfile"
 install -m 0755 "$tmpdir/setupConfigDir" "$bindir/setupConfigDir"
 install -m 0755 "$tmpdir/h-agent-profile-lib.sh" "$bindir/h-agent-profile-lib.sh"

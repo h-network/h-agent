@@ -6,6 +6,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin"
 export TEST_LOG=$tmp/invocations
+export TEST_ROOT=$root
 # Deliberately different from install.sh's built-in defaults so these assertions
 # also prove install.sh honors the per-vendor version overrides.
 # (agy has no version pin, so there is nothing to override for it.)
@@ -30,6 +31,8 @@ done
 case "$url" in
     https://example.invalid/h-agent)
         body='echo installed-test-agent' ;;
+    https://example.invalid/seedAccount|https://example.invalid/h-agent-tuning.sh)
+        cp "$TEST_ROOT/h-app/${url##*/}" "$output"; exit 0 ;;
     https://example.invalid/seedProfile)
         body='echo installed-test-seedProfile' ;;
     https://example.invalid/setupConfigDir)
@@ -68,6 +71,10 @@ output=$(PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/home" SHELL=/bin/zsh \
     H_AGENT_INSTALL_URL=https://example.invalid/h-agent "$root/install.sh")
 test -x "$tmp/home/.local/bin/h-agent"
 test "$("$tmp/home/.local/bin/h-agent")" = installed-test-agent
+test -x "$tmp/home/.local/bin/seedAccount"
+test -x "$tmp/home/.local/bin/h-agent-tuning.sh"
+HOME="$tmp/home" "$tmp/home/.local/bin/seedAccount" grok demo >/dev/null
+test -s "$tmp/home/.grok-demo/hooks/h-agent-capture.json"
 test -x "$tmp/home/.local/bin/seedProfile"
 test "$("$tmp/home/.local/bin/seedProfile")" = installed-test-seedProfile
 test -x "$tmp/home/.local/bin/setupConfigDir"
@@ -172,6 +179,8 @@ grep -Fqx 'echo '\''fish_add_path "$HOME/.local/bin"'\'' >> "$HOME/.config/fish/
 PREFIX=/opt/h-agent DESTDIR="$tmp/stage" PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/stage-home" \
     H_AGENT_INSTALL_URL=https://example.invalid/h-agent "$root/install.sh" >/dev/null
 test -x "$tmp/stage/opt/h-agent/bin/h-agent"
+test -x "$tmp/stage/opt/h-agent/bin/seedAccount"
+test -x "$tmp/stage/opt/h-agent/bin/h-agent-tuning.sh"
 test -x "$tmp/stage/opt/h-agent/bin/seedProfile"
 test -x "$tmp/stage/opt/h-agent/bin/setupConfigDir"
 test -x "$tmp/stage/opt/h-agent/bin/h-agent-profile-lib.sh"

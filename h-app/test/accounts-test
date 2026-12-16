@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+set -euo pipefail
+
+# Keep the operator's real authentication, profiles and workspace out of tests.
+if [ "${1:-}" != --isolated ]; then
+    exec env -i PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" bash "$0" --isolated
+fi
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export HOME="$tmp/home dir" PATH="$tmp/bin:$root:$PATH"
+mkdir -p "$HOME/.config/h-agent" "$tmp/bin" "$tmp/work dir"
+cd "$tmp/work dir"
+
+# Fake vendor login commands are the only writers of login state. Status emits
+# fake sensitive output on both streams, including when it fails.
+cat >"$tmp/bin/vendor" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+cli=${0##*/}
+case "$cli" in
+    claude) dir=${CLAUDE_CONFIG_DIR:-$HOME/.claude} ;;
+    codex)  dir=${CODEX_HOME:-$HOME/.codex} ;;
+    grok)   dir=${GROK_HOME:-$HOME/.grok} ;;
+    agy)    dir=$HOME/.gemini/antigravity-cli ;;
+esac
+case "$cli:$*" in
+    'claude:auth status --json'|'codex:login status'|'agy:login --status')
+        echo 'fixture-private-status'
+        echo 'fixture-private-error' >&2
+        test -s "$dir/auth.json"
+        exit ;;
+    'claude:auth login --device'|'codex:login --device'|'agy:login --device'|'grok:login --device')
+        mkdir -p "$dir"
+        echo 'fixture-private-login' >"$dir/auth.json"
+        exit ;;
+esac
+echo "$cli" >>"$HOME/launches"
+if [ "${TEST_HOOK:-}" = 1 ]; then
+    echo '{"hook_event_name":"SessionStart","unused":"fixture-private-login"}' | h-agent-capture "$cli"
+fi
+jq -cn --arg dir "$dir" --arg cwd "$PWD" --arg label "${AGENT_NAME:-}" \
+    --arg signed "${CLAUDE_CODE_OAUTH_TOKEN:+yes}" --args \
+    '{dir:$dir, cwd:$cwd, label:$label, inherited:$signed, args:$ARGS.positional}' -- "$@"
+EOF
+chmod +x "$tmp/bin/vendor"
+for vendor in claude codex agy grok; do ln -s vendor "$tmp/bin/$vendor"; done
+touch "$HOME/launches"
+
+reject() {
+    local expected=$1 before
+    shift
+    before=$(wc -l <"$HOME/launches")
+    if "$@" >"$tmp/out" 2>"$tmp/err"; then
+        echo "not ok - expected failure mentioning $expected" >&2
+        exit 1
+    fi
+    grep -Fq -- "$expected" "$tmp/err"
+    test "$(wc -l <"$HOME/launches")" = "$before"
+    if grep -Fq fixture-private "$tmp/out" "$tmp/err"; then exit 1; fi
+}
+
+# No selectors preserve existing h-mesh exports and do not require sign-in.
+out=$(AGENT_PROFILES=dev=work CLAUDE_CONFIG_DIR="$HOME/.claude-legacy" \
+    CLAUDE_CODE_OAUTH_TOKEN=fixture-private-token h-agent claude)
+jq -e --arg d "$HOME/.claude-legacy" '.dir == $d and .inherited == "yes"' <<<"$out" >/dev/null
+test ! -e "$HOME/.claude-legacy"
+reject 'invalid account name' h-agent account prepare claude ../work
+reject 'invalid account name' env AGENT_ACCOUNT='' h-agent claude
+reject 'unknown account' env AGENT_ACCOUNT=missing h-agent codex -p do-not-send
+reject 'unknown account' h-agent account login grok missing
+reject 'does not support' h-agent account prepare agy work
+reject 'does not support' env AGENT_ACCOUNT=work h-agent agy
+ln -s "$tmp" "$HOME/.claude-link"
+reject 'symbolic link' h-agent account prepare claude link
+
+mkdir -p "$HOME/.claude/skills" "$HOME/.codex" "$HOME/.grok"
+echo 'fixture-private-default' >"$HOME/.claude/.credentials.json"
+echo 'fixture-private-default' >"$HOME/.codex/auth.json"
+echo 'fixture-private-default' >"$HOME/.grok/auth.json"
+echo '{"projects":{"/other":{"hasTrustDialogAccepted":true}}}' >"$HOME/.claude.json"
+
+for vendor in claude codex grok; do
+    dir=$HOME/.$vendor-work
+    h-agent account prepare "$vendor" work >/dev/null
+    test -d "$dir" && test ! -e "$dir/auth.json"
+    test ! -e "$dir/.credentials.json"
+    test ! -e "$dir/skills"
+    test -z "$(find "$dir" -maxdepth 0 -perm /077 -print)"
+    reject 'account login' h-agent account status "$vendor" work
+    reject 'account login' env AGENT_ACCOUNT=work h-agent "$vendor" do-not-send
+    # Native management commands can run in the correct account before login.
+    out=$(AGENT_ACCOUNT=work AGENT_PROFILE=missing h-agent "$vendor" mcp list)
+    jq -e --arg d "$dir" '.dir == $d and .args == ["mcp","list"]' <<<"$out" >/dev/null
+    h-agent account login "$vendor" work --device
+    test -s "$dir/auth.json"
+    h-agent account status "$vendor" work >>"$tmp/status" 2>&1
+    mkdir -p "$dir/sessions"
+    echo 'keep' >"$dir/sessions/previous"
+    echo 'custom' >"$dir/config.toml"
+    if [ "$vendor" = claude ]; then
+        jq -e '. == {"hasCompletedOnboarding":true}' "$dir/.claude.json" >/dev/null
+        echo '{"hasCompletedOnboarding":false,"projects":{"/custom":{"trusted":false}}}' >"$dir/.claude.json"
+    elif [ "$vendor" = grok ]; then
+        jq -e '.hooks.SessionStart' "$dir/hooks/h-agent-capture.json" >/dev/null
+        echo '{"hooks":{}}' >"$dir/hooks/h-agent-capture.json"
+    fi
+    cp -a "$dir" "$tmp/$vendor-before"
+    seedAccount "$vendor" work >/dev/null
+    out=$(AGENT_ACCOUNT=work h-agent "$vendor")
+    jq -e --arg d "$dir" '.dir == $d and (.args | index("--model") == null)' <<<"$out" >/dev/null
+    diff -r "$tmp/$vendor-before" "$dir"
+done
+grep -Fq 'validity is unverified' "$tmp/status"
+if grep -Fq fixture-private "$tmp/status"; then exit 1; fi
+test "$(seedAccount --export codex work)" = "export CODEX_HOME=$(printf '%q' "$HOME/.codex-work")"
+h-agent account prepare agy default
+h-agent account login agy default --device
+AGENT_ACCOUNT=default h-agent agy >"$tmp/agy"
+jq -e --arg d "$HOME/.gemini/antigravity-cli" '.dir == $d' "$tmp/agy" >/dev/null
+AGENT_ACCOUNT=default h-agent codex | jq -e --arg d "$HOME/.codex" '.dir == $d' >/dev/null
+
+reject conflicts env AGENT_ACCOUNT=work CODEX_HOME="$HOME/.codex" h-agent codex
+reject conflicts env AGENT_ACCOUNT=default CLAUDE_CONFIG_DIR="$HOME/.claude-work" h-agent claude
+reject conflict env AGENT_ACCOUNT=work CLAUDE_CODE_OAUTH_TOKEN=fixture-private-token h-agent claude
+reject conflict env AGENT_ACCOUNT=work OPENAI_API_KEY=fixture-private-token h-agent codex
+reject conflict env AGENT_ACCOUNT=work GROK_AUTH_PATH="$HOME/.grok/auth.json" h-agent grok
+reject conflict env AGENT_ACCOUNT=work GROK_AUTH_PROVIDER_COMMAND=fixture-private-command h-agent grok
+reject conflict env AGENT_ACCOUNT=work AGENT_PROVIDER_URL=http://localhost AGENT_PROVIDER_MODEL=local h-agent claude
+AGENT_ACCOUNT=default AGENT_PROVIDER_URL=http://localhost/fixture-private-endpoint AGENT_PROVIDER_MODEL=local \
+    AGENT_PROVIDER_TOKEN=fixture-private-token h-agent claude >"$tmp/local" 2>&1
+
+# h-mesh contract: only logical names, a workspace and common overrides.
+cat >"$HOME/.config/h-agent/profiles.json" <<'EOF'
+{"profiles":{
+ "review":{"vendors":{"claude":[{"model":"sonnet","effort":"medium"}],"codex":[{"model":"test-codex","effort":"low"}]},"claude_tools":["Bash"]},
+ "coding":{"vendors":{"claude":[{"model":"opus","effort":"high"}]},"claude_tools":["Bash","Edit"]}}}
+EOF
+h-agent account prepare claude personal >/dev/null
+h-agent account login claude personal --device
+launch() {
+    AGENT_NAME=$1 AGENT_ACCOUNT=$2 AGENT_PROFILE=$3 AGENT_RESUME=1 \
+        AGENT_SKIP_PERMISSIONS=0 h-agent "$4"
+}
+launch dev work coding claude >"$tmp/dev" & dev_pid=$!
+launch reviewer work review claude >"$tmp/review" & reviewer_pid=$!
+launch other personal review claude >"$tmp/other" & other_pid=$!
+wait "$dev_pid"
+wait "$reviewer_pid"
+wait "$other_pid"
+test -z "${CLAUDE_CONFIG_DIR+x}${CODEX_HOME+x}${GROK_HOME+x}"
+jq -se --arg work "$HOME/.claude-work" --arg personal "$HOME/.claude-personal" --arg cwd "$PWD" '
+    all(.[]; .cwd == $cwd and (.args | index("--continue") != null) and
+        (.args | index("--dangerously-skip-permissions") == null)) and
+    .[0].dir == $work and .[1].dir == $work and .[2].dir == $personal and
+    .[0].label == "dev" and .[1].label == "reviewer" and .[2].label == "other" and
+    (.[0].args | contains(["opus","high","Edit"])) and
+    (.[1].args | contains(["sonnet","medium","Bash"])) and
+    (.[1].args | index("Edit") == null) and .[1].args == .[2].args
+' "$tmp/dev" "$tmp/review" "$tmp/other" >/dev/null
+TEST_HOOK=1 launch different work review claude >"$tmp/different"
+jq -se '.[0].args == .[1].args and .[0].dir == .[1].dir' "$tmp/review" "$tmp/different" >/dev/null
+jq -e '.name == "different"' "$HOME/.local/state/h-agent/commands.jsonl" >/dev/null
+launch reviewer work review codex | jq -e --arg d "$HOME/.codex-work" '
+    .dir == $d and (.args | contains(["resume","--last","test-codex","model_reasoning_effort=\"low\""]))
+' >/dev/null
+echo '{"profiles":{"review":{"effort":"low"}}}' >"$HOME/.config/h-agent/profiles.json"
+launch dev work review claude | jq -e '.args | index("low") != null' >/dev/null
+diff -r "$tmp/claude-before" "$HOME/.claude-work"
+diff -r "$tmp/codex-before" "$HOME/.codex-work"
+if grep -Fq fixture-private "$HOME/.config/h-agent/profiles.json" "$HOME/.local/state/h-agent/commands.jsonl" \
+    "$tmp/local" "$tmp/dev" "$tmp/review" "$tmp/other" "$tmp/different"; then exit 1; fi
+echo 'ok - vendor accounts and logical h-mesh launch contract'
