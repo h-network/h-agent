@@ -114,6 +114,35 @@ class LocalTests(unittest.TestCase):
         self.assertEqual(set(self.rows()[0]), {"prompt", "response", "run_id", "completed_at"})
         self.assertEqual(sessions.names(), ["review"])
 
+    def test_unreadable_response_does_not_poison_future_turns(self):
+        self.turn()
+        self.invoke.return_value["response"] = "answer\0suffix"
+        result = self.turn("second", "run2")
+        self.assertEqual(result["error"]["code"], "storage_failed")
+        self.assertEqual(result["response"], "answer\0suffix")
+        self.invoke.return_value["response"] = "valid"
+        self.assertEqual(self.turn("third", "run3")["history_turns_included"], 1)
+        self.assertEqual([row["run_id"] for row in self.rows()], ["run1", "run3"])
+
+    def test_listing_during_atomic_replacement(self):
+        self.turn()
+        replacement = self.base / "replacement"
+        replacement.write_bytes(self.path.read_bytes())
+        replacement.chmod(0o600)
+
+        def race(operation):
+            def lookup(name, *args, **kwargs):
+                result = operation(name, *args, **kwargs)
+                if name == self.path.name:
+                    os.replace(replacement, self.path)
+                return result
+            return lookup
+
+        # A writer replaces the directory entry immediately after lookup.
+        with patch("os.open", race(os.open)), patch("os.stat", race(os.stat)):
+            self.assertEqual(sessions.names(), ["review"])
+        self.assertFalse(replacement.exists())
+
     def test_zero_skips_recall_without_trimming_file(self):
         for i in range(5):
             self.turn(str(i), str(i))
@@ -195,7 +224,10 @@ class LocalTests(unittest.TestCase):
         target = Path.home() / "outside"
         target.write_text("unchanged")
         sessions.names()
+        target.chmod(0o600)
         self.path.symlink_to(target)
+        with self.assertRaises(PermissionError):
+            sessions.names()
         self.assertEqual(self.turn()["error"]["code"], "history_unavailable")
         self.assertEqual(target.read_text(), "unchanged")
         self.base.rename(self.base.with_name("away"))

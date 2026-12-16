@@ -127,6 +127,11 @@ class LocalHandoff(unittest.TestCase):
             else:
                 self.fail("writer never started")
             self.request(second, "/api/sessions/1", method="DELETE", status=409)
+            waiting = self.submit(second, "claude", 1, "Remember bad")
+            self.request(second, waiting + "/cancel", {})
+            events = self.request(second, waiting + "/events")
+            self.assertEqual(events[-1]["type"], "run.cancelled")
+            self.assertEqual(self.request(second, "/api/sessions"), {"sessions": []})
             read = self.submit(second, "claude", 1, "Recall")
             other = self.submit(second, "grok", 2, "Recall")
             self.assertEqual(self.result(second, other), "unknown")

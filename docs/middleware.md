@@ -106,7 +106,9 @@ agent_request "$api/sessions"
 agent_request -X DELETE "$api/sessions/research"
 ```
 
-Listing returns `{"sessions":["research"]}`. URL-encode the name as one path
+Listing returns `{"sessions":["research"]}`. It can run during commits and
+may include names deleted concurrently or omit newly created names.
+URL-encode the name as one path
 segment for deletion. Forgetting returns `{"forgotten":"research"}`, 404
 for a missing name or 409 if another process holds the session lock. Stop
 new submissions and drain queued jobs before deleting. Existing job results
@@ -115,6 +117,8 @@ and event replay have separate lifetimes.
 Missing storage access yields `history_unavailable` before inference.
 A `storage_failed` result includes `vendor_status: "completed"`, the response
 and any reported usage for recovery while the job remains available.
+A response containing NUL cannot be stored as dialogue. It yields
+`storage_failed` and leaves the previous transcript intact.
 Check storage before resubmitting. For retry and crash behavior see
 [file behavior](sessions.md#file-behavior).
 

@@ -48,14 +48,17 @@ def directory(scope):
         os.close(fd)
 
 
+def _check_file(info):
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+            or info.st_mode & 0o077 or info.st_nlink != 1):
+        raise PermissionError("unsafe session file")
+
+
 @contextmanager
 def _file(directory_fd, name, flags=os.O_RDONLY):
     fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=directory_fd)
     try:
-        info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                or info.st_mode & 0o077 or info.st_nlink != 1):
-            raise PermissionError("unsafe session file")
+        _check_file(os.fstat(fd))
         yield fd
     finally:
         os.close(fd)
@@ -70,8 +73,10 @@ def names(scope=None):
             name = unquote(entry[:-6])
             try:
                 if filename(name) == entry:
-                    with _file(fd, entry):
-                        found.append(name)
+                    # Listing needs only metadata. Opening first can leave us
+                    # checking an unlinked inode after a concurrent commit.
+                    _check_file(os.stat(entry, dir_fd=fd, follow_symlinks=False))
+                    found.append(name)
             except (FileNotFoundError, ValueError):
                 continue
     return sorted(found)
@@ -158,7 +163,7 @@ class Conversation:
                 os.unlink(scratch, dir_fd=self.fd)
 
     def commit(self, run_id, prompt, response):
-        row = dict(run_id=run_id, prompt=prompt, response=response,
+        row = dict(run_id=text(run_id), prompt=text(prompt), response=text(response),
                    completed_at=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
         record = (json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
         try:
