@@ -69,6 +69,13 @@ none, Codex and Grok accept minimal, and Codex accepts ultra. Model-specific
 support depends on the worker and CLI. The service rejects unknown fields,
 including explicit history, scope, profile, workspace, credentials and native flags.
 
+For [local inference](../README.md#local-inference-with-vllm-or-ollama),
+set `AGENT_PROVIDER_URL`, `AGENT_PROVIDER_MODEL` and an optional
+`AGENT_PROVIDER_TOKEN` on the service process. Clients select `claude`,
+`codex` or `grok` and omit `model`. The service keeps the endpoint and
+its credentials out of the request body. A local agy job or a conflicting
+model override fails before any vendor CLI runs.
+
 An optional `Idempotency-Key` (1–128 visible ASCII characters without spaces)
 reuses a retained run for the same token and equivalent parameters. Changed
 parameters, including history limits, return 409. Omit the key for intentional

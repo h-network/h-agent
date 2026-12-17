@@ -529,6 +529,10 @@ for vendor in claude codex agy grok; do
     script=h-agent-lean-$vendor.sh
     download_verified "$base_download_url/$script" "$tmpdir/$script"
 done
+for vendor in codex grok; do
+    script=h-agent-local-$vendor.sh
+    download_verified "$base_download_url/$script" "$tmpdir/$script"
+done
 mkdir -p "$tmpdir/h_agent"
 for module in __init__ __main__ runner claude codex agy grok server jobs worker sessions history; do
     file=h_agent/$module.py
@@ -556,7 +560,7 @@ fi
 install -d "$bindir"
 install -d "$bindir/h_agent"
 install -m 0644 "$tmpdir"/h_agent/*.py "$bindir/h_agent/"
-install -m 0644 "$tmpdir"/h-agent-lean-*.sh "$bindir/"
+install -m 0644 "$tmpdir"/h-agent-lean-*.sh "$tmpdir"/h-agent-local-*.sh "$bindir/"
 install -m 0755 "$download" "$bindir/h-agent"
 install -m 0755 "$tmpdir/seedAccount" "$bindir/seedAccount"
 install -m 0755 "$tmpdir/h-agent-tuning.sh" "$bindir/h-agent-tuning.sh"

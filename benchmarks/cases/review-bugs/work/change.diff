@@ -1,0 +1,44 @@
+diff --git a/orders.py b/orders.py
+index ac30e4f..ac507fc 100644
+--- a/orders.py
++++ b/orders.py
+@@ -1,34 +1,25 @@
+ """Packing desk helpers. Each row is a (sku, units, unit_cents) tuple.
+ Orders are lists, possibly empty. SKUs are strings and can repeat.
+ Units and unit prices are positive integers.
+ """
+
+
+ def subtotal(rows):
+     """Return the merchandise total in cents, before shipping."""
+-    total = 0
+-    for sku, units, price in rows:
+-        total += units * price
+-    return total
++    return sum(units * price for _, units, price in rows)
+
+
+ def pick_list(rows):
+     """Map each SKU to the total units to pick across all rows."""
+-    counts = {}
+-    for sku, units, price in rows:
+-        counts[sku] = counts.get(sku, 0) + units
+-    return counts
++    return {sku: units for sku, units, _ in rows}
+
+
+ def shipping(rows):
+     """Charge 450 cents per order below 5000 cents, otherwise ship free."""
+-    if subtotal(rows) >= 5000:
+-        return 0
+-    return 450
++    return 0 if subtotal(rows) > 5000 else 450
+
+
+ def carton_count(rows):
+     """Pack all units together, up to 12 per carton. Return cartons needed."""
+-    units = sum(row[1] for row in rows)
+-    full, extra = divmod(units, 12)
+-    return full + int(extra != 0)
++    units = sum(quantity for _, quantity, _ in rows)
++    return units // 12 + 1

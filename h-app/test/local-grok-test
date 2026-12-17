@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export HOME="$tmp/home" TMPDIR="$tmp/tmp"
+mkdir -p "$HOME" "$TMPDIR" "$tmp/bin" "$tmp/out"
+fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
+leftovers() { find "$TMPDIR" -mindepth 1 | wc -l; }
+
+# A fake grok records what it was given and never touches the network.
+cat >"$tmp/bin/grok" <<'FAKE'
+#!/usr/bin/env bash
+out=$FAKE_OUT
+jq -cn --args '$ARGS.positional' -- "$@" >"$out/argv"
+printf '%s' "$GROK_HOME" >"$out/home"
+cp "$GROK_HOME/config.toml" "$out/config" 2>/dev/null || true
+{
+    printf 'key=%s\n' "${H_AGENT_LOCAL_GROK_KEY-unset}"
+    printf 'provider_token=%s\n' "${AGENT_PROVIDER_TOKEN-unset}"
+    for v in XAI_API_KEY GROK_CODE_XAI_API_KEY GROK_MODELS_BASE_URL GROK_CLI_CHAT_PROXY_BASE_URL \
+        GROK_CONFIG GROK_CONFIG_PATH GROK_AUTH_PROVIDER_COMMAND GROK_DEPLOYMENT_KEY; do
+        printf '%s=%s\n' "$v" "${!v-unset}"
+    done
+    printf 'HOME=%s\ntelemetry=%s\nupdate=%s\n' "$HOME" "$GROK_TELEMETRY_ENABLED" "$GROK_DISABLE_AUTOUPDATER"
+} >"$out/env"
+case "${FAKE_MODE:-}" in
+    stdin) cat >"$out/stdin"; echo to-stdout; echo to-stderr >&2; exit 42 ;;
+    wait) trap 'echo TERM >"$out/signal"; exit 7' TERM; echo ready >"$out/ready"
+          while :; do sleep 0.05; done ;;
+esac
+FAKE
+chmod +x "$tmp/bin/grok"
+export PATH="$tmp/bin:$PATH" FAKE_OUT="$tmp/out"
+
+# Stand in for the launcher: validate, apply "MCP", then run in place of exec.
+cat >"$tmp/driver" <<DRIVER
+. "$root/h-agent-local-grok.sh"
+ha_local_grok "\$@" || exit \$?
+[ -z "\${FAKE_MCP:-}" ] || grok mcp list
+flags=(--always-approve --model "\$model")
+ha_exec_local_grok "\${flags[@]}" -p "--prompt \$url"
+exit \$?
+DRIVER
+launch() {
+    env AGENT_PROVIDER_URL="$1" AGENT_PROVIDER_MODEL="${2-served/model:1}" "${@:3}" bash "$tmp/driver"
+}
+launch_bg() {
+    exec env AGENT_PROVIDER_URL="$1" AGENT_PROVIDER_MODEL="$2" bash "$tmp/driver"
+}
+secret=tok-9f2c-secret
+
+# Arguments, config, isolation and cleanup.
+XAI_API_KEY=hosted GROK_CODE_XAI_API_KEY=hosted GROK_MODELS_BASE_URL=https://hosted.invalid \
+    GROK_CLI_CHAT_PROXY_BASE_URL=https://hosted.invalid GROK_CONFIG='{}' GROK_CONFIG_PATH=/x \
+    GROK_AUTH_PROVIDER_COMMAND=/x GROK_DEPLOYMENT_KEY=hosted \
+    launch 'http://127.0.0.1:8000/v1//' served/model:1 AGENT_PROVIDER_TOKEN=$secret
+test "$(cat "$tmp/out/argv")" = '["--always-approve","--model","h-local","-p","--prompt http://127.0.0.1:8000"]' \
+    || fail 'unexpected grok arguments'
+grep -Fqx "key=$secret" "$tmp/out/env" || fail 'token missing from grok environment'
+grep -Fqx provider_token=unset "$tmp/out/env" || fail 'token still inherited under its launcher name'
+for v in XAI_API_KEY GROK_CODE_XAI_API_KEY GROK_MODELS_BASE_URL GROK_CLI_CHAT_PROXY_BASE_URL \
+    GROK_CONFIG GROK_CONFIG_PATH GROK_AUTH_PROVIDER_COMMAND GROK_DEPLOYMENT_KEY; do
+    grep -Fqx "$v=unset" "$tmp/out/env" || fail "$v reached grok"
+done
+grep -Fqx "HOME=$HOME" "$tmp/out/env" || fail 'HOME changed'
+grep -Fqx telemetry=0 "$tmp/out/env" || fail 'telemetry not disabled'
+test ! -e "$HOME/.grok" || fail 'real Grok config was created'
+grep -Fq 'base_url = "http://127.0.0.1:8000/v1"' "$tmp/out/config" || fail 'base_url'
+grep -Fq 'model = "served/model:1"' "$tmp/out/config" || fail 'model id'
+grep -Fq '[model.h-local]' "$tmp/out/config" || fail 'alias block'
+grep -Fq 'default = "h-local"' "$tmp/out/config" || fail 'default model'
+grep -Fq 'env_key = "H_AGENT_LOCAL_GROK_KEY"' "$tmp/out/config" || fail 'credential source'
+grep -Fq 'api_backend = "chat_completions"' "$tmp/out/config" || fail 'backend'
+grep -Fq 'telemetry = false' "$tmp/out/config" || fail 'config telemetry'
+if grep -Fq "$secret" "$tmp/out/config" "$tmp/out/argv"; then fail 'token leaked to a file or argument'; fi
+test "$(leftovers)" = 0 || fail 'temporary home left behind'
+
+# No token: a placeholder keeps credential lookup from reaching a login.
+launch http://localhost:9 m
+grep -Fqx key=local-endpoint-no-token "$tmp/out/env" || fail 'placeholder key'
+
+# The home exists before MCP setup and is private.
+FAKE_MCP=1 launch http://localhost:9 m
+test "$(cat "$tmp/out/argv")" = '["--always-approve","--model","h-local","-p","--prompt http://localhost:9"]' \
+    || fail 'MCP step disturbed the launch'
+test "$(leftovers)" = 0 || fail 'home left after MCP run'
+cat >"$tmp/mode" <<'MODE'
+. "$1/h-agent-local-grok.sh"
+ha_local_grok
+printf '%s %s\n' "$(stat -c %a "$GROK_HOME")" "$(stat -c %a "$GROK_HOME/config.toml")" >"$FAKE_OUT/modes"
+exit 5
+MODE
+status=0; AGENT_PROVIDER_URL=http://h:1 AGENT_PROVIDER_MODEL=m bash "$tmp/mode" "$root" || status=$?
+test "$status" = 5 || fail 'exit status lost before launch'
+test "$(cat "$tmp/out/modes")" = '700 600' || fail 'home or config is not private'
+test "$(leftovers)" = 0 || fail 'home left after early exit'
+
+# Normalization and rejection leave nothing behind.
+launch 'https://h.example:8443/v1' m
+grep -Fq 'base_url = "https://h.example:8443/v1"' "$tmp/out/config" || fail 'https root'
+for bad in '' ftp://h http://u:p@h:1 'http://h/?k=v' 'http://h/#f' 'http:// h' 'http://h"x' http://; do
+    status=0
+    launch "$bad" m 2>"$tmp/err" || status=$?
+    test "$status" = 3 || fail "accepted URL '$bad'"
+done
+for bad in '' 'a b' 'a"b' 'a\b'; do
+    status=0
+    launch http://h:1 "$bad" 2>"$tmp/err" || status=$?
+    test "$status" = 3 || fail "accepted model '$bad'"
+done
+status=0; bash -c ". '$root/h-agent-local-grok.sh'; ha_exec_local_grok x" 2>/dev/null || status=$?
+test "$status" = 3 || fail 'ran without ha_local_grok'
+test "$(leftovers)" = 0 || fail 'rejected input created state'
+
+for arg in --continue --resume=session-1 --fork-session; do
+    status=0
+    AGENT_PROVIDER_URL=http://h:1 AGENT_PROVIDER_MODEL=m "$root/h-agent" grok "$arg" 2>"$tmp/err" || status=$?
+    test "$status" = 3 || fail 'accepted local native resume'
+    grep -Fq -- '--session NAME' "$tmp/err"
+done
+
+# stdin, stdout, stderr and the exit status pass through.
+status=0
+printf 'piped in\n' | FAKE_MODE=stdin launch http://h:1 m >"$tmp/stdout" 2>"$tmp/stderr" || status=$?
+test "$status" = 42 || fail 'exit status lost'
+grep -Fqx 'piped in' "$tmp/out/stdin" || fail 'stdin lost'
+{ grep -Fqx to-stdout "$tmp/stdout" && grep -Fqx to-stderr "$tmp/stderr"; } || fail 'output streams lost'
+test "$(leftovers)" = 0 || fail 'home left after run'
+
+# TERM reaches grok and the home is removed.
+rm -f "$tmp/out/ready" "$tmp/out/signal"
+FAKE_MODE='wait' launch_bg http://h:1 m &
+pid=$!
+for _ in $(seq 100); do [ -e "$tmp/out/ready" ] && break; sleep 0.05; done
+test -e "$tmp/out/ready" || fail 'fake grok did not start'
+kill -TERM "$pid"
+status=0; wait "$pid" || status=$?
+test "$status" = 7 || fail "TERM status $status"
+grep -Fqx TERM "$tmp/out/signal" || fail 'TERM not forwarded'
+test "$(leftovers)" = 0 || fail 'home left after TERM'
+
+# TERM before launch (during MCP setup) also cleans up.
+cat >"$tmp/early" <<EARLY
+. "$root/h-agent-local-grok.sh"
+ha_local_grok
+echo up >"\$FAKE_OUT/early"
+while :; do sleep 0.05; done
+EARLY
+rm -f "$tmp/out/early"
+AGENT_PROVIDER_URL=http://h:1 AGENT_PROVIDER_MODEL=m bash "$tmp/early" &
+pid=$!
+for _ in $(seq 100); do [ -e "$tmp/out/early" ] && break; sleep 0.05; done
+test -e "$tmp/out/early" || fail 'early driver did not start'
+kill -TERM "$pid"
+status=0; wait "$pid" || status=$?
+test "$status" = 143 || fail "early TERM status $status"
+test "$(leftovers)" = 0 || fail 'home left after early TERM'
+
+printf 'ok - local Grok configuration\n'

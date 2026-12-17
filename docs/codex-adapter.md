@@ -18,8 +18,15 @@ remain accessible under the user's normal permissions.
 
 ## One turn
 
-`h_agent.codex.command(prompt)` supplies `exec --json --ephemeral -` and
-the original stdin text. Use a fresh Adapter for each invocation. Pass
+`h_agent.codex.command(prompt)` supplies
+`exec --json --ephemeral -c allow_login_shell=false -` and the original
+stdin text. For `h-agent run codex` and Codex jobs in `h-agent serve`,
+shell tools use a non-login shell so login profiles cannot replace the
+inherited `PATH`. Put required tools on the caller's or service's `PATH`
+before launch. Codex rejects explicit `login=true` tool requests in this
+mode. Direct `h-agent codex` and `h-agent codex exec` keep native behavior.
+
+Use a fresh Adapter for each invocation. Pass
 decoded JSONL objects to `feed` and publish its returned progress records.
 The last completed agent message supplies the answer on `turn.completed`.
 Tool events expose only the tool category and item ID. An error item can

@@ -168,15 +168,18 @@ def invoke(run, prompt, *, env, cwd, cancel):
         return cancelled()
     if provider not in PROVIDERS or not prompt.strip() or "\0" in prompt:
         return failure("invalid_request", "Select a supported CLI and supply a text prompt.")
+    if env.get("AGENT_PROVIDER_URL"):
+        if provider == "agy":
+            return failure("invalid_request", "Local inference supports claude, codex and grok.")
+        if not env.get("AGENT_PROVIDER_MODEL"):
+            return failure("invalid_configuration", "Set AGENT_PROVIDER_MODEL for local inference.")
+        if env.get("AGENT_MODEL"):
+            return failure("invalid_request", "The local model is selected by AGENT_PROVIDER_MODEL.")
     module = importlib.import_module("." + provider, __package__)
     adapter = module.Adapter()
     args, stdin = module.command(prompt)
     # One-shot requests never inherit an interactive continue directive.
     child_env = dict(env, AGENT_RESUME="0")
-    if provider == "claude" and env.get("AGENT_PROVIDER_URL"):
-        # Claude Code can request 32k output tokens even for a two-token
-        # reply. A local server may reject that before starting inference.
-        child_env.setdefault("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "4096")
     try:
         process = subprocess.Popen(
             [str(LAUNCHER), provider, *args], env=child_env, cwd=cwd,

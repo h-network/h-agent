@@ -1,0 +1,16 @@
+{
+  "prompt": "Identify the unexpected disk space consumer from the output above. Reply with ONLY a single raw JSON object (no markdown fences, no extra text) with these exact keys and types: {\"mount_point\": string (mount point with the highest Use% in df-snapshot.txt), \"culprit_dir\": string (exact leaf directory path accounting for the largest unexpected disk usage under that mount), \"culprit_dir_bytes\": integer (value du-var.txt lists for that directory in bytes), \"largest_file\": string (exact path of the single largest file in du-var.txt), \"largest_file_bytes\": integer (exact byte size of largest_file), \"core_files\": array of strings (all .core file paths inside culprit_dir)}.",
+  "command": "cat df-snapshot.txt du-var.txt",
+  "expected": {
+    "mount_point": "/var",
+    "culprit_dir": "/var/spool/worker-tmp",
+    "culprit_dir_bytes": 35433484800,
+    "largest_file": "/var/spool/worker-tmp/job-8812.core",
+    "largest_file_bytes": 12884901888,
+    "core_files": [
+      "/var/spool/worker-tmp/job-8812.core",
+      "/var/spool/worker-tmp/job-8819.core",
+      "/var/spool/worker-tmp/job-8824.core"
+    ]
+  }
+}

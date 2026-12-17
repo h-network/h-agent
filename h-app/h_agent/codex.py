@@ -12,7 +12,8 @@ _TOOLS = {
 
 
 def command(prompt: str) -> tuple[list[str], str | None]:
-    return ["exec", "--json", "--ephemeral", "-"], prompt
+    # Login profiles can replace the caller's PATH before a shell tool runs.
+    return ["exec", "--json", "--ephemeral", "-c", "allow_login_shell=false", "-"], prompt
 
 
 class Adapter:
