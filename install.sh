@@ -534,7 +534,7 @@ for vendor in codex grok; do
     download_verified "$base_download_url/$script" "$tmpdir/$script"
 done
 mkdir -p "$tmpdir/h_agent"
-for module in __init__ __main__ runner claude codex agy grok server jobs worker sessions history; do
+for module in __init__ __main__ runner claude codex agy grok server jobs worker sessions history policy; do
     file=h_agent/$module.py
     download_file "$base_download_url/$file" "$tmpdir/$file"
     if [ ! -s "$tmpdir/$file" ] || ! head -n 1 "$tmpdir/$file" | grep -q '^# SPDX-License-Identifier:'; then
