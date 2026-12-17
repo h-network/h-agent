@@ -229,12 +229,12 @@ class ShellTest(unittest.TestCase):
         name = "settings.local.json" if where.endswith(":local") else "settings.json"
         (base / name).write_text(data if isinstance(data, str) else json.dumps(data))
 
-    def call(self, args="", flags="", env=None):
+    def call(self, args="", flags="", env=None, cwd=None):
         script = (f'source "{SHELL}"; flags=({flags}); ha_lean_claude {args}; rc=$?; '
                   'printf "%s\\0" "$rc" "${flags[@]}"')
         proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
-                              cwd=self.work, env={"PATH": os.environ["PATH"],
-                                                  "HOME": str(self.home), **(env or {})})
+                              cwd=cwd or self.work, env={"PATH": os.environ["PATH"],
+                                                         "HOME": str(self.home), **(env or {})})
         self.assertEqual(proc.returncode, 0, proc.stderr)
         rc, *out = proc.stdout.split("\0")[:-1]
         self.assertEqual(rc, "0")
@@ -333,6 +333,69 @@ class ShellTest(unittest.TestCase):
         self.assertEqual(self.merged(self.call())["enabledPlugins"], {"e@m": False})
         self.assertEqual(self.call(flags="--settings notjson"),
                          ["--settings", "notjson", *LEAN])
+
+    def enable(self, directory, name="p@m", local=False):
+        (directory / ".claude").mkdir(parents=True, exist_ok=True)
+        file = directory / ".claude" / ("settings.local.json" if local else "settings.json")
+        file.write_text(json.dumps({"enabledPlugins": {name: True}}))
+
+    def test_repository_root_settings_apply_in_a_subdirectory(self):
+        repo = self.work / "repo"
+        deep = repo / "mid" / "deep"
+        deep.mkdir(parents=True)
+        (repo / ".git").mkdir()
+        self.enable(repo, "root@m")  # Claude ignores the root's shared file from a subdirectory
+        self.enable(repo, "rootlocal@m", local=True)
+        self.enable(deep, "cwd@m")
+        self.enable(deep, "cwdlocal@m", local=True)
+        self.enable(repo / "mid", "between@m")  # nor does it read directories between
+        self.enable(repo / "mid", "betweenlocal@m", local=True)
+        out = self.call(cwd=deep)
+        self.assertEqual(self.merged(out)["enabledPlugins"],
+                         {"cwd@m": False, "cwdlocal@m": False, "rootlocal@m": False})
+
+    def test_git_file_marks_a_worktree_root(self):
+        repo = self.work / "wt"
+        (repo / "sub").mkdir(parents=True)
+        (repo / ".git").write_text("gitdir: elsewhere\n")
+        self.enable(repo, "root@m", local=True)
+        self.assertEqual(self.merged(self.call(cwd=repo / "sub"))["enabledPlugins"],
+                         {"root@m": False})
+
+    def test_nothing_above_the_repository_boundary_is_read(self):
+        outer = self.work / "outer"
+        src = outer / "inner" / "src"
+        src.mkdir(parents=True)
+        (outer / ".git").mkdir()
+        (outer / "inner" / ".git").mkdir()
+        self.enable(outer, "outer@m", local=True)
+        self.enable(self.work, "above@m", local=True)
+        self.assertEqual(self.call(cwd=src), LEAN)
+
+    def test_outside_a_repository_only_the_working_directory_counts(self):
+        parent = self.work / "plain"
+        child = parent / "child"
+        child.mkdir(parents=True)
+        self.enable(parent, "parent@m")
+        self.assertEqual(self.call(cwd=child), LEAN)
+        self.enable(child, "child@m")
+        self.assertEqual(self.merged(self.call(cwd=child))["enabledPlugins"], {"child@m": False})
+
+    def test_sessions_without_plugin_settings_start_no_process(self):
+        bin_dir = self.home / "bin"
+        bin_dir.mkdir()
+        log = self.home / "jq.log"
+        (bin_dir / "jq").write_text(f'#!/bin/sh\necho jq >> "{log}"\nexec {shutil.which("jq")} "$@"\n')
+        (bin_dir / "jq").chmod(0o755)
+        (self.work / ".git").mkdir()
+        (self.home / ".claude" / "settings.json").write_text('{"model": "x"}')
+        (self.work / ".claude" / "settings.local.json").write_text('{"permissions": {}}')
+        env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+        self.assertEqual(self.call(env=env), LEAN)
+        self.assertFalse(log.exists(), "jq ran although no file mentions enabledPlugins")
+        self.enable(self.work, "p@m")
+        self.call(env=env)
+        self.assertTrue(log.exists())
 
     def test_config_dir_override_and_no_jq(self):
         other = self.home / "other"
@@ -522,6 +585,49 @@ class RealCliTest(unittest.TestCase):
         self.assertIn("demoskill", " ".join(self.names(init["skills"])))
         self.assertIn("ran", self.pluginlog.read_text())
         self.assertIn("Agent", [t["name"] for t in request["tools"]])
+
+    def repo_with_root_plugins(self, name="settings.local.json"):
+        repo = self.tmp / f"repo{len(list(self.tmp.glob('repo*')))}"
+        deep = repo / "sub" / "deeper"
+        deep.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+        (repo / ".claude").mkdir()
+        (repo / ".claude" / name).write_text('{"enabledPlugins":{"demo@local":true}}')
+        return deep
+
+    def launch_in(self, cwd, *args, **extra):
+        user = self.home / ".claude" / "settings.json"
+        saved = user.read_text()
+        # The plugin must come from the repository root alone; keep the marketplace.
+        data = json.loads(saved)
+        data.pop("enabledPlugins", None)
+        user.write_text(json.dumps(data))
+        try:
+            old = self.work
+            type(self).work = cwd
+            try:
+                return self.launch(*args, **extra)
+            finally:
+                type(self).work = old
+        finally:
+            user.write_text(saved)
+
+    @unittest.skipUnless(shutil.which("git"), "needs git")
+    def test_repository_root_local_plugins_are_off_from_a_subdirectory(self):
+        deep = self.repo_with_root_plugins()
+        wide = self.launch_in(deep, AGENT_PROFILE="wide", AGENT_PROFILE_FILE=str(self.profiles))[0]
+        self.assertIn("demo", self.names(wide["plugins"]), "the fixture must make Claude load it")
+        init, _, _ = self.launch_in(deep)
+        self.assertNotIn("demo", self.names(init["plugins"]))
+        self.assertEqual(self.pluginlog.read_text(), "", "a plugin hook ran")
+
+    @unittest.skipUnless(shutil.which("git"), "needs git")
+    def test_vendor_canary_root_shared_settings_are_not_read_from_a_subdirectory(self):
+        # The launcher skips the repository root's settings.json because Claude
+        # does. If this fails, Claude changed and the launcher must read it too.
+        deep = self.repo_with_root_plugins("settings.json")
+        init = self.launch_in(deep, AGENT_PROFILE="wide", AGENT_PROFILE_FILE=str(self.profiles))[0]
+        self.assertNotIn("demo", self.names(init["plugins"]))
 
     def test_native_settings_keep_plugins_as_the_caller_chose(self):
         init, _, _ = self.launch("--settings", json.dumps({"enabledPlugins": {"demo@local": True}}))
