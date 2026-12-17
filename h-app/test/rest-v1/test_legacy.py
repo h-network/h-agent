@@ -348,6 +348,9 @@ class CancellationAndOrdering(ServiceCase):
 
     @unittest.expectedFailure
     def test_forget_while_a_job_is_queued_for_the_conversation_is_busy(self):
+        self.check_forget_while_queued()
+
+    def check_forget_while_queued(self):
         # Pending contract decision (h-agent-dev, 04:59): v1 DELETE must return 409 while any
         # non-terminal job targets the scope/name. Legacy /api allows it when the job is still
         # queued behind a full worker pool (it holds no conversation lock yet).

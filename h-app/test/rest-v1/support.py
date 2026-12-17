@@ -97,6 +97,7 @@ class Service:
         self.tokens = {"a1": secrets.token_hex(32), "a2": secrets.token_hex(32), "b1": secrets.token_hex(32)}
         self.scopes = {"a1": "alpha", "a2": "alpha", "b1": "beta"}
         self.extra_env = dict(extra_env or {})
+        self.base = "/api"
         self.process = None
         self.port = None
 
@@ -152,6 +153,7 @@ class Service:
 
     # --- HTTP --------------------------------------------------------------
     def request(self, who, method, path, body=None, headers=None, raw_body=None, timeout=20):
+        path = self.path(path)
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
         hdrs = dict(headers or {})
         if who:
@@ -166,6 +168,10 @@ class Service:
             return Response(res.status, dict(res.getheaders()), res.read())
         finally:
             conn.close()
+
+    def path(self, path):
+        """Rewrite /api/... to the base under test (/api or /api/v1)."""
+        return self.base + path[4:] if path.startswith("/api/") and self.base != "/api" else path
 
     def submit(self, who, provider, conversation, prompt, key=None, **extra):
         body = dict(provider=provider, conversation_id=conversation, prompt=prompt, **extra)
@@ -191,7 +197,7 @@ class Service:
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
         hdrs = {"Authorization": "Bearer " + self.tokens[who]}
         hdrs.update(headers or {})
-        path = f"/api/runs/{run_id}/events" + (f"?after={after}" if use_query else "")
+        path = self.path(f"/api/runs/{run_id}/events") + (f"?after={after}" if use_query else "")
         conn.request("GET", path, headers=hdrs)
         res = conn.getresponse()
         if res.status != 200:
@@ -246,14 +252,14 @@ class Service:
 class ServiceCase(unittest.TestCase):
     """Base: one fresh service per test class; tests use unique conversation names."""
     env = None
+    base = "/api"
 
     @classmethod
     def setUpClass(cls):
-        try:
-            installed()
-        except unittest.SkipTest:
-            raise
-        cls.svc = Service(extra_env=cls.env).start()
+        installed()
+        cls.svc = Service(extra_env=cls.env)
+        cls.svc.base = cls.base
+        cls.svc.start()
 
     @classmethod
     def tearDownClass(cls):
@@ -261,3 +267,19 @@ class ServiceCase(unittest.TestCase):
 
     def conv(self, label="c"):
         return f"{label}-{secrets.token_hex(4)}"
+
+
+class V1Gate:
+    """Mixin for /api/v1 classes. A missing v1 surface skips locally but FAILS when
+    REST_V1_REQUIRED=1 (set it in CI) so a required check cannot pass by skipping."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        probe = cls.svc.request("a1", "GET", "/api/capabilities")
+        if probe.status == 404:
+            cls.svc.close()
+            message = "/api/v1 is not implemented in this revision"
+            if os.environ.get("REST_V1_REQUIRED") == "1":
+                raise AssertionError(message + " (REST_V1_REQUIRED=1)")
+            raise unittest.SkipTest(message)
