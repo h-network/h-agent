@@ -19,6 +19,43 @@ Launch Claude Code, Codex, agy or [Grok Build](https://github.com/xai-org/grok-b
 
 </div>
 
+## Lean by default
+
+**Lean mode used fewer tokens than the full toolset in 17 of 18 comparisons.**
+[`h-agent run`](docs/run.md#lean-defaults) keeps the shell available and
+trims the tool list the model has to read. No extra flags required.
+
+On two local vLLM models, Claude Code, Codex and Grok Build each attempted
+three tasks once per setting — Linux troubleshooting, Junos routing and
+code review. Each arrow shows **full → lean**.
+
+| Model | Total tokens | Saved | Tasks passed |
+| --- | ---: | ---: | ---: |
+| Qwen 35B | 171,526 → 93,648 | **45%** | 5/9 → **7/9** |
+| Qwen 8B | 160,797 → 61,967 | **61%** | 3/9 → **2/9** |
+
+We counted input and output tokens across all attempts, including failures.
+A pass required the right tool call and an exact answer.
+[See all 36 runs and the test setup](https://github.com/h-network/h-agent/issues/3#issuecomment-7797111946).
+
+<details>
+<summary>How much smaller were the tool descriptions for each CLI?</summary>
+
+In a separate test, we measured the tool definitions each CLI sent with its
+first request for `Say OK.` using the previous launcher and then `h-agent run`.
+
+| CLI | Tools | Tool definition bytes | Reduction |
+| --- | ---: | ---: | ---: |
+| Claude Code | 7 → 2 | 11,446 → 3,936 | **66%** |
+| Codex | 10 → 3 | 9,191 → 3,198 | **65%** |
+| agy | 15 → 2 | 25,173 → 3,044 | **88%** |
+| Grok Build | 25 → 1 | 38,254 → 918 | **98%** |
+
+These percentages measure only the tool definitions in bytes.
+[See CLI versions, request sizes and test conditions](docs/verification.md#native-request-sizes).
+
+</details>
+
 ## One incident. Three assistants.
 
 A branch office loses access to its business software after maintenance.
