@@ -132,7 +132,8 @@ class LeanTest(unittest.TestCase):
         flags = self.flags()
         self.assertEqual(flags, self.flags("exec", "--json", "-", active=1))
         self.assertCountEqual(flags, [
-            "features.multi_agent=false", "features.apps=false", "features.plugins=false",
+            "features.multi_agent=false", "features.multi_agent_v2=false",
+            "features.apps=false", "features.plugins=false",
             "features.memories=false", "features.view_image=false", "features.image_generation=false",
             "features.goals=false", "features.sleep_tool=false", "features.tool_suggest=false",
             "features.skip_host_skill_discovery=true", "features.skill_search=false",
@@ -153,3 +154,22 @@ class LeanTest(unittest.TestCase):
             "features.view_image=false",
         })
         self.assertIn("features.multi_agent=false", flags)
+
+    def test_subagent_switches_are_independent(self):
+        for args, version, other in (
+            (("--enable", "multi_agent"), "multi_agent", "multi_agent_v2"),
+            (("--enable=multi_agent_v2",), "multi_agent_v2", "multi_agent"),
+            (("exec", "-c", "features.multi_agent_v2=true"), "multi_agent_v2", "multi_agent"),
+        ):
+            with self.subTest(args=args):
+                flags = self.flags(*args)
+                self.assertNotIn(f"features.{version}=false", flags)
+                self.assertIn(f"features.{other}=false", flags)
+        self.assertEqual(self.flags("--", "--enable", "multi_agent_v2"), self.flags())
+
+    def test_local_skill_opt_in_keeps_plugin_default(self):
+        args = ("--disable", "skip_host_skill_discovery", "-c", "skills.include_instructions=true")
+        self.assertEqual(set(self.flags()) - set(self.flags(*args)), {
+            "features.skip_host_skill_discovery=true", "skills.include_instructions=false",
+        })
+        self.assertNotIn("features.plugins=false", self.flags(*args, "--enable", "plugins"))
