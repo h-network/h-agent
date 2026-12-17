@@ -48,6 +48,13 @@ underscore. They name the same things as `AGENT_ACCOUNT` and `AGENT_PROFILE`
 in [accounts and profiles](accounts-and-profiles.md). An account label never
 authorizes access to a conversation.
 
+Grants control explicit selectors. They do not disable providers. For
+example, configuring Claude alone leaves the other providers available
+with their usual model and effort settings. An empty effort is an explicit
+selection and receives 403 if the list omits the empty string. Omitting
+the field uses the operator's defaults. Both route families apply the
+same restrictions to explicit model and effort choices.
+
 ## How a job is resolved
 
 Each job gets its own copy of the service environment. A selected account or
