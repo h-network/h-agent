@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """A run-scoped loopback meter for a trusted local vLLM server."""
 from contextlib import contextmanager
-import gzip
 import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -297,6 +296,7 @@ def accounting(records):
 
 def reconcile(before, after, totals):
     delta = {k: after[k] - before[k] for k in before.keys() & after.keys()}
-    if totals and all(delta.get(k) == v for k, v in totals.items()):
+    if (totals and all(delta.get(k) == v for k, v in totals.items())
+            and 0 <= delta.get("cache", -1) <= totals["input"]):
         return delta.get("cache")
     return None
