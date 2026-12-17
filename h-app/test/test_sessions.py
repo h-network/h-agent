@@ -482,6 +482,7 @@ class HistoryPageTests(unittest.TestCase):
             b'{"run_id":"r0","prompt":"q","response":"a","completed_at":"2026-12-17T00:00:00Z","extra":1}\n',
             b'{"run_id":"r0","run_id":"r1","prompt":"q","response":"a","completed_at":"2026-12-17T00:00:00Z"}\n',
             b'not-json\n',
+            b"[" * 2000 + b"]" * 2000 + b"\n",
         ):
             file_path.write_bytes(bad)
             file_path.chmod(0o600)
@@ -541,3 +542,44 @@ class HistoryPageTests(unittest.TestCase):
         self.assertEqual([e["run_id"] for e in p2["exchanges"]], ["r0", "r1"])
         self.assertFalse(p2["has_more"])
         self.assertIsNone(p2["next_cursor"])
+
+    def test_large_transcript_retains_bounded_memory(self):
+        import tracemalloc
+
+        with sessions.directory("mem") as dir_fd:
+            base = Path(os.path.realpath(f"/proc/self/fd/{dir_fd}"))
+        file_path = base / sessions.filename("large")
+        # Write ~2 MiB of committed JSONL (500 rows of ~4 KiB each).
+        payload = "x" * 4000
+        with file_path.open("wb") as out:
+            for i in range(500):
+                row = {
+                    "run_id": f"r-{i:04d}",
+                    "prompt": f"q-{i}",
+                    "response": payload,
+                    "completed_at": "2026-12-17T00:00:00Z",
+                }
+                out.write((json.dumps(row, separators=(",", ":")) + "\n").encode("utf-8"))
+        file_path.chmod(0o600)
+        file_size = file_path.stat().st_size
+        self.assertGreater(file_size, 2_000_000)
+
+        tracemalloc.start()
+        try:
+            tracemalloc.reset_peak()
+            p1 = sessions.history_page("large", scope="mem", limit=1)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+        self.assertEqual([e["run_id"] for e in p1["exchanges"]], ["r-0499"])
+        self.assertTrue(p1["has_more"])
+        # Peak traced allocation must stay far below the full 2 MiB file size.
+        self.assertLess(peak, file_size // 4)
+
+        # Older page via cursor also stays bounded and returns the exact preceding row.
+        p2 = sessions.history_page(
+            "large", scope="mem", limit=1, before=p1["next_cursor"]
+        )
+        self.assertEqual([e["run_id"] for e in p2["exchanges"]], ["r-0498"])
+        self.assertTrue(p2["has_more"])

@@ -205,10 +205,16 @@ def _snapshot(directory_fd, path):
         os.close(fd)
 
 
-def _read_committed_rows(fd, scope, name):
-    rows = []
-    first_line = None
+def _scan_history_page(fd, scope, name, *, limit, cursor, max_bytes):
+    """Stream-validate the transcript while retaining only the target page window."""
+    window = deque()
+    window_bytes = 0
+    generation = None
+    anchor_matched = False
+    cur_gen, cur_index, cur_key = cursor if cursor is not None else (None, None, None)
+
     with os.fdopen(fd, "rb", closefd=False) as src:
+        idx = 0
         while True:
             line = src.readline(MAX_STORED_ROW_BYTES + 1)
             if not line:
@@ -217,11 +223,14 @@ def _read_committed_rows(fd, scope, name):
                 raise HistoryUnavailableError("exchange exceeds maximum stored row size")
             if not line.endswith(b"\n"):
                 raise HistoryUnavailableError("incomplete exchange")
-            if first_line is None:
-                first_line = line
+            if idx == 0:
+                prefix = f"{'' if scope is None else scope}\0{name}\0".encode("utf-8")
+                generation = hashlib.sha256(prefix + line).hexdigest()[:16]
+                if cursor is not None and cur_gen != generation:
+                    raise InvalidCursorError("stale cursor", stale=True)
             try:
                 row = json.loads(line.decode("utf-8"), object_pairs_hook=unique)
-            except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError) as exc:
                 raise HistoryUnavailableError("corrupt exchange") from exc
             if not isinstance(row, dict) or row.keys() != {
                     "run_id", "prompt", "response", "completed_at"}:
@@ -234,18 +243,52 @@ def _read_committed_rows(fd, scope, name):
                 timestamp(completed_at)
             except ValueError as exc:
                 raise HistoryUnavailableError("invalid exchange") from exc
-            rows.append({
-                "run_id": run_id,
-                "prompt": prompt,
-                "response": response,
-                "completed_at": completed_at,
-            })
-    if first_line is None:
-        generation = None
-    else:
-        prefix = f"{'' if scope is None else scope}\0{name}\0".encode("utf-8")
-        generation = hashlib.sha256(prefix + first_line).hexdigest()[:16]
-    return rows, generation
+
+            if cursor is not None and idx == cur_index:
+                if _anchor_digest(run_id, completed_at) != cur_key:
+                    raise InvalidCursorError("stale cursor", stale=True)
+                anchor_matched = True
+            elif cursor is None or idx < cur_index:
+                entry = {
+                    "run_id": run_id,
+                    "prompt": prompt,
+                    "response": response,
+                    "completed_at": completed_at,
+                }
+                row_bytes = len(
+                    json.dumps(entry, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                )
+                window.append((idx, entry, row_bytes))
+                window_bytes += row_bytes
+                while len(window) > 1 and (len(window) > limit or window_bytes > max_bytes):
+                    _, _, dropped_bytes = window.popleft()
+                    window_bytes -= dropped_bytes
+            idx += 1
+
+    if cursor is not None and not anchor_matched:
+        raise InvalidCursorError("stale cursor", stale=True)
+    if len(window) == 1 and window[0][2] > MAX_EXCHANGE_BYTES:
+        raise ExchangeTooLargeError("exchange exceeds maximum page row size")
+
+    selected = [entry for _, entry, _ in window]
+    first_index = window[0][0] if window else 0
+    has_more = bool(selected) and first_index > 0
+    next_cursor = (
+        _encode_cursor(
+            generation,
+            first_index,
+            selected[0]["run_id"],
+            selected[0]["completed_at"],
+        )
+        if has_more
+        else None
+    )
+    return {
+        "conversation_id": name,
+        "exchanges": selected,
+        "has_more": has_more,
+        "next_cursor": next_cursor,
+    }
 
 
 def history_page(
@@ -265,55 +308,14 @@ def history_page(
     cursor = _decode_cursor(before) if before is not None else None
 
     with directory(scope) as dir_fd, _snapshot(dir_fd, path) as file_fd:
-        rows, generation = _read_committed_rows(file_fd, scope, name)
-
-    if cursor is not None:
-        cur_gen, cur_index, cur_key = cursor
-        if generation is None or cur_gen != generation or cur_index >= len(rows):
-            raise InvalidCursorError("stale cursor", stale=True)
-        anchor = rows[cur_index]
-        if _anchor_digest(anchor["run_id"], anchor["completed_at"]) != cur_key:
-            raise InvalidCursorError("stale cursor", stale=True)
-        end = cur_index
-    else:
-        end = len(rows)
-
-    selected = []
-    used_bytes = 0
-    first_index = end
-    for idx in range(end - 1, -1, -1):
-        row = rows[idx]
-        row_bytes = len(
-            json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        return _scan_history_page(
+            file_fd,
+            scope,
+            name,
+            limit=limit,
+            cursor=cursor,
+            max_bytes=max_bytes,
         )
-        if not selected and row_bytes > MAX_EXCHANGE_BYTES:
-            raise ExchangeTooLargeError("exchange exceeds maximum page row size")
-        if selected and (len(selected) >= limit or used_bytes + row_bytes > max_bytes):
-            break
-        selected.append(row)
-        used_bytes += row_bytes
-        first_index = idx
-        if len(selected) >= limit or used_bytes >= max_bytes:
-            break
-
-    selected.reverse()
-    has_more = bool(selected) and first_index > 0
-    next_cursor = (
-        _encode_cursor(
-            generation,
-            first_index,
-            selected[0]["run_id"],
-            selected[0]["completed_at"],
-        )
-        if has_more
-        else None
-    )
-    return {
-        "conversation_id": name,
-        "exchanges": selected,
-        "has_more": has_more,
-        "next_cursor": next_cursor,
-    }
 
 
 class Conversation:
