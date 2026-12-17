@@ -66,3 +66,12 @@ The [Codex stream](fixtures/codex.sse) continues that conversation with a
 whole message. Compare the [saved dialogue and status](fixtures/examples.json)
 with [uncertain storage](fixtures/storage-failed.sse) and [queued
 cancellation](fixtures/cancelled.sse). All examples use synthetic data.
+
+## Extending progress
+
+For a well-formed progress event with a new type, consume its sequence and
+ignore the unknown payload. This keeps the next known event contiguous and
+allows replay to resume without displaying unfamiliar data. Types starting
+with `run.` and the `status` field are reserved for the defined lifecycle.
+The client treats invalid envelopes, mismatched IDs, malformed known events
+and unrecognized lifecycle outcomes as protocol errors.
