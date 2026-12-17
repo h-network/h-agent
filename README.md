@@ -2,90 +2,80 @@
 
 # h-agent
 
-**Choose your assistant. Control what it remembers.**
+**One CLI for Claude Code, Codex, agy and [Grok Build](https://github.com/xai-org/grok-build).**
 
-Launch Claude Code, Codex, agy or [Grok Build](https://github.com/xai-org/grok-build) from one place. In a named chat, switch assistants and choose how much history to share.
+Open an interactive assistant, run a prompt from a script or stream replies to your app.
+Switch assistants mid-conversation and choose how much history to share.
 
 [![CI](https://github.com/h-network/h-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/h-network/h-agent/actions/workflows/ci.yml)
 [![License: PolyForm Noncommercial 1.0.0](assets/badges/license.svg)](LICENSE)
 ![Agents: claude codex agy grok](assets/badges/agents.svg)
 ![Runtime: Bash 4+](assets/badges/bash.svg)
 
-[Install](#install) · [Usage](#use) · [Local inference](#local-inference-with-vllm-or-ollama) · [REST API](api/v1/README.md) · [TypeScript SDK](sdk/README.md) · [Web demo](examples/web/README.md)
+[Install](#install) · [Quick start](#use) · [Sessions](docs/sessions.md) · [Local inference](#local-inference-with-vllm-or-ollama) · [REST API](api/v1/README.md) · [TypeScript SDK](sdk/README.md) · [Web demo](examples/web/README.md)
 
-[![Claude Code, Codex and Grok Build investigate one outage. Watch how changing the history limit changes what Codex can answer.](assets/demo/walkthrough.gif)](assets/demo/poc.mp4?raw=true)
+[![Example workflow. Three assistants share one conversation, each with a different amount of history.](assets/demo/walkthrough.gif)](assets/demo/poc.mp4?raw=true)
 
-**[Watch with sound · 2 min · MP4](assets/demo/poc.mp4?raw=true)** · [Full GIF](assets/demo/walkthrough.gif) · [Transcript](examples/terminal/README.md#transcript) · [Try the incident](examples/terminal/README.md#try-the-incident)
+**[Watch with sound · 2 min](assets/demo/poc.mp4?raw=true)** · [GIF](assets/demo/walkthrough.gif) · [Transcript](examples/terminal/README.md#transcript) · [Run the example](examples/terminal/README.md#try-the-incident)
+
+*This example uses a fictional network outage to show how one conversation moves between three assistants.*
 
 </div>
 
-## One incident. Three assistants.
+## Lean by default
 
-A branch office loses access to its business software after maintenance.
-Claude Code reads the [incident report](examples/terminal/incident/incident.txt)
-once and finds the missing network route. You ask for just its address,
-then switch to Codex **without copying the report or Claude’s reply**.
+**Lean mode used fewer tokens than the full toolset in 17 of 18 comparisons.**
 
-> Direct launches and `run` skip approval prompts by default. Use a trusted
-> workspace. Run `export AGENT_SKIP_PERMISSIONS=0` to keep vendor approvals.
+[`h-agent run`](docs/run.md#lean-defaults) keeps the shell available and
+trims the tool list the model has to read. We tested Claude Code, Codex
+and Grok Build on two local vLLM models. Each CLI tried three code review
+and troubleshooting tasks once per setting.
 
-[Install h-agent](#install), then try the first three turns from the repository
-root. Use a fresh session name if you already have a chat called `erp`.
+| Model | Full tokens | Lean tokens | Saved |
+| --- | ---: | ---: | ---: |
+| Qwen 35B | 171,526 | 93,648 | **45%** |
+| Qwen 8B | 160,797 | 61,967 | **61%** |
 
-```sh
-h-agent run claude --session erp < examples/terminal/incident/incident.txt
-h-agent run claude --session erp "Give only the missing prefix in CIDR format."
-h-agent run codex --session erp --history-turns 1 \
-    "From this chat only, give the missing IPv4 prefix
-    and change ID. Use UNKNOWN for each missing value.
-    One line. No tools."
-```
+On 35B, lean passed **7 of 9** tasks, up from 5. On 8B, it passed
+**2 of 9**, down from 3. A pass required the right tool call and an exact
+answer. Totals include input and output tokens from all attempts.
+[See all 36 runs and the test setup](https://github.com/h-network/h-agent/issues/3#issuecomment-7797111946).
 
-In the video, Codex gets the same question three times. Each time, you
-choose how many earlier exchanges to include. One exchange is a prompt
-and its reply.
+<details>
+<summary>How much smaller were the tool descriptions for each CLI?</summary>
 
-| History sent to Codex | Missing route | Change ID |
-| --- | --- | --- |
-| Last exchange (`--history-turns 1`) | `10.255.0.7/32` | Unknown |
-| None (`--history-turns 0`) | Unknown | Unknown |
-| All four exchanges (`--history-turns 4`) | `10.255.0.7/32` | `CHG-4817` |
+In a separate test, we measured the tool definitions each CLI sent with its
+first request for `Say OK.` using the previous launcher and then `h-agent run`.
 
-Zero skips history for one reply. The saved chat stays intact. Grok Build
-then uses all five exchanges to suggest a repair.
+| CLI | Tools | Tool definition bytes | Reduction |
+| --- | ---: | ---: | ---: |
+| Claude Code | 7 to 2 | 11,446 to 3,936 | **66%** |
+| Codex | 10 to 3 | 9,191 to 3,198 | **65%** |
+| agy | 15 to 2 | 25,173 to 3,044 | **88%** |
+| Grok Build | 25 to 1 | 38,254 to 918 | **98%** |
 
-[Try all six turns](examples/terminal/README.md#try-the-incident) or
-[replay the terminal recording](assets/demo/poc.gif). The incident is
-fictional. All six replies came from real calls to one local vLLM model.
+These percentages measure only the tool definitions in bytes.
+[See CLI versions, request sizes and test conditions](docs/verification.md#native-request-sizes).
 
-## Open an interactive assistant
-
-```sh
-h-agent claude
-h-agent codex
-h-agent agy
-h-agent grok
-```
-
-Each command opens the vendor’s interactive terminal interface with its own
-history. Use [`h-agent run`](docs/run.md) for a single reply. Add `--session NAME`
-to share recent conversation text across tools. [Accounts and profiles](#accounts-and-tuning-profiles)
-let you choose a login and tune tools independently.
-
-Building an app? [`h-agent serve`](docs/middleware.md) streams authenticated
-jobs over HTTP. The [TypeScript SDK](sdk/README.md) works in Node.js and
-browsers. The launcher and service run without Node.js.
-
-> **New here?** The [**Quickstart**](https://github.com/h-network/h-agent/wiki)
-> walks through install → first run → reading the command log.
+</details>
 
 ## Install
 
-Install the current release from `main` for your user account.
+Install the current release from `main` for your user account. Run this
+in a trusted directory. The installer sets up h-agent and all four vendor
+CLIs, adds missing configuration defaults and grants trust to that directory.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/main/install.sh | bash
 ```
+
+Already have the CLIs? Use `H_AGENT_INSTALL_CLIS=0 bash` in place of
+`bash` above. Set `H_AGENT_SEED_CONFIG=0` to leave vendor configuration
+untouched. Sign in with your chosen CLI. Claude Code, Codex and Grok Build
+also support [local inference](#local-inference-with-vllm-or-ollama).
+
+<details>
+<summary>Install from develop, choose versions or build from source</summary>
 
 To run the [REST v1 service](api/v1/README.md) from `develop`, use its
 matching installer and source revision. The [TypeScript SDK](sdk/README.md)
@@ -182,19 +172,74 @@ Direct launch stays in Bash. Profiles and the shared MCP registry use `jq`.
 `run`, `session` and `serve` use Python 3.10+ with the standard library
 on POSIX systems. No mode needs Redis, a vendor SDK or a separate session service.
 
+</details>
+
 ## Use
+
+> **Run in a trusted workspace.** Direct launches and `run` skip approval
+> prompts by default. Use `export AGENT_SKIP_PERMISSIONS=0` to keep the
+> vendor’s approval settings.
+
+### Open an interactive assistant
+
+Choose a command to open the CLI’s own interface, with its native history.
+
+```sh
+h-agent claude
+h-agent codex
+h-agent agy
+h-agent grok
+```
+
+### Get one answer
+
+Add `run` to print the answer and exit. Each call starts fresh by default.
+
+```sh
+h-agent run claude "How do I run the tests in this project?"
+```
+
+### Switch assistants in the same conversation
+
+Try a code review in a Git repository. Claude Code identifies a risk,
+Codex suggests a test and Grok Build drafts a comment using both replies.
+
+```sh
+h-agent run claude --session review "Review the last commit. Flag one risk."
+h-agent run codex --session review "What test would catch that?"
+h-agent run grok --session review --history-turns 2 "Draft a short PR comment."
+```
+
+The session name connects the three calls. h-agent saves the conversation
+locally. By default, the next assistant sees up to three earlier exchanges. Use
+`--history-turns 0` for a fresh perspective without erasing the session.
+You can also [limit history by age or size](docs/sessions.md#limit-the-context).
+
+### Use h-agent in a script or app
+
+[Get a JSON result or stream events](docs/run.md#choose-an-output-format)
+from the same command. If your app manages history, it can
+[supply previous turns on stdin](docs/sessions.md#bring-history-from-another-application).
+
+```sh
+h-agent run codex --json "Which tests cover the installer?"
+printf '%s\n' 'Explain the build' | h-agent run claude --stream -
+```
+
+For HTTP, [`h-agent serve`](docs/middleware.md) provides authenticated
+jobs, streaming, cancellation and scoped conversations. Use the
+[REST API](api/v1/README.md) directly or try the
+[TypeScript SDK](sdk/README.md) and [browser demo](examples/web/README.md).
+The service requires an explicit workspace and launch authorization.
+It defaults to `AGENT_SKIP_PERMISSIONS=0`.
+
+<details>
+<summary>More commands, including accounts, profiles, MCP and logs</summary>
 
 ```sh
 h-agent                 # AGENT_CLI, or claude by default
 h-agent claude --resume
-h-agent agy
-h-agent codex
-h-agent grok
-h-agent run claude "Summarize this repository"
-h-agent run codex --json "Which tests cover the installer?"
-printf '%s\n' 'Explain the build' | h-agent run agy --stream -
 h-agent run grok --effort low "List the entry points"
-h-agent run claude --session research "Investigate the failing import"
 h-agent run codex --session research --history-turns 3 --history-age 2h "Review the findings"
 h-agent session list
 h-agent serve --help
@@ -218,18 +263,14 @@ h-agent --log claude            # only claude's entries
 h-agent --help
 ```
 
-`serve` defaults to `AGENT_SKIP_PERMISSIONS=0` and requires explicit launch
-authorization and an operator-selected workspace.
+See the [Quickstart](https://github.com/h-network/h-agent/wiki),
+[offline tests and vLLM](docs/clean-container.md) and
+[verification results](docs/verification.md).
 
-`run` is stateless by default. `--session` reads and writes local conversation
-files. An application that owns history can instead pass complete pairs on
-stdin with `--input-format json`. All three history limits apply to the model
-input independently of storage. See [sessions and external input](docs/sessions.md),
-[one-shot output and lean defaults](docs/run.md), [offline tests and
-vLLM](docs/clean-container.md) and [verification results](docs/verification.md).
+</details>
 
-All configuration is supplied at runtime, so the same installation works for
-any account and home directory:
+<details>
+<summary>Environment variables and defaults</summary>
 
 - `AGENT_CLI`: default CLI (`claude`)
 - `AGENT_ACCOUNT` selects a vendor login. Omit it to preserve the caller's environment.
@@ -251,6 +292,8 @@ any account and home directory:
 - `AGENT_CAPTURE` enables logging by default. Set it to `0` to disable logging.
 - `AGENT_CAPTURE_FILE`: capture log path (default `~/.local/state/h-agent/commands.jsonl`)
 - `AGENT_NAME`: instance label recorded as `name` in each log entry (e.g. a framework's per-agent name)
+
+</details>
 
 ### Accounts and tuning profiles
 
