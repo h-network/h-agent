@@ -38,6 +38,21 @@ and smaller schemas. Actual billed tokens, model quality, interactive tool
 sets and the number of shell calls needed for real editing tasks remain
 unmeasured.
 
+## Grok folder trust and provider discovery
+
+On 2026-12-17 we checked Grok Build 1.0.112 in 13 interactive launches
+using disposable homes. Two consecutive local launches and the standard
+launcher reached the welcome screen without a directory prompt under the
+default settings. With `AGENT_SKIP_PERMISSIONS=0`, Grok prompted unless
+we explicitly set `GROK_FOLDER_TRUST=0`. Both an explicit `1` and an
+explicitly empty value kept the prompt with permission skipping enabled.
+The checks used a test workspace and made no persistent trust grants.
+
+On both the 8B and 35B vLLM servers, `probeProvider` reported three of
+four CLIs. Claude, Codex and Grok each returned a fresh marker in a
+separate installed-launcher test with zero tool starts. The probe checks
+API routes. It skips agy and does not test tool use.
+
 ## Local inference through the shared launcher
 
 On 2026-12-17 we installed launcher `a28f72c` into a temporary prefix.
