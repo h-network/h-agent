@@ -49,6 +49,7 @@ function applyProvider() {
   const p = providersOf(caps).find((x) => x.id === $("provider").value);
   if (p?.fixed) {
     fill($("model"), [p.fixed]);
+    $("model").disabled = true; // the operator's model; never sent
   } else {
     fill($("model"), p?.models ?? [], "default model");
     $("model").disabled = false;
@@ -103,18 +104,29 @@ async function open(n) {
 
 function terminalOf(event) {
   return { status: String(event.type ?? "").replace(/^run\./, ""), response: event.response,
-    usage: event.usage, model: event.model, error: event.error };
+    usage: event.usage, usage_is_incomplete: event.usage_is_incomplete, model: event.model, error: event.error };
 }
 
-function finish(box, tools, event) {
+function finish(box, event) {
   const end = terminalOf(event);
+  const text = box.querySelector(".text");
   box.classList.remove("draft");
   if (end.status !== "completed") box.classList.add("failed");
-  if (end.response !== undefined) box.querySelector(".text").textContent = end.response;
+  // A completed run's response is the committed answer. A cancelled run's
+  // draft is discarded. A failed run's response was generated but is not
+  // known to be saved, so it is labelled and kept apart from saved dialogue.
+  if (end.status === "completed") text.textContent = end.response ?? text.textContent;
+  else text.textContent = "";
+  if (end.status === "failed" && end.response !== undefined) {
+    box.append(el("div", "who", "generated reply, not confirmed saved"), el("pre", "text", end.response));
+  }
   const lines = [`status: ${end.status}${end.model ? ` · model: ${end.model}` : ""}`];
   if (end.error) lines.push(`error: ${end.error.code ?? ""} ${end.error.message ?? ""}`.trim());
   box.append(el("div", "tools", lines.join("\n")));
-  if (end.usage) box.append(el("div", "usage", "usage (as reported)\n" + JSON.stringify(end.usage, null, 2)));
+  if (end.usage) {
+    const note = end.usage_is_incomplete ? " (marked incomplete by the vendor)" : "";
+    box.append(el("div", "usage", `usage (as reported)${note}\n` + JSON.stringify(end.usage, null, 2)));
+  }
 }
 
 async function send(event) {
@@ -135,18 +147,19 @@ async function send(event) {
     $("stop").disabled = false;
     $("prompt").value = "";
     const state = new Map();
+    const names = new Map();
     for await (const e of live.stream()) {
       const text = box.querySelector(".text");
       if (e.type === "assistant.delta") text.textContent += e.text;
       else if (e.type === "assistant.message") text.textContent = e.text;
-      else if (e.type === "tool.started") state.set(e.call_id, `${e.tool}: running`);
-      else if (e.type === "tool.completed") state.set(e.call_id, `${e.tool ?? "tool"}: done`);
+      else if (e.type === "tool.started") { names.set(e.call_id, e.tool); state.set(e.call_id, `${e.tool ?? "tool"}: running`); }
+      else if (e.type === "tool.completed") state.set(e.call_id, `${e.tool ?? names.get(e.call_id) ?? "tool"}: done`);
       else if (e.type === "gap") state.set("gap", "stream gap: recovering from run status");
-      else if (/^run\.(completed|failed|cancelled)$/.test(e.type)) { finish(box, tools, e); }
+      else if (/^run\.(completed|failed|cancelled)$/.test(e.type)) finish(box, e);
       tools.textContent = [...state.values()].join("\n");
     }
     // A terminal event may arrive only through status after a gap.
-    if (box.classList.contains("draft")) finish(box, tools, await live.result());
+    if (box.classList.contains("draft")) finish(box, await live.result());
   } catch (error) {
     box.classList.remove("draft");
     box.classList.add("failed");
