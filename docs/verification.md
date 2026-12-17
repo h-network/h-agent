@@ -203,3 +203,12 @@ browser suites used disposable vendor fixtures. No hosted account was used.
 The [CI workflow](../.github/workflows/ci.yml) runs these checks alongside
 the CLI, benchmark and clean-container suites. Browser coverage is limited
 to Chromium. Service restart intentionally discards live job records.
+
+The follow-up at `9c305e2` added four SDK cases for progress extensions,
+including cursor recovery without exposing unknown event payloads.
+All 23 SDK tests and both Chromium commands passed with zero skips.
+The remaining local checks passed with the same service code. `make test`
+ran ten shell suites, 196 application tests, 85 benchmark tests and 43
+temporary-install checks. All passed with zero skips. The 72 HTTP, 4
+schema and 19 demo-host tests also passed. The browser test uses the
+installed HTTP service and disposable CLIs for the actual demo page.
