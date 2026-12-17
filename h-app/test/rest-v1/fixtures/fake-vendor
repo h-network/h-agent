@@ -47,7 +47,10 @@ if len(sys.argv) > 1 and sys.argv[1] in ("--version", "-v", "--help", "-h", "mcp
     sys.exit(0)
 
 stdin = sys.stdin.read()
-log(event="start", argv=sys.argv[1:], stdin=stdin)
+SELECTORS = ("AGENT_MODEL", "AGENT_EFFORT", "AGENT_ACCOUNT", "AGENT_PROFILE", "AGENT_PROVIDER_URL",
+             "AGENT_PROVIDER_MODEL", "AGENT_SKIP_PERMISSIONS", "AGENT_NAME")
+log(event="start", argv=sys.argv[1:], stdin=stdin,
+    env={k: os.environ[k] for k in SELECTORS if k in os.environ})
 
 
 def terminated(*_):
