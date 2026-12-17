@@ -65,10 +65,9 @@ def main():
 
 
 def environment_for(vendor, home, endpoint, served):
-    # environment() creates per-vendor config under HOME; the second vendor shares HOME
-    # so ~/.h-agent/sessions is common. It points the proxy variables at a dead port and
-    # exempts only localhost (for the meter), so a direct run must exempt the endpoint host.
-    env = environment(home, vendor, endpoint, served["id"], served["max_model_len"])
+    # The benchmark normally exempts only the loopback meter from its disabled proxy.
+    # Direct inference needs the endpoint host on that list too.
+    env = environment(home, vendor, endpoint, served["id"])
     env["NO_PROXY"] += "," + urlsplit(endpoint).hostname
     if vendor == "claude":
         env.update(AGENT_CLAUDE_TOOLS="none", CLAUDE_CODE_MAX_OUTPUT_TOKENS="1024")

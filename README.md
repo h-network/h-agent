@@ -244,6 +244,9 @@ uses `--resume ID --fork-session`. Grok keeps its own session files.
 Local inference uses a temporary Grok home that is removed on exit.
 Local Grok rejects native resume, continue and fork. Use
 `h-agent run grok --session NAME` to retain text across launches.
+Grok Build 1.0.112 may send separate session-title requests for `grok-4.6`
+to the local server. [These can return 404](docs/verification.md#local-inference-through-the-shared-launcher)
+even when the selected model answers successfully.
 Use `h-agent account prepare grok work` to prepare a named Grok home with
 capture hooks. Existing callers can still set `GROK_HOME` directly when
 `AGENT_ACCOUNT` is omitted.

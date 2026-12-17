@@ -1,6 +1,19 @@
 # Local CLI benchmarks
 
-Use these checks to choose an h-agent CLI for a local model and to measure how much context a workflow consumes. The [December 2026 measurements](results/2026-12-17/README.md) include server counters for individual requests and the original CLI usage objects.
+Use the [latest comparison](results/README.md) to choose a CLI for your model and workload. The [December 2026 measurements](results/2026-12-17/README.md) include individual server counters and original CLI usage. [Publish a dated refresh](refresh.md) when changing the CLI versions, launcher, model or inference server. The comparison is maintained from real runs on operator-controlled endpoints.
+
+## Check a live endpoint
+
+Set [the same URL and model](../README.md#local-inference-with-vllm-or-ollama) used for normal launches. Install the selected CLIs and Git, then run one of these commands from the repository root.
+
+```sh
+python3 benchmarks/local_smoke.py
+python3 benchmarks/local_smoke.py --launcher "$(command -v h-agent)" --vendors claude codex
+```
+
+Use `--endpoint` for an HTTP(S) server root or a base ending in `/v1`. With `AGENT_PROVIDER_MODEL` unset, use `--model ID` or `--discover` on a server listing exactly one model. An optional `AGENT_PROVIDER_TOKEN` applies to discovery and inference. The smoke check works on vLLM and Ollama and needs no metrics route.
+
+Each CLI gets a fresh home and Git directory. Capture and MCP are off. The check requests an exact random marker without tools and requires one successful terminal event, exit 0 and zero observed tool starts. A wrong marker fails even if the request reached the model. The JSON Lines output includes native usage and omits the endpoint, prompt and answer. Use a disposable environment. Only Claude has built-ins explicitly disabled.
 
 ## Reproduce the measurements
 
@@ -40,4 +53,6 @@ Run `python3 -m unittest discover -s benchmarks` for deterministic checks of the
 
 The default is a 2,048-token ceiling per request, six upstream requests per trial and a 75-second launcher timeout. A CLI can issue continuations after reaching its output limit. Use `--limit` to run a separate sensitivity test. Keep different limits in separate reports. A timeout is a failed attempt and excluded from latency medians. Byte-identical request bodies are marked `repeat`. A continuation with updated messages is another request and can have a different body.
 
-The runner uses fresh homes, the lean tool defaults, no registered MCP servers, disabled capture and CLI-native effort selection. Each client uses its own vLLM path. Claude Code uses the launcher's local provider feature and Messages, Codex uses a temporary native Responses provider and Grok Build a temporary Chat Completions provider. No configuration is written into an existing account. The model, chat template, native client, protocol, sampling behavior, hardware, concurrent work and prefix-cache state all contribute to the results. The harness does not flush a shared cache. Small samples are useful for finding failure modes and measuring token budgets. They cannot establish production reliability.
+The runner uses fresh homes, the lean tool defaults, no registered MCP servers, disabled capture and CLI-native effort selection. It points `AGENT_PROVIDER_URL` at the loopback meter and sets `AGENT_PROVIDER_MODEL` to the served ID for all three clients. Claude Code uses Messages, Codex uses Responses and Grok Build uses Chat Completions. The original December measurements predate the unified launcher and used equivalent native provider configurations in the harness for Codex and Grok.
+
+No configuration is written into an existing account. The model, chat template, native client, protocol, sampling behavior, hardware, concurrent work and prefix-cache state all contribute to the results. The harness does not flush a shared cache. Small samples are useful for finding failure modes and measuring token budgets. They cannot establish production reliability.

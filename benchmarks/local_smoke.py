@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-"""Live smoke check: one tool-free h-agent run per local CLI against one vLLM endpoint.
+"""Live smoke check for a local vLLM or Ollama endpoint.
 
 Each selected vendor runs `h-agent run VENDOR --stream` in a sterile temporary HOME and git
 directory. The only provider settings are AGENT_PROVIDER_URL, AGENT_PROVIDER_MODEL and the
@@ -9,6 +9,7 @@ vendor, outcome, a sanitized failure code, timing and the vendor's native usage,
 endpoint, model, token, prompt, response or marker. Exit 0 means every selected vendor passed.
 """
 import argparse
+import http.client
 import json
 import os
 from pathlib import Path
@@ -19,7 +20,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import http.client
 from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
@@ -33,31 +33,31 @@ class Usage(Exception):
 
 
 def root(endpoint):
-    """Return (server root, host) for an http root or /v1 URL; reject anything else."""
-    url = urlsplit(endpoint or "")
-    path = url.path.rstrip("/")
-    if path.endswith("/v1"):
-        path = path[:-3]
+    """Return a server root and the host to exempt from the disabled proxy."""
     try:
+        url = urlsplit(endpoint or "")
         url.port
     except ValueError:
-        raise Usage("endpoint has an invalid port") from None
-    if (url.scheme != "http" or not url.hostname or url.username is not None or url.password
-            or path or url.query or url.fragment):
-        raise Usage("endpoint must be an http server root or /v1 URL without credentials, path or query")
-    return f"http://{url.netloc}", url.hostname
+        raise Usage("invalid endpoint") from None
+    if (url.scheme not in ("http", "https") or not url.hostname or url.username is not None
+            or url.path.rstrip("/") not in ("", "/v1") or url.query or url.fragment):
+        raise Usage("use an HTTP(S) server root or /v1 URL without credentials, path or query")
+    return f"{url.scheme}://{url.netloc}", url.hostname
 
 
-def discover(server, timeout=15):
+def discover(server, timeout=15, *, token=None):
     """Return the one model id the server lists; refuse zero or several."""
     url = urlsplit(server)
-    conn = http.client.HTTPConnection(url.hostname, url.port, timeout=timeout)
+    protocol = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+    conn = protocol(url.hostname, url.port, timeout=timeout)
     try:
-        conn.request("GET", "/v1/models")
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        conn.request("GET", "/v1/models", headers=headers)
         response = conn.getresponse()
         if response.status != 200:
             raise Usage(f"model discovery returned HTTP {response.status}")
-        models = json.load(response).get("data")
+        body = json.load(response)
+        models = body.get("data") if isinstance(body, dict) else None
     except (OSError, ValueError, http.client.HTTPException):
         raise Usage("model discovery failed") from None
     finally:
@@ -113,8 +113,13 @@ def check(vendor, launcher, server, host, model, token, timeout):
         try:
             out, _ = proc.communicate(prompt, timeout=timeout)
         except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.communicate()
+            # Let h-agent terminate the vendor's separate process group.
+            os.killpg(proc.pid, signal.SIGTERM)
+            try:
+                proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.communicate()
             return dict(result, code="timeout", ms=round(1000 * (time.monotonic() - start)))
         result["ms"] = round(1000 * (time.monotonic() - start))
     events = []
@@ -149,7 +154,7 @@ def check(vendor, launcher, server, host, model, token, timeout):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--endpoint", default=os.environ.get("AGENT_PROVIDER_URL"),
-                        help="vLLM root or /v1 URL (default: AGENT_PROVIDER_URL)")
+                        help="server root or /v1 URL (default: AGENT_PROVIDER_URL)")
     parser.add_argument("--model", default=os.environ.get("AGENT_PROVIDER_MODEL"),
                         help="served model id (default: AGENT_PROVIDER_MODEL)")
     parser.add_argument("--discover", action="store_true", help="read the model id from /v1/models")
@@ -157,11 +162,12 @@ def main(argv=None):
     parser.add_argument("--launcher", type=Path, default=LAUNCHER)
     parser.add_argument("--timeout", type=int, default=90, help="seconds per vendor")
     args = parser.parse_args(argv)
+    token = os.environ.get("AGENT_PROVIDER_TOKEN") or None
     try:
         server, host = root(args.endpoint)
         if args.discover and args.model:
             raise Usage("use either --model or --discover")
-        model = discover(server) if args.discover else args.model
+        model = discover(server, token=token) if args.discover else args.model
         if not model:
             raise Usage("set --model or AGENT_PROVIDER_MODEL, or pass --discover")
         if not args.launcher.is_file():
@@ -171,10 +177,9 @@ def main(argv=None):
     except Usage as exc:
         print(f"local_smoke: {exc}", file=sys.stderr)
         return 2
-    token = os.environ.get("AGENT_PROVIDER_TOKEN") or None
     ok = True
     for vendor in dict.fromkeys(args.vendors):
-        row = check(vendor, args.launcher, server, host, model, token, args.timeout)
+        row = check(vendor, args.launcher.resolve(), args.endpoint, host, model, token, args.timeout)
         ok &= row["passed"]
         print(json.dumps(row, separators=(",", ":")), flush=True)
     return 0 if ok else 1
