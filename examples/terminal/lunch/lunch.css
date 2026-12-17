@@ -1,0 +1,56 @@
+:root { font: 18px/1.45 "Open Sans", system-ui, sans-serif; color: #162f2b; background: #f9faf7; }
+* { box-sizing: border-box; }
+body, h1, h2, p, ul { margin: 0; }
+header, header div, .top, li, .row, #choices, #connect, .meta { display: flex; align-items: center; }
+header, .top { justify-content: space-between; }
+header { height: 74px; padding: 0 35px; border-bottom: 1px solid #dfe5df; background: white; }
+header div, h1, h2 { font-size: 1.33rem; letter-spacing: -.045em; font-weight: bold; gap: 12px; }
+header div svg { width: 40px; }
+header span, aside p, small, #attached, .meta { font-size: .88rem; color: #526461; }
+strong, .meta strong { color: #173c36; }
+main { height: calc(100dvh - 74px); display: grid; grid-template-columns: 35% 1fr; gap: 20px; padding: 24px 32px; }
+aside, section { display: flex; flex-direction: column; border-radius: 20px; padding: 24px; border: 1px solid #dce5df; min-width: 0; min-height: 0; }
+aside { background: #f0f3eb; }
+section { background: white; }
+aside p { margin: 6px 0; }
+aside b, #attached { background: #d7ecdf; color: #185640; font-size: .82rem; padding: 6px 12px; border-radius: 22px; white-space: nowrap; }
+ul { padding: 0; margin-top: 6px; }
+li { padding: 16px 0; gap: 16px; border-top: 1px solid #d5dfd6; font-weight: bold; }
+li:first-child { border: 0; }
+li svg { width: 56px; flex-shrink: 0; }
+small { display: block; font-weight: 400; margin-top: 3px; }
+#attached { margin-top: auto; align-self: flex-start; background: transparent; padding-left: 0; }
+#attached::before { content: ""; background: #328361; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 9px; }
+#chat { overflow-y: auto; flex: 1; margin: 8px 0 11px; padding-right: 4px; scrollbar-width: thin; }
+#chat:empty::after { display: block; content: "Choose an assistant and ask your first question."; color: #62706b; margin: 60px 0; text-align: center; }
+.question { width: fit-content; max-width: 90%; margin: 4px 0 7px auto; padding: 6px 14px; border-radius: 18px 18px 3px 18px; background: #e2eeff; color: #1d3853; }
+.meta { gap: 10px; font-size: .8rem; }
+.answer { margin: 2px 0 8px; line-height: 1.35; max-width: 96%; white-space: pre-wrap; overflow-wrap: anywhere; }
+button, input { font: inherit; border: 0; border-radius: 10px; }
+button { cursor: pointer; color: white; background: #154e43; padding: 10px 19px; font-weight: bold; }
+button:disabled { cursor: wait; opacity: .7; }
+#forget, .meta button { color: #47615b; background: transparent; padding: 4px; font-size: .8rem; }
+.meta button { color: #08684d; text-decoration: underline; }
+#choices { gap: 9px; flex-wrap: wrap; margin-bottom: 12px; }
+#choices button { font-size: .85rem; padding: 8px 14px; color: #45554f; background: white; border: 1px solid #dae1df; border-radius: 24px; }
+#choices [aria-pressed=true] { border-color: #166147; background: #e0f3eb; color: #105941; }
+#choices [aria-pressed=true]::before { content: ""; display: inline-block; width: 8px; height: 8px; background: #1c9266; border-radius: 50%; margin-right: 7px; }
+.row { border: 1px solid #aebfb7; border-radius: 14px; padding: 6px; }
+.row:focus-within { outline: 2px solid #62af97; }
+input { flex: 1; min-width: 0; background: white; padding: 10px; color: #132d29; }
+.row input { outline: none; }
+#connect, #error { margin: 32px; gap: 14px; flex-wrap: wrap; }
+#error { color: #a43523; }
+[hidden], #connect[hidden] { display: none; }
+@media (max-width: 1060px), (max-height: 560px) {
+  main { height: auto; grid-template-columns: 1fr; padding: 14px; }
+  section { min-height: 450px; }
+  #chat { flex: auto; max-height: 65vh; }
+  header { padding: 0 14px; }
+  header span { font-size: .7rem; max-width: 38%; }
+  h1, h2 { font-size: 1.1rem; }
+  aside, section { padding: 14px; }
+  li { gap: 10px; }
+  #attached { white-space: normal; }
+  #choices button { padding: 6px 9px; }
+}
