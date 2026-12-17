@@ -209,6 +209,71 @@ class Authorization(Base):
         self.check("demo", {"provider": "nope"}, 400, "invalid_request")
 
 
+class ReviewRegressions(Base):
+    def test_empty_exact_scope_has_no_grants_and_ignores_wildcard(self):
+        grants = policy.parse_grants(json.dumps({"scopes": {
+            "empty": {}, "bare": {"claude": {}}, "*": {"codex": {"accounts": ["work"]}}}}))
+        guarded = policy.Policy(grants, self.env)
+        for scope in ("empty", "bare"):
+            with self.subTest(scope=scope):
+                with self.assertRaises(Problem) as caught:
+                    guarded.authorize(scope, {"provider": "codex", "account": "work"})
+                self.assertEqual(caught.exception.code, "selector_not_granted")
+                self.assertEqual(guarded.capabilities(scope)["providers"]["codex"]["accounts"], [])
+        guarded.authorize("unlisted", {"provider": "codex", "account": "work"})
+        self.assertEqual(guarded.capabilities("unlisted")["providers"]["codex"]["accounts"],
+                         [{"name": "work", "state": "prepared"}])
+
+    def test_local_url_without_a_model_is_an_invalid_service(self):
+        for model in (None, "", "  ", "bad\nid", "x" * 257):
+            env = {**self.env, "AGENT_PROVIDER_URL": "http://127.0.0.1:1"}
+            if model is not None:
+                env["AGENT_PROVIDER_MODEL"] = model
+            with self.subTest(model=model):
+                with self.assertRaises(ValueError):
+                    policy.Policy.load(env)
+                with self.assertRaises(ValueError):
+                    policy.Policy({}, env)
+
+    def test_environment_that_turns_invalid_gets_a_fixed_error(self):
+        self.env.update(AGENT_PROVIDER_URL="http://" + SECRET + ".invalid:1", AGENT_PROVIDER_MODEL="m")
+        self.policy.capabilities("demo")
+        self.env["AGENT_PROVIDER_MODEL"] = ""
+        calls = (lambda: self.policy.capabilities("demo"),
+                 lambda: self.policy.authorize("demo", {"provider": "claude"}),
+                 lambda: self.policy.authorize("demo", {"provider": "claude", "profile": "quick"}))
+        for call in calls:
+            with self.assertRaises(Problem) as caught:
+                call()
+            self.assertEqual((caught.exception.status, caught.exception.code), (503, "service_misconfigured"))
+            self.assertNotIn(SECRET, repr(caught.exception.__dict__))
+        # The unversioned API keeps its old late failure.
+        self.policy.authorize("demo", {"provider": "claude"}, legacy=True)
+
+    def test_preference_efforts_must_be_valid_for_the_provider(self):
+        profiles = {"vendors": {
+            "claude": [{"model": "a", "effort": "ultra"}, {"model": "b", "effort": "low"},
+                       {"model": "c", "effort": ""}, {"model": "d", "effort": 3},
+                       {"model": "e", "effort": None}, {"model": "f", "effort": ["low"]},
+                       {"model": "g", "effort": "HIGH"}, {"model": "h"}, {"model": 5}, {"effort": "low"},
+                       None, "x", 7, [], {"model": "bad model"}],
+            "codex": [{"model": "a", "effort": "ultra"}, {"model": "b", "effort": "minimal"}],
+            "agy": "nope", "grok": {"model": "m"}}}
+        Path(self.env["AGENT_PROFILE_FILE"]).write_text(json.dumps(profiles))
+        wide = policy.Policy({}, self.env).capabilities("demo")["providers"]
+        self.assertEqual(wide["claude"]["model"]["preferences"],
+                         [{"model": "b", "effort": "low"}, {"model": "c", "effort": ""},
+                          {"model": "e"}, {"model": "h"}])
+        self.assertEqual(wide["codex"]["model"]["preferences"],
+                         [{"model": "a", "effort": "ultra"}, {"model": "b", "effort": "minimal"}])
+        self.assertEqual(wide["agy"]["model"]["preferences"], [])
+        self.assertEqual(wide["grok"]["model"]["preferences"], [])
+        for bad in ('{"vendors": []}', '{"vendors": {"claude": {"0": 1}}}', '[]', "{"):
+            Path(self.env["AGENT_PROFILE_FILE"]).write_text(bad)
+            self.assertEqual(policy.Policy({}, self.env).capabilities("demo")["providers"]["claude"]
+                             ["model"]["preferences"], [], bad)
+
+
 class Discovery(Base):
     def test_shape_matches_the_approved_contract(self):
         caps = self.policy.capabilities("demo")
@@ -408,9 +473,13 @@ class WorkerSelection(Base):
         self.assertEqual(self.execute(conversation_id=None, policy=None)["type"], "run.completed")
 
     def test_failures_carry_no_secrets(self):
-        os.environ["AGENT_PROVIDER_URL"] = "http://" + SECRET + ".invalid"
+        os.environ.update(AGENT_PROVIDER_URL="http://" + SECRET + ".invalid", AGENT_PROVIDER_MODEL="m")
         result = self.execute(conversation_id=None, account="work")
         self.assertEqual(result["error"]["code"], "selector_conflict")
+        del os.environ["AGENT_PROVIDER_MODEL"]
+        result = self.execute(conversation_id=None, profile="quick")
+        self.assertEqual(result["error"]["code"], "service_misconfigured")
+        self.assertEqual(self.calls, [])
         self.assertNotIn(SECRET, json.dumps(self.events))
 
 
