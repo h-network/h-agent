@@ -44,7 +44,7 @@ or a public listener in front of it.
 
 | Control | SDK call |
 |---|---|
-| Choices | `client.capabilities()` |
+| Choices (provider, fixed or allowed model, effort, streaming mode) | `client.capabilities()` |
 | Conversation list, New | `client.list()`, `client.session(id)` |
 | Open / Older | `session.history({limit, before})` |
 | Send | `session.run({provider, prompt, model?, effort?})`, `run.stream()` |
@@ -79,3 +79,10 @@ Browser checklist for QA (needs the built SDK and a service):
    answer completes without a second run.
 7. A prompt containing `<img src=x onerror=alert(1)>` and `</script>` appears as text.
 8. Devtools: no token in URLs, storage or the console; requests go only to the page's origin.
+
+## Limits
+
+The demo does not offer account or profile selection, forget, reattaching to a
+run after a reload, or any history controls beyond the latest page and Older.
+The SDK exposes those; adding them would widen a one-page demonstration.
+The page has not yet been run against a real SDK build or a browser.
