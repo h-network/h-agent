@@ -1,0 +1,423 @@
+openapi: 3.1.0
+info:
+  title: h-agent headless API
+  version: 1.0.0
+  description: |
+    A bearer authorizes command execution as the service user. Use an isolated
+    loopback deployment. Committed exchanges belong to a scope. Only the
+    submitting bearer can inspect a job. Job IDs, replay and idempotency keys
+    expire on eviction or restart. Never retry an uncertain submission automatically.
+servers:
+  - url: http://127.0.0.1:8765
+security:
+  - bearer: []
+paths:
+  /healthz:
+    get:
+      operationId: health
+      security: []
+      responses:
+        '200':
+          description: The HTTP process is alive.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: {const: ok}
+  /api/v1/capabilities:
+    get:
+      operationId: capabilities
+      summary: Inspect available choices without starting a CLI.
+      responses:
+        '200':
+          description: Effective limits, scoped selectors and installed providers.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Capabilities'}
+        '401': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /api/v1/runs:
+    post:
+      operationId: submit
+      summary: Start one headless turn or return a retained matching job.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: Scoped to the submitting bearer and all validated request fields.
+          schema: {type: string, pattern: '^[!-~]{1,128}$'}
+      requestBody:
+        required: true
+        description: UTF-8 JSON with Content-Length at most 131072 bytes. No duplicate fields.
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RunRequest'}
+            example: {provider: claude, conversation_id: research, prompt: Read the example sign.}
+      responses:
+        '202': {$ref: '#/components/responses/Job'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '413': {$ref: '#/components/responses/Error'}
+        '415': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /api/v1/runs/{run_id}:
+    parameters: [{$ref: '#/components/parameters/RunId'}]
+    get:
+      operationId: status
+      summary: Get the current state and the terminal event once available.
+      responses:
+        '200': {$ref: '#/components/responses/Job'}
+        '401': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/v1/runs/{run_id}/events:
+    parameters: [{$ref: '#/components/parameters/RunId'}]
+    get:
+      operationId: stream
+      summary: Replay and follow this run. Disconnecting leaves the run active.
+      parameters:
+        - in: query
+          name: after
+          description: Exclusive sequence number. Takes precedence over Last-Event-ID.
+          schema: {type: integer, minimum: 0, maximum: 999999999999999999}
+        - in: header
+          name: Last-Event-ID
+          schema: {type: string, pattern: '^[0-9]{1,18}$', default: '0'}
+      responses:
+        '200':
+          description: |
+            UTF-8 SSE with one Event JSON object per data frame, decimal sequence as
+            id and optional heartbeat comments. An idless event named gap carries
+            {"error":"replay_gap"}. Recover the outcome by polling status.
+          content:
+            text/event-stream:
+              schema: {type: string}
+              x-event-schema: {$ref: '#/components/schemas/Event'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '410': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+  /api/v1/runs/{run_id}/cancel:
+    parameters: [{$ref: '#/components/parameters/RunId'}]
+    post:
+      operationId: cancel
+      summary: Request cancellation. Repeated calls return the current outcome.
+      description: Returns 200 for a terminal job or 202 while stopping. A commit can win a late cancellation.
+      responses:
+        '200': {$ref: '#/components/responses/Job'}
+        '202': {$ref: '#/components/responses/Job'}
+        '401': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/v1/sessions:
+    get:
+      operationId: listSessions
+      summary: List conversations with saved dialogue in the authorized scope.
+      responses:
+        '200':
+          description: Names visible at listing time.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SessionList'}
+        '401': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /api/v1/sessions/{id}/history:
+    parameters: [{$ref: '#/components/parameters/SessionId'}]
+    get:
+      operationId: history
+      summary: Fetch recent committed exchanges, oldest first within the page.
+      parameters:
+        - in: query
+          name: limit
+          schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+        - in: query
+          name: before
+          description: Opaque cursor from the next_cursor field. Remains valid after appends.
+          schema: {type: string, minLength: 1, maxLength: 512}
+      responses:
+        '200':
+          description: Up to 256 KiB of compact exchange data or one exchange up to 4 MiB.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HistoryPage'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '413': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /api/v1/sessions/{id}:
+    parameters: [{$ref: '#/components/parameters/SessionId'}]
+    delete:
+      operationId: forget
+      summary: Delete committed dialogue. Retained jobs have a separate lifetime.
+      responses:
+        '200':
+          description: The scoped conversation was deleted.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Forgotten'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    bearer: {type: http, scheme: bearer}
+  parameters:
+    RunId:
+      in: path
+      name: run_id
+      required: true
+      schema: {$ref: '#/components/schemas/RunId'}
+    SessionId:
+      in: path
+      name: id
+      required: true
+      description: Encode the entire conversation ID as one UTF-8 path segment.
+      schema: {$ref: '#/components/schemas/ConversationId'}
+  responses:
+    Job:
+      description: Current job snapshot. Only terminal jobs have a result.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Job'}
+    Error:
+      description: Request-level error code. See the status table in the API guide.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/RequestError'}
+  schemas:
+    RunId: {type: string, pattern: '^[0-9a-f]{32}$'}
+    Provider: {type: string, enum: [claude, codex, agy, grok]}
+    ConversationId:
+      type: string
+      description: Nonblank, at most 225 bytes after percent encoding, excluding dot and dot-dot.
+      pattern: '^(?!\.{1,2}$)(?=.*\S)[^\u0000-\u001f\u007f]+$'
+      maxLength: 225
+    Model: {type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$'}
+    Effort:
+      type: string
+      description: Empty requests native defaults. Omission inherits tuning. Consult provider capabilities.
+      enum: ['', none, minimal, low, medium, high, xhigh, max, ultra]
+    RunRequest:
+      type: object
+      additionalProperties: false
+      required: [provider, conversation_id, prompt]
+      properties:
+        provider: {$ref: '#/components/schemas/Provider'}
+        conversation_id: {$ref: '#/components/schemas/ConversationId'}
+        prompt:
+          type: string
+          description: Nonblank text without NUL, at most 65536 UTF-8 bytes.
+          pattern: '\S'
+          not: {pattern: '\u0000'}
+          maxLength: 65536
+        model: {$ref: '#/components/schemas/Model'}
+        effort: {$ref: '#/components/schemas/Effort'}
+        account: {type: string, pattern: '^(?!\.$)(?!.*\.\.)[a-zA-Z0-9._-]{1,64}$'}
+        profile: {type: string, pattern: '^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}$'}
+        history_turns: {type: integer, minimum: 0, maximum: 64}
+        history_age: {type: string, pattern: '^[1-9][0-9]{0,8}[mhd]$'}
+        history_budget_bytes: {type: integer, minimum: 0, maximum: 1048576}
+      allOf:
+        - if: {properties: {provider: {const: claude}}}
+          then: {properties: {effort: {enum: ['', low, medium, high, xhigh, max]}}}
+        - if: {properties: {provider: {const: agy}}}
+          then: {properties: {effort: {enum: ['', none, low, medium, high, xhigh, max]}}}
+        - if: {properties: {provider: {const: grok}}}
+          then: {properties: {effort: {not: {const: ultra}}}}
+    RequestError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          enum: [invalid_request, invalid_cursor, unauthorized, selector_not_granted, not_found,
+                 key_conflict, session_busy, selector_unavailable, selector_conflict,
+                 provider_unavailable, replay_gap, body_too_large, prompt_too_large,
+                 exchange_too_large, expected_json, busy, unavailable, history_unavailable,
+                 service_misconfigured]
+    Job:
+      type: object
+      required: [run_id, status]
+      properties:
+        run_id: {$ref: '#/components/schemas/RunId'}
+        status: {enum: [queued, running, cancelling, completed, failed, cancelled]}
+        result: {$ref: '#/components/schemas/Terminal'}
+      if: {properties: {status: {enum: [completed, failed, cancelled]}}}
+      then: {required: [result]}
+      else: {not: {required: [result]}}
+    Envelope:
+      type: object
+      required: [run_id, provider, sequence, type]
+      properties:
+        run_id: {$ref: '#/components/schemas/RunId'}
+        provider: {$ref: '#/components/schemas/Provider'}
+        sequence: {type: integer, minimum: 1}
+        type: {type: string}
+        agent_name: {type: string}
+        requested_model: {type: string}
+    Event:
+      oneOf:
+        - $ref: '#/components/schemas/Terminal'
+        - allOf:
+            - $ref: '#/components/schemas/Envelope'
+            - oneOf:
+                - properties: {type: {const: run.started}}
+                - properties:
+                    type: {enum: [assistant.delta, assistant.message]}
+                    text: {type: string}
+                  required: [text]
+                - properties:
+                    type: {enum: [tool.started, tool.completed]}
+                    tool: {type: string}
+                    call_id: {type: string}
+          unevaluatedProperties: false
+    Terminal:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [status]
+          properties:
+            duration_ms: {type: integer, minimum: 0}
+            model: {type: string}
+            vendor_session_id: {type: string}
+            usage: {type: object, description: Unmodified vendor counters when reported.}
+            usage_is_incomplete: {type: boolean}
+            history_turns_included: {type: integer, minimum: 0}
+            history_truncated: {type: boolean}
+          oneOf:
+            - properties:
+                type: {const: run.completed}
+                status: {const: completed}
+                response: {type: string}
+              required: [response]
+            - properties:
+                type: {const: run.cancelled}
+                status: {const: cancelled}
+            - properties:
+                type: {const: run.failed}
+                status: {const: failed}
+                vendor_status: {const: completed}
+                response: {type: string, description: Generated reply on uncertain storage only.}
+                error:
+                  type: object
+                  required: [code, message]
+                  properties:
+                    code: {type: string}
+                    message: {type: string}
+                    exit_code: {type: integer}
+              required: [error]
+      unevaluatedProperties: false
+    SessionList:
+      type: object
+      required: [sessions]
+      properties:
+        sessions: {type: array, items: {$ref: '#/components/schemas/ConversationId'}}
+    Forgotten:
+      type: object
+      required: [forgotten]
+      properties:
+        forgotten: {$ref: '#/components/schemas/ConversationId'}
+    HistoryPage:
+      type: object
+      required: [conversation_id, exchanges, has_more, next_cursor]
+      properties:
+        conversation_id: {$ref: '#/components/schemas/ConversationId'}
+        exchanges:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [run_id, prompt, response, completed_at]
+            additionalProperties: false
+            properties:
+              run_id: {$ref: '#/components/schemas/RunId'}
+              prompt: {type: string}
+              response: {type: string}
+              completed_at: {type: string, format: date-time, pattern: 'Z$'}
+        has_more: {type: boolean}
+        next_cursor: {type: [string, 'null']}
+      if: {properties: {has_more: {const: true}}}
+      then: {properties: {next_cursor: {type: string, minLength: 1}}}
+      else: {properties: {next_cursor: {type: 'null'}}}
+    Bound:
+      type: object
+      required: [default, max]
+      properties:
+        default: {type: [integer, 'null'], minimum: 0}
+        max: {type: [integer, 'null'], minimum: 0}
+    Capabilities:
+      type: object
+      required: [mode, limits, providers]
+      properties:
+        mode: {enum: [hosted, local]}
+        limits:
+          type: object
+          required: [prompt_bytes, history]
+          properties:
+            prompt_bytes: {type: integer, minimum: 1}
+            history:
+              type: object
+              required: [turns, budget_bytes, age_seconds]
+              properties:
+                turns: {$ref: '#/components/schemas/Bound'}
+                budget_bytes: {$ref: '#/components/schemas/Bound'}
+                age_seconds: {$ref: '#/components/schemas/Bound'}
+        providers:
+          type: object
+          required: [claude, codex, agy, grok]
+          additionalProperties: {$ref: '#/components/schemas/ProviderOptions'}
+    ProviderOptions:
+      type: object
+      required: [installed, available, streaming, efforts, model, accounts, profiles]
+      properties:
+        installed: {type: boolean}
+        available: {type: boolean}
+        reason: {enum: [not_installed, local_unsupported]}
+        streaming: {enum: [delta+message, delta, message]}
+        efforts: {type: array, items: {$ref: '#/components/schemas/Effort'}}
+        model:
+          type: object
+          oneOf:
+            - required: [fixed]
+              properties:
+                fixed: {type: string}
+            - required: [allowed, preferences, entitlement]
+              properties:
+                allowed: {type: [array, 'null'], items: {$ref: '#/components/schemas/Model'}}
+                entitlement: {const: unverified}
+                preferences:
+                  type: array
+                  items:
+                    type: object
+                    required: [model]
+                    properties:
+                      model: {$ref: '#/components/schemas/Model'}
+                      effort: {$ref: '#/components/schemas/Effort'}
+        accounts:
+          type: array
+          items:
+            type: object
+            required: [name, state]
+            properties:
+              name: {type: string}
+              state: {enum: [prepared, missing]}
+        profiles:
+          type: array
+          items:
+            type: object
+            required: [name, history]
+            properties:
+              name: {type: string}
+              history:
+                type: object
+                required: [turns, budget_bytes, age_seconds]
+                properties:
+                  turns: {type: integer}
+                  budget_bytes: {type: integer}
+                  age_seconds: {type: [integer, 'null']}
