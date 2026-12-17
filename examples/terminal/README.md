@@ -1,74 +1,123 @@
-# Two specialists. One incident.
+# One incident. Three assistants.
 
 [Download the film](../../assets/demo/poc.mp4?raw=true) · [Full GIF](../../assets/demo/walkthrough.gif) · [English captions](../../assets/demo/poc.vtt) · [Terminal replay](../../assets/demo/poc.gif) · [Original recording](../../assets/demo/poc.cast)
 
-The branch cannot reach its ERP application after maintenance. Two assistants
-investigate different parts of the network. A third turns the diagnosis into
-a management update. All five replies came from live CLI calls to the same
-35B model on a local vLLM server. The Junos snapshots are fictional. No
-router was contacted or changed.
+After maintenance, a branch office loses access to its ERP application.
+Claude Code reads the incident report once. Codex picks up the investigation
+and Grok Build recommends a repair. The only thing you carry between commands
+is the session name, `erp`.
+
+All six replies came from real CLI calls to the same 35B model on a local
+vLLM server. The Junos snapshots are fictional. No router was contacted or
+changed. To watch the original terminal session without calling a model,
+run `asciinema play assets/demo/poc.cast` from the repository root.
 
 ## Transcript
 
 | Time | What happens |
 | --- | --- |
-| 0:00 | The branch cannot reach ERP. What should two specialists share? |
-| 0:06 | Install h-agent from the checkout. The four vendor CLIs are already installed. |
-| 0:10 | Launch the native Claude Code, Codex, agy and Grok Build interfaces. The agy shot shows its sign-in screen. |
-| 0:23 | BGP is established and the OSPF neighbors are full, yet the branch cannot reach the application. |
-| 0:33 | Codex finds the hidden ERP route. The branch cannot resolve its next hop, `10.255.0.7`. |
-| 0:43 | Claude Code examines the OSPF change in a separate chat. EDGE-07 stopped advertising its loopback, `10.255.0.7/32`. |
-| 0:56 | Save a one-sentence explanation and inspect it with `cat finding.txt`. |
-| 1:11 | The animation shows exactly which information moves between the sessions. |
-| 1:20 | Codex receives the finding and recommends restoring the OSPF announcement. A BGP reset is unnecessary in this scenario. |
-| 1:31 | Grok Build uses the same BGP session to summarize the impact. The repair is still pending. |
-| 1:42 | List both conversations, forget the local OSPF chat and confirm that BGP remains. |
-| 1:52 | Choose your assistant. Control your context. Keep your knowledge. |
+| 0:00 | One incident. Three assistants. You decide how much they remember. |
+| 0:06 | Install h-agent from the checkout alongside four existing CLIs. |
+| 0:10 | Open Claude Code, Codex, agy and Grok Build in their own interfaces. The agy shot shows its sign-in screen. |
+| 0:23 | The branch cannot reach ERP, even though its BGP and OSPF neighbors look healthy. |
+| 0:32 | Claude Code reads the report and connects change `CHG-4817` to the missing route. |
+| 0:44 | Ask Claude for the prefix alone. The most recent exchange now contains `10.255.0.7/32` and leaves out the change ID. |
+| 0:53 | Switch to Codex with one exchange. It finds the prefix but has no change ID. |
+| 1:04 | Ask the same question with zero history. Both details are unknown. |
+| 1:14 | Include the four previous exchanges. Codex recovers both details from the original report. |
+| 1:25 | Compare the three replies. Skipping history for one request left the chat intact. |
+| 1:33 | Grok Build uses all five exchanges and recommends restoring the OSPF announcement. |
+| 1:43 | List the single saved chat, forget it and check the list again. |
+| 1:53 | Choose your assistant. Control your context. Keep your knowledge with h-agent. |
 
-The [caption file](../../assets/demo/poc.vtt) contains the full narration.
-The [terminal cast](../../assets/demo/poc.cast) preserves the actual response times.
-The edited film shortens two waits for inference.
+The [English captions](../../assets/demo/poc.vtt) contain the full narration.
+The [original recording](../../assets/demo/poc.cast) preserves the terminal timing.
 
 ## Try the incident
 
 Start in the repository root with [h-agent installed](../../README.md#install)
-and your CLIs configured. Check `h-agent session list` first. Use fresh names
-if you already have sessions called `bgp` or `ospf`. Run each block separately.
+and Claude Code, Codex and Grok Build configured. You can use
+[local inference](../../README.md#local-inference-with-vllm-or-ollama) or
+each CLI’s own provider. Each provider sees the history you include.
+Answers will vary by model.
 
-### 1. Give each specialist its own evidence
-
-The [BGP snapshot](incident/bgp-incident.txt) includes the route to ERP.
-The [OSPF snapshot](incident/ospf-incident.txt) includes the maintenance
-change. The role instructions are in the files. The session name tells h-agent
-which history to include.
+Use a trusted workspace. The launcher skips approval prompts by default.
+Run the blocks in order in the same shell.
 
 ```sh
-h-agent run codex --session bgp < examples/terminal/incident/bgp-incident.txt
-h-agent run claude --session ospf < examples/terminal/incident/ospf-incident.txt
+export AGENT_SKIP_PERMISSIONS=0
+h-agent session list
 ```
 
-### 2. Inspect the handoff
+Choose an unused name and substitute it throughout if `erp` already exists.
+If you just ran the first three turns in the [README](../../README.md),
+keep that session, set `question` below and continue at **turn 4**.
 
-Use a fresh file for the summary. Read it and decide whether to share it.
+### Turns 1 and 2 · Give Claude the report once
+
+The [incident report](incident/incident.txt) contains the routing snapshots
+and asks for a diagnosis. The first command supplies it as standard input.
+The second asks Claude to narrow the answer to one piece of evidence.
 
 ```sh
-finding=$(mktemp)
-h-agent run claude --session ospf \
-  "Which OSPF advertisement stopped, and why? One sentence." > "$finding"
-cat "$finding"
+h-agent run claude --session erp < examples/terminal/incident/incident.txt
+h-agent run claude --session erp "Give only the missing prefix in CIDR format."
 ```
 
-### 3. Send that sentence to the BGP chat
+In the recording, the script removes its disposable copy of the report
+immediately after the first command. All later requests use the saved
+conversation. No assistant has to write a summary file for another to read.
 
-If the finding looks right, pass it on. The shell reads it from the file,
-called `finding.txt` in the film. The BGP conversation receives that text
-alongside its own recent history. h-agent does not merge the two transcripts.
+### Turns 3 to 5 · Ask Codex the same question three times
+
+One exchange is a prompt and its final reply. Set the question once.
 
 ```sh
-h-agent run codex --session bgp < "$finding"
-h-agent run grok --session bgp \
-  "Brief managers on ERP. No jargon. Fix pending. 25 words."
+question="From this chat only, give the missing IPv4 prefix
+    and change ID. Use UNKNOWN for each missing value.
+    One line. No tools."
 ```
+
+**Turn 3** gives Codex only the last exchange with Claude. The recorded
+answer was `10.255.0.7/32 UNKNOWN`. Skip this command if you ran it in the README.
+
+```sh
+h-agent run codex --session erp --history-turns 1 "$question"
+```
+
+**Turn 4** withholds earlier exchanges for this request. Codex marked
+both values unknown. The successful exchange still joins the saved chat.
+
+```sh
+h-agent run codex --session erp --history-turns 0 "$question"
+```
+
+**Turn 5** includes all four previous exchanges, reaching back to the
+original report. Codex returned `10.255.0.7/32 CHG-4817`.
+
+```sh
+h-agent run codex --session erp --history-turns 4 "$question"
+```
+
+By default, h-agent includes up to three recent exchanges. You can also
+[limit history by age or size](../../docs/sessions.md#limit-the-context).
+These settings control the prompt. A CLI with tool access can also read
+files available to your OS user. Use an isolated workspace for sensitive data.
+
+### Turn 6 · Ask Grok Build to recommend a repair
+
+```sh
+h-agent run grok --session erp --history-turns 5 \
+    "Based on this chat, how do we restore ERP?
+    Reset BGP? 25 words, no tools."
+```
+
+Grok recommended restoring the passive OSPF interface `lo0.0` on EDGE-07
+so the branch can reach `10.255.0.7/32` again. The BGP session was already
+established, so a reset would leave the underlying problem in place.
+
+<details>
+<summary>Why healthy neighbors can still leave ERP unreachable</summary>
 
 The route reflector has an independent path to EDGE-07. It can still send
 the ERP route to BRANCH-01, which has lost the internal route to the next
@@ -77,26 +126,21 @@ the physical interfaces keep their neighbors. See Juniper’s guidance on
 [hidden BGP routes](https://www.juniper.net/documentation/us/en/software/junos/bgp/topics/topic-map/troubleshooting-bgp-sessions.html)
 and [passive OSPF interfaces](https://www.juniper.net/documentation/us/en/software/junos/cli-reference/topics/ref/statement/passive-edit-protocols-ospf.html).
 
-### 4. Decide what to keep
+</details>
+
+### Keep or forget the chat
+
+Run `h-agent session list` to see the one local conversation shared by all
+three CLIs. To delete the demo conversation, use its name.
 
 ```sh
-h-agent session list
-h-agent session forget ospf
+h-agent session forget erp
 h-agent session list
 ```
 
-This deletes the named OSPF transcript. The sentence already shared remains
-in `bgp`. The temporary file, source snapshots and vendor logs have separate
-lifetimes. Remove the temporary file with `rm -- "$finding"` when finished.
-
-[Session history](../../docs/sessions.md) controls which text h-agent sends
-with a prompt. Sessions share the privileges of the user running the CLIs.
-A tool with filesystem access may independently read other files. Use an
-isolated workspace for confidential data.
-
-To replay the example without any model calls, run
-`asciinema play assets/demo/poc.cast`. For a separate browser example,
-try the [SDK lunch planner](lunch/README.md).
+This removes [h-agent’s local transcript](../../docs/sessions.md). Vendor
+logs and other copies have separate lifetimes. To see the same idea in a
+browser, try the [SDK lunch planner](lunch/README.md).
 
 ## Record your own
 
@@ -126,10 +170,7 @@ the terminal alone. It uses [agg](https://github.com/asciinema/agg) 1.9.0,
 [JetBrains Mono](https://www.jetbrains.com/lp/mono/) and [FFmpeg](https://ffmpeg.org/)
 with libx264. Set `FONT_DIR` to an absolute font directory if needed.
 
-The automated take runs only the bundled fictional scenario and passes
-the generated finding to the next CLI automatically. For your own data,
-use the manual review steps above. The film pairs the recorded terminal
-with captures of the four interactive menus, network diagrams, English
-captions, original music and synthetic narration from
-[Kokoro](https://huggingface.co/hexgrad/Kokoro-82M). The GIF shows the same
-two minutes with captions.
+The edited film adds captures of the four interactive menus, network diagrams,
+English captions, original music and synthetic narration from
+[Kokoro](https://huggingface.co/hexgrad/Kokoro-82M). The [README GIF](../../assets/demo/walkthrough.gif)
+shows the same two minutes with captions.

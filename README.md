@@ -4,7 +4,7 @@
 
 **Choose your assistant. Control what it remembers.**
 
-Open Claude Code, Codex, agy or [Grok Build](https://github.com/xai-org/grok-build) in its own interface. Use a named chat to pick up where another assistant left off.
+Launch Claude Code, Codex, agy or [Grok Build](https://github.com/xai-org/grok-build) from one place. In a named chat, switch assistants and choose how much history to share.
 
 [![CI](https://github.com/h-network/h-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/h-network/h-agent/actions/workflows/ci.yml)
 [![License: PolyForm Noncommercial 1.0.0](assets/badges/license.svg)](LICENSE)
@@ -13,44 +13,50 @@ Open Claude Code, Codex, agy or [Grok Build](https://github.com/xai-org/grok-bui
 
 [Install](#install) · [Usage](#use) · [Local inference](#local-inference-with-vllm-or-ollama) · [REST API](api/v1/README.md) · [TypeScript SDK](sdk/README.md) · [Web demo](examples/web/README.md)
 
-[![Two specialists, one incident. Codex and Claude Code investigate a branch outage in separate chats. One finding connects their diagnoses. Click for the narrated film.](assets/demo/walkthrough.gif)](assets/demo/poc.mp4?raw=true)
+[![Claude Code, Codex and Grok Build investigate one outage. Watch how changing the history limit changes what Codex can answer.](assets/demo/walkthrough.gif)](assets/demo/poc.mp4?raw=true)
 
 **[Watch with sound · 2 min · MP4](assets/demo/poc.mp4?raw=true)** · [Full GIF](assets/demo/walkthrough.gif) · [Transcript](examples/terminal/README.md#transcript) · [Try the incident](examples/terminal/README.md#try-the-incident)
 
 </div>
 
-## Two specialists. One incident.
+## One incident. Three assistants.
 
-A branch office loses access to its business software. The routers still talk to
-one another. **Which route disappeared?**
+A branch office loses access to its business software after maintenance.
+Claude Code reads the [incident report](examples/terminal/incident/incident.txt)
+once and finds the missing network route. You ask for just its address,
+then switch to Codex **without copying the report or Claude’s reply**.
 
-Codex examines the routes the branch learned through BGP. Claude Code checks
-how OSPF connects the routers. They work in separate [named sessions](docs/sessions.md).
-You read Claude’s one-sentence finding before sharing it with Codex. Grok Build
-then uses the BGP conversation to brief management.
+> Direct launches and `run` skip approval prompts by default. Use a trusted
+> workspace. Run `export AGENT_SKIP_PERMISSIONS=0` to keep vendor approvals.
 
-```sh
-# Start two chats with different evidence.
-h-agent run codex --session bgp < examples/terminal/incident/bgp-incident.txt
-h-agent run claude --session ospf < examples/terminal/incident/ospf-incident.txt
-
-# Save one sentence and read it before sharing.
-finding=$(mktemp)
-h-agent run claude --session ospf "Which OSPF advertisement stopped, and why? One sentence." > "$finding"
-cat "$finding"
-```
-
-If the finding looks right, pass it to the original BGP chat. Keep using
-`--session bgp` when you switch to Grok Build.
+[Install h-agent](#install), then try the first three turns from the repository
+root. Use a fresh session name if you already have a chat called `erp`.
 
 ```sh
-h-agent run codex --session bgp < "$finding"
-h-agent run grok --session bgp "Brief managers on ERP. No jargon. Fix pending. 25 words."
+h-agent run claude --session erp < examples/terminal/incident/incident.txt
+h-agent run claude --session erp "Give only the missing prefix in CIDR format."
+h-agent run codex --session erp --history-turns 1 \
+    "From this chat only, give the missing IPv4 prefix
+    and change ID. Use UNKNOWN for each missing value.
+    One line. No tools."
 ```
 
-[Follow the complete handoff](examples/terminal/README.md#try-the-incident) or
-[replay the recorded terminal](assets/demo/poc.gif). The network snapshots are
-fictional. All five answers came from real calls to one local model.
+In the video, Codex gets the same question three times. Each time, you
+choose how many earlier exchanges to include. One exchange is a prompt
+and its reply.
+
+| History sent to Codex | Missing route | Change ID |
+| --- | --- | --- |
+| Last exchange (`--history-turns 1`) | `10.255.0.7/32` | Unknown |
+| None (`--history-turns 0`) | Unknown | Unknown |
+| All four exchanges (`--history-turns 4`) | `10.255.0.7/32` | `CHG-4817` |
+
+Zero skips history for one reply. The saved chat stays intact. Grok Build
+then uses all five exchanges to suggest a repair.
+
+[Try all six turns](examples/terminal/README.md#try-the-incident) or
+[replay the terminal recording](assets/demo/poc.gif). The incident is
+fictional. All six replies came from real calls to one local vLLM model.
 
 ## Open an interactive assistant
 
@@ -75,13 +81,22 @@ browsers. The launcher and service run without Node.js.
 
 ## Install
 
-Install for the current user with one command:
+Install the current release from `main` for your user account.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/main/install.sh | bash
 ```
 
-This installs `h-agent` plus Claude Code `2.1.311`, Codex CLI `0.166.0`,
+To run the [REST v1 service](api/v1/README.md) from `develop`, use its
+matching installer and source revision. The [TypeScript SDK](sdk/README.md)
+and [web demo](examples/web/README.md) have separate setup instructions.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/develop/install.sh | \
+  H_AGENT_VERSION=develop bash
+```
+
+Both commands install `h-agent` plus Claude Code `2.1.311`, Codex CLI `0.166.0`,
 Grok Build `1.0.112` and the latest agy available from its official installer.
 Claude Code, Codex CLI and Grok Build are
 left untouched when the exact versions are already installed. Installation does
@@ -203,10 +218,8 @@ h-agent --log claude            # only claude's entries
 h-agent --help
 ```
 
-Direct launches and `run` skip approval prompts by default for use in
-externally sandboxed environments. Set `AGENT_SKIP_PERMISSIONS=0` to keep
-vendor approval settings. `serve` defaults to 0 and requires explicit
-launch authorization and an operator-selected workspace.
+`serve` defaults to `AGENT_SKIP_PERMISSIONS=0` and requires explicit launch
+authorization and an operator-selected workspace.
 
 `run` is stateless by default. `--session` reads and writes local conversation
 files. An application that owns history can instead pass complete pairs on
@@ -509,7 +522,9 @@ shellcheck h-app/h-agent h-app/h-agent-capture install.sh h-app/seedProfile \
     h-app/setupConfigDir h-app/h-agent-profile-lib.sh h-app/test/h-agent-test \
     h-app/test/grok-test h-app/test/h-agent-capture-test h-app/test/install-test \
     h-app/test/profile-test h-app/test/probe-provider-test h-app/seedAccount \
-    h-app/h-agent-tuning.sh h-app/h-agent-{lean,local}-*.sh h-app/test/{local-codex,local-grok,accounts,tuning}-test
+    h-app/h-agent-tuning.sh h-app/h-agent-{lean,local}-*.sh h-app/test/{local-codex,local-grok,accounts,tuning}-test \
+    h-app/test/clean-container/{run.sh,clean-container-test,fixtures/fake-cli,vllm-smoke} \
+    examples/terminal/*.sh examples/terminal/lunch/*.sh
 ```
 
 ## License
