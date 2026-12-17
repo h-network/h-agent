@@ -19,13 +19,13 @@
   </section>
   <aside id="sessions" hidden>
     <h2>Conversations</h2>
-    <form id="new-form"><input id="new-name" placeholder="new conversation" maxlength="64" required><button>New</button></form>
-    <ul id="session-list"></ul>
+    <form id="new-form"><input id="new-name" aria-label="New conversation name" placeholder="new conversation" maxlength="64" required><button>New</button></form>
+    <ul id="session-list" aria-label="Conversations"></ul>
   </aside>
   <section id="chat" hidden>
     <h2 id="title"></h2>
     <button id="older" hidden>Older</button>
-    <div id="log" aria-live="polite"></div>
+    <div id="log" role="log" aria-label="Conversation" aria-live="polite"></div>
     <form id="send-form">
       <div class="row">
         <label>Provider <select id="provider"></select></label>
@@ -33,7 +33,7 @@
         <label>Effort <select id="effort"></select></label>
         <span id="mode" class="note"></span>
       </div>
-      <textarea id="prompt" rows="3" required></textarea>
+      <textarea id="prompt" aria-label="Prompt" rows="3" required></textarea>
       <div class="row"><button id="send">Send</button><button id="stop" type="button" disabled>Stop</button></div>
     </form>
   </section>
