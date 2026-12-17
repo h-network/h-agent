@@ -2,6 +2,7 @@
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
+import { checkDemo } from "../../examples/web/check/browser_check.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright-core");
 const { origin, token, previous } = JSON.parse(readFileSync(0, "utf8"));
@@ -100,6 +101,7 @@ try {
   assert.equal(posts, previous ? 0 : 7);
   assert.ok(await page.evaluate(async key => !localStorage.length && !sessionStorage.length && !document.cookie &&
     !(await indexedDB.databases()).length && !document.documentElement.outerHTML.includes(key), token));
+  if (!previous) await checkDemo(browser, origin, token);
   console.log(JSON.stringify({ node, web }));
 } finally {
   await browser.close();

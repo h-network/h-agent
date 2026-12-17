@@ -66,20 +66,10 @@ filtering, unbuffered SSE, refused hosts and origins, loopback-only upstream).
 `test_static.py` keeps the page SDK-only: no `fetch`, storage, `innerHTML`,
 inline scripts or remote resources. Neither starts a CLI or calls a model.
 
-Repeatable browser check (needs Node 20+, `playwright-core` and a Chromium;
-no service, vendor or model): `check/fake_service.py` is a small in-memory fake
-of the v1 service, and `check/browser_check.mjs` drives the page through a
-prior conversation, a fresh one, Stop with switching locked, labels and a 320px
-layout.
-
-```sh
-python3 examples/web/check/fake_service.py 18821 "$TOKEN" &
-python3 examples/web/serve.py --service 127.0.0.1:18821 --port 18822 --sdk sdk/dist &
-CHROMIUM_PATH=/path/to/chromium node examples/web/check/browser_check.mjs http://127.0.0.1:18822/ "$TOKEN"
-```
-
-For CI, start both servers, keep their PIDs and stop only those. The script exits
-nonzero on any failure.
+Run `npm run test:installed` from [the SDK directory](../../sdk/README.md#verification)
+to check the page against a temporary installation with fixture CLIs. It starts
+both loopback processes, supplies an ephemeral token privately, exercises New,
+Stop, reload and a narrow viewport in Chromium, then stops the processes.
 
 Browser checklist for QA (needs the built SDK and a service):
 
