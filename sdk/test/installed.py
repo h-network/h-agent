@@ -30,19 +30,19 @@ def main():
             origin = f"http://127.0.0.1:{front.server_port}"
             try:
                 ids = exercise(service, origin, None)
-                if len(service.launches()) != 10:
-                    raise AssertionError("Expected five vendor processes per client")
+                if len(service.launches()) != 12:
+                    raise AssertionError("Expected five launches per SDK client and two from the demo")
                 service.restart()
                 front.upstream = ("127.0.0.1", service.port)
                 exercise(service, origin, ids)
-                if len(service.launches()) != 10:
+                if len(service.launches()) != 12:
                     raise AssertionError("Unexpected launch after restart")
             finally:
                 front.shutdown()
     finally:
         service.close()
         cleanup_install()
-    print("Node and Chromium passed installed-service checks including restart and launch counts")
+    print("Node, Chromium and the demo passed installed-service checks including restart and launch counts")
 
 
 if __name__ == "__main__":
