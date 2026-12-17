@@ -127,7 +127,8 @@ curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/main/install.sh |
 
 Set `H_AGENT_VERSION` to install another Git ref, `H_AGENT_REPOSITORY` to use a
 fork, or `H_AGENT_INSTALL_URL` to download `h-agent` itself from a custom URL.
-The `h-agent-lean-*.sh` helpers and `h_agent/` Python modules must be available
+The `h-agent-lean-*.sh` helpers, `h-agent-lean-grok-*.md` definitions and
+`h_agent/` Python modules must be available
 beside the launcher. `seedAccount`, `h-agent-tuning.sh`, `seedProfile`,
 `setupConfigDir`, their shared library and `h-agent-capture`
 download as siblings of that URL by default (same directory, their own
@@ -168,7 +169,8 @@ make install DESTDIR=/tmp/package-root PREFIX=/usr
 ```
 
 Provide Bash 4+ and a supported CLI on `PATH` when installing with Make.
-Direct launch stays in Bash. Profiles and the shared MCP registry use `jq`.
+Direct launch stays in Bash. Install `jq` for profiles, the shared MCP registry,
+Claude plugin filtering and Grok’s lean plugin check.
 `run`, `session` and `serve` use Python 3.10+ with the standard library
 on POSIX systems. No mode needs Redis, a vendor SDK or a separate session service.
 
@@ -334,6 +336,9 @@ The launcher passes through [Grok's native output](https://github.com/xai-org/gr
 stdin and exit status. `json` returns a single object. `streaming-json` emits
 one event per line. Grok's default launcher flags include `--always-approve`,
 `--reasoning-effort high` and [lean tool controls](docs/grok-adapter.md).
+Interactive and headless sessions use the terminal by default. Grok has no
+per-session plugin switch, so an enabled plugin stops a lean launch. Disable
+it in Grok or select a named profile with `"toolset": "full"`.
 An explicit `--permission-mode`, `--effort` or
 `--reasoning-effort` takes precedence over the corresponding default.
 `AGENT_SKIP_PERMISSIONS=0` leaves approvals to Grok. The launcher leaves

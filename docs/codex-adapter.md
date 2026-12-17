@@ -8,7 +8,8 @@ permissions, model, effort and MCP registrations alone. Explicit native
 `-c`, `--config`, `--enable`, `--disable` and `--search` options before
 `--` take precedence. An inline table reserves the entire named subtree.
 
-The defaults turn off subagents, apps, plugins, memories, image tools,
+The defaults turn off both subagent switches (`multi_agent` and
+`multi_agent_v2`), apps, plugins, memories, image tools,
 goals, sleep, tool suggestions, web search, planning and user input tools.
 They also disable bundled and cloud skills, host skill discovery, skill
 search and automatic skill instructions. Codex 0.166.0 marks
@@ -68,6 +69,31 @@ With a local stdio MCP server, gpt-5.5 retained tool search and gpt-5.4
 exposed the server namespace. On the latter, a scripted function call to
 a tool with `readOnlyHint=true` returned a fresh marker, which the stub
 echoed exactly. Without the hint, the same call required approval.
-These checks cover headless request construction and scripted responses.
-Interactive parity, authenticated configurations, other versions, task
-quality and actual token savings remain unmeasured.
+
+### Interactive and headless checks on 0.166.0
+
+A separate loopback comparison used fresh homes and trusted Git repositories
+for each launch. A custom Responses provider read a dummy key from its
+configured environment variable. The stub checked the bearer header and
+returned a scripted answer. Capture and h-agent MCP injection were off.
+The checks inspected the first main prompt request, excluding title requests.
+
+With the full profile, both `h-agent codex` in a PTY and `h-agent codex exec`
+sent distinct skill descriptions from `$CODEX_HOME/skills`, the project's
+`.agents/skills` and a skill installed via a local Codex plugin marketplace.
+User and project roles in `$CODEX_HOME/agents` and `.codex/agents` appeared
+in `multi_agent_v1` with gpt-5.4 and in `collaboration` with gpt-5.5 and
+`features.multi_agent_v2=true`. Disabling only `multi_agent` left the latter
+tool and both role descriptions visible in both modes.
+
+Lean omitted all five markers and both agent tools. The gpt-5.5 v2 case
+also passed through `h-agent run codex` with full and lean profiles.
+In both PTY and exec, `--enable multi_agent_v2` restored the role descriptions.
+`--disable skip_host_skill_discovery -c skills.include_instructions=true`
+restored user and project skills. Adding `--enable plugins` restored the
+plugin skill too.
+
+The lean PTY retained native MCP resource tools and either `tool_search`
+(gpt-5.5) or `mcp__codex_worktrees` (gpt-5.4). These observations concern
+request contents only. They do not establish filesystem isolation, plugin
+execution behavior, hosted authentication, task quality or token savings.

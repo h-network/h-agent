@@ -68,10 +68,39 @@ When the launcher runs `agy` with the default lean toolset, it sources
   read-only test server returned a fresh marker through this bridge.
   The agent file contains no server definitions or credentials.
 
+## Verified lean scope (`agy 1.5.32`, headless and interactive PTY)
+
+Verified against an isolated loopback gateway (`AGY_LLM_GATEWAY_URL`) in a
+disposable `HOME` and Git repository planted with inert markers for global and
+project skills, global and project plugins (skills, `always_on` rules, and
+agents), global and project custom subagents, `AGENTS.md` / `GEMINI.md`, and a
+`SessionStart` hook in `~/.gemini/config/hooks.json`:
+
+| Mode | Tools | Tool bytes | `systemInstruction` bytes | Skills / plugins / vendor subagents | `SessionStart` hook |
+| --- | --- | ---: | ---: | --- | --- |
+| Native baseline (headless) | 15 | 23,698 | 15,460 | Present (global, project, bundled, plugin) | Fired |
+| Native baseline (interactive PTY `-i`, main request) | 15 | 23,698 | 15,139 | Present (global, project, bundled, plugin) | Fired |
+| Lean `h-agent run agy` (headless) | 2 (`run_command`, `manage_task`) | 2,852 | 179 | Excluded (0 markers) | Fired |
+| Lean `h-agent agy -i` (interactive PTY, main request) | 2 (`run_command`, `manage_task`) | 2,852 | 179 | Excluded (0 markers) | Fired |
+
+Native `--agent <name>` overrides bypass `h-lean` generation and run the
+selected custom agent intact. Interactive PTY also emits an auxiliary
+zero-tool title request (`gemini-3.1-flash-lite`) before the main request.
+
 ## Known limits (`agy 1.5.32`)
 
 - `agy` automatically pairs `manage_task` with `run_command` even when only
   `run_command` is listed in `h-lean.md`.
+- `excludeDefaultComponents: true` is required on `agy 1.5.32` to keep global,
+  project, bundled, and plugin skills/rules out of the model request. As a
+  trade-off in `agy 1.5.32`, it also omits automatic workspace `AGENTS.md` /
+  `GEMINI.md` rule injection (verified even when `rules: [//AGENTS.md, //GEMINI.md]`
+  is listed in frontmatter). Setting `excludeDefaultComponents: false` restores
+  `AGENTS.md` / `GEMINI.md` while keeping tools at 2 (`run_command`,
+  `manage_task`) and subagents off, but re-exposes discovered skills and plugin
+  rules (`systemInstruction` grows from 179 to 8,158 bytes). Callers that need
+  automatic `AGENTS.md` / `GEMINI.md` loading can pass `--agent` explicitly or
+  use a wider profile.
 - `agy` persists registrations in `~/.gemini/config/mcp_config.json`.
   A saved entry can still be called with `AGENT_MCP=0` or after
   `h-agent mcp remove NAME`. Check `h-agent agy mcp list` and use

@@ -4,13 +4,19 @@
 
 from __future__ import annotations
 
+import http.server
 import json
 import os
 import pathlib
+import pty
+import select
 import shutil
+import socketserver
 import stat
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 
 from h_agent import agy
@@ -592,6 +598,286 @@ print(json.dumps({"event":"result","result":{"conversation_id":"conv-e2e","statu
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("h-lean", proc.stdout.splitlines())
+
+
+class InstalledAgyLoopbackTests(unittest.TestCase):
+    """Verify real agy lean defaults against an isolated loopback gateway."""
+
+    FORBIDDEN_MARKERS = (
+        "INERT_GLOBAL_SKILL_MARKER",
+        "INERT_PROJECT_SKILL_MARKER",
+        "INERT_GLOBAL_PLUGIN_SKILL_MARKER",
+        "INERT_GLOBAL_PLUGIN_RULE_MARKER",
+        "INERT_GLOBAL_PLUGIN_AGENT_MARKER",
+        "INERT_PROJECT_PLUGIN_SKILL_MARKER",
+        "INERT_PROJECT_PLUGIN_RULE_MARKER",
+        "INERT_GLOBAL_SUBAGENT_MARKER",
+        "INERT_PROJECT_SUBAGENT_MARKER",
+        "antigravity-guide",
+        "agy-customizations",
+        "invoke_subagent",
+        "Available subagents:",
+        "Available skills:",
+    )
+
+    def setUp(self) -> None:
+        if not shutil.which("agy"):
+            self.skipTest("agy binary not installed")
+        self._tmp_home = tempfile.TemporaryDirectory()
+        self._tmp_repo = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp_home.cleanup)
+        self.addCleanup(self._tmp_repo.cleanup)
+        self.home = pathlib.Path(self._tmp_home.name)
+        self.repo = pathlib.Path(self._tmp_repo.name)
+        self.hook_out = self.home / "hook-fired"
+        self._plant_workspace()
+
+        self.captured: list[tuple[str, bytes]] = []
+        captured = self.captured
+
+        class CaptureHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(length)
+                captured.append((self.path, body))
+                resp = json.dumps(
+                    {"error": {"message": "loopback capture stop", "code": 400}}
+                ).encode("utf-8")
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+
+            def do_GET(self) -> None:
+                self.send_response(404)
+                self.end_headers()
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        self._server = socketserver.TCPServer(("127.0.0.1", 0), CaptureHandler)
+        self.port = self._server.server_address[1]
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        self.addCleanup(self._server.server_close)
+        self.addCleanup(self._server.shutdown)
+
+    def _plant_workspace(self) -> None:
+        subprocess.run(["git", "init", "-q"], cwd=self.repo, check=True)
+        (self.repo / "AGENTS.md").write_text(
+            "INERT_PROJECT_AGENTS_MD_MARKER\n", encoding="utf-8"
+        )
+        (self.repo / "GEMINI.md").write_text(
+            "INERT_PROJECT_GEMINI_MD_MARKER\n", encoding="utf-8"
+        )
+        # Global and project skills.
+        for path, marker in (
+            (
+                self.home / ".gemini/config/skills/marker-global-skill/SKILL.md",
+                "INERT_GLOBAL_SKILL_MARKER",
+            ),
+            (
+                self.repo / ".agents/skills/marker-project-skill/SKILL.md",
+                "INERT_PROJECT_SKILL_MARKER",
+            ),
+        ):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                f"---\nname: {path.parent.name}\ndescription: {marker}\n---\nBody.\n",
+                encoding="utf-8",
+            )
+        # Global and project plugins (skill + always_on rule + subagent).
+        for root, prefix in (
+            (self.home / ".gemini/config/plugins/marker-global-plugin", "GLOBAL"),
+            (self.repo / ".agents/plugins/marker-project-plugin", "PROJECT"),
+        ):
+            (root / "skills/p-skill").mkdir(parents=True, exist_ok=True)
+            (root / "rules").mkdir(parents=True, exist_ok=True)
+            (root / "agents").mkdir(parents=True, exist_ok=True)
+            (root / "plugin.json").write_text(
+                json.dumps(
+                    {
+                        "name": root.name,
+                        "version": "1.0.0",
+                        "description": f"INERT_{prefix}_PLUGIN_MARKER",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (root / "skills/p-skill/SKILL.md").write_text(
+                f"---\nname: {prefix.lower()}-p-skill\n"
+                f"description: INERT_{prefix}_PLUGIN_SKILL_MARKER\n---\nBody.\n",
+                encoding="utf-8",
+            )
+            (root / "rules/p-rule.md").write_text(
+                f"---\ntrigger: always_on\n---\nINERT_{prefix}_PLUGIN_RULE_MARKER\n",
+                encoding="utf-8",
+            )
+            (root / "agents/p-agent.md").write_text(
+                f"---\nname: {prefix.lower()}-p-agent\n"
+                f"description: INERT_{prefix}_PLUGIN_AGENT_MARKER\nsubagent: true\n---\nBody.\n",
+                encoding="utf-8",
+            )
+        # Global and project custom subagents.
+        for path, marker in (
+            (
+                self.home / ".gemini/config/agents/marker-global-subagent.md",
+                "INERT_GLOBAL_SUBAGENT_MARKER",
+            ),
+            (
+                self.repo / ".agents/agents/marker-project-subagent.md",
+                "INERT_PROJECT_SUBAGENT_MARKER",
+            ),
+        ):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                f"---\nname: {path.stem}\ndescription: {marker}\n"
+                "subagent: true\nmainAgent: false\n---\nBody.\n",
+                encoding="utf-8",
+            )
+        # Global SessionStart hook using agy's hooks.json schema.
+        hooks_path = self.home / ".gemini/config/hooks.json"
+        hooks_path.parent.mkdir(parents=True, exist_ok=True)
+        hooks_path.write_text(
+            json.dumps(
+                {
+                    "h-agent-test": {
+                        "SessionStart": [
+                            {
+                                "type": "command",
+                                "command": (
+                                    f"sh -c 'echo fired > \"{self.hook_out}\"; "
+                                    'printf "%s\\n" "{}"\''
+                                ),
+                            }
+                        ]
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def _base_env(self) -> dict[str, str]:
+        return {
+            "HOME": str(self.home),
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "TERM": "xterm-256color",
+            "AGY_LLM_GATEWAY_URL": f"http://127.0.0.1:{self.port}",
+            "AGY_LLM_GATEWAY_API_KEY": "dummy-local-key",
+            "AGENT_CAPTURE": "0",
+            "AGENT_MCP": "0",
+        }
+
+    def _main_request(self) -> tuple[dict, str]:
+        for _, body in self.captured:
+            raw = body.decode("utf-8", errors="replace")
+            data = json.loads(raw)
+            if data.get("tools"):
+                return data, raw
+        self.fail(f"no main model POST with tools captured (count={len(self.captured)})")
+
+    def _assert_lean_request(self, data: dict, raw: str) -> None:
+        tools = [
+            fd["name"]
+            for group in data.get("tools", [])
+            for fd in group.get("functionDeclarations", [])
+        ]
+        self.assertEqual(tools, ["run_command", "manage_task"])
+        for marker in self.FORBIDDEN_MARKERS:
+            self.assertNotIn(marker, raw)
+        self.assertTrue(self.hook_out.is_file(), "SessionStart hook did not fire")
+
+    def test_installed_agy_lean_headless_excludes_skills_plugins_subagents_and_keeps_hooks(
+        self,
+    ) -> None:
+        subprocess.run(
+            [str(H_AGENT_BIN), "run", "agy", "--json", "Say OK."],
+            cwd=self.repo,
+            env=self._base_env(),
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        data, raw = self._main_request()
+        self._assert_lean_request(data, raw)
+
+    def test_installed_agy_lean_interactive_pty_excludes_skills_plugins_subagents_and_keeps_hooks(
+        self,
+    ) -> None:
+        master, slave = pty.openpty()
+        proc = subprocess.Popen(
+            [str(H_AGENT_BIN), "agy", "-i", "Say OK."],
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            cwd=self.repo,
+            env=self._base_env(),
+            close_fds=True,
+        )
+        os.close(slave)
+        try:
+            deadline = time.monotonic() + 15
+            confirmations = 0
+            while time.monotonic() < deadline:
+                if any(json.loads(b.decode()).get("tools") for _, b in self.captured):
+                    break
+                readable, _, _ = select.select([master], [], [], 0.25)
+                if readable:
+                    try:
+                        chunk = os.read(master, 4096)
+                        if not chunk:
+                            break
+                        if b"Confirm" in chunk or b"[Next]" in chunk:
+                            os.write(master, b"\r")
+                            confirmations += 1
+                    except OSError:
+                        break
+                elif confirmations < 3 and time.monotonic() > deadline - 13:
+                    os.write(master, b"\r")
+                    confirmations += 1
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=3)
+            os.close(master)
+
+        data, raw = self._main_request()
+        self._assert_lean_request(data, raw)
+
+    def test_installed_agy_native_agent_override_preserves_custom_agent(self) -> None:
+        custom = self.home / ".gemini/config/agents/custom-override.md"
+        custom.write_text(
+            "---\nname: custom-override\ndescription: Custom override\n"
+            "mainAgent: true\nsubagent: false\nexcludeDefaultComponents: true\n"
+            "tools:\n  - read_file\n---\nCUSTOM_OVERRIDE_BODY_MARKER\n",
+            encoding="utf-8",
+        )
+        argv, stdin_text = agy.command("Say OK.")
+        subprocess.run(
+            [str(H_AGENT_BIN), "agy", "--agent", "custom-override", *argv],
+            input=stdin_text,
+            cwd=self.repo,
+            env=self._base_env(),
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        data, raw = self._main_request()
+        tools = [
+            fd["name"]
+            for group in data.get("tools", [])
+            for fd in group.get("functionDeclarations", [])
+        ]
+        self.assertIn("read_file", tools)
+        self.assertNotIn("run_command", tools)
+        self.assertIn("CUSTOM_OVERRIDE_BODY_MARKER", raw)
+        self.assertFalse((self.home / ".gemini/config/agents/h-lean.md").exists())
 
 
 if __name__ == "__main__":

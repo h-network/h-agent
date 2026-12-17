@@ -529,6 +529,15 @@ for vendor in claude codex agy grok; do
     script=h-agent-lean-$vendor.sh
     download_verified "$base_download_url/$script" "$tmpdir/$script"
 done
+for variant in shell mcp native; do
+    file=h-agent-lean-grok-$variant.md
+    download_file "$base_download_url/$file" "$tmpdir/$file"
+    if ! head -n 1 "$tmpdir/$file" | grep -qx -- '---' ||
+       ! grep -Fxq 'discoverSkills: false' "$tmpdir/$file"; then
+        echo "error: unexpected Grok agent definition for $file" >&2
+        exit 1
+    fi
+done
 for vendor in codex grok; do
     script=h-agent-local-$vendor.sh
     download_verified "$base_download_url/$script" "$tmpdir/$script"
@@ -560,7 +569,7 @@ fi
 install -d "$bindir"
 install -d "$bindir/h_agent"
 install -m 0644 "$tmpdir"/h_agent/*.py "$bindir/h_agent/"
-install -m 0644 "$tmpdir"/h-agent-lean-*.sh "$tmpdir"/h-agent-local-*.sh "$bindir/"
+install -m 0644 "$tmpdir"/h-agent-lean-*.sh "$tmpdir"/h-agent-lean-grok-*.md "$tmpdir"/h-agent-local-*.sh "$bindir/"
 install -m 0755 "$download" "$bindir/h-agent"
 install -m 0755 "$tmpdir/seedAccount" "$bindir/seedAccount"
 install -m 0755 "$tmpdir/h-agent-tuning.sh" "$bindir/h-agent-tuning.sh"

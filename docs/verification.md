@@ -1,5 +1,20 @@
 # Verification for issue 3
 
+## Interactive and one-shot defaults
+
+On 17 December 2026 we launched the four Linux clients in disposable homes
+and workspaces. We inspected requests sent to loopback servers, including
+interactive sessions driven through a pseudo-terminal. The servers supplied
+scripted responses. These tests measure what each client sends and which
+hooks run. Live task accuracy is a separate measurement.
+
+| Client | Result in both modes | Important limit |
+| --- | --- | --- |
+| [Claude Code 2.1.311](claude-adapter.md) | Bash and a deferred-tool placeholder. User and project instructions survived. An installed plugin's startup hook stopped while the capture hook still ran. | Enterprise policy, built-in plugins and deliberate native overrides can still apply. |
+| [Codex 0.166.0](codex-adapter.md) | Neither skill markers nor task delegation appeared, including with `multi_agent_v2` configured. | The TUI can add built-in resource and worktree tools. Tool names alone do not prove a server connection. |
+| [agy 1.5.32](agy-adapter.md) | Two declarations in place of 15, with no global, project or plugin skill markers. The session hook still ran. | agy pairs `manage_task` with `run_command` and also omits automatic project instructions in its lean agent. |
+| [Grok Build 1.0.112](grok-adapter.md) | One terminal tool, no user or project skill markers, project instructions retained. The earlier interactive launch offered 21 tools. | The plugin hook also ran with a shell-only definition until the inventory check blocked that launch. |
+
 ## Native request sizes
 
 On 2026-12-16 we ran the four official Linux binaries against scripted model
@@ -34,9 +49,8 @@ vendor terminal fields and one elapsed wall time per invocation. The mock
 supplied fixed input and output counts. Grok's plain JSON baseline includes
 aliases absent from its native streaming terminal. The adapter preserves
 that difference. These single observations demonstrate protocol handling
-and smaller schemas. Actual billed tokens, model quality, interactive tool
-sets and the number of shell calls needed for real editing tasks remain
-unmeasured.
+and smaller schemas. These counts alone cannot determine token use, model quality or the
+number of shell calls needed for a real editing task.
 
 ## Grok folder trust and provider discovery
 

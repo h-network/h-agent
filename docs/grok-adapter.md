@@ -1,33 +1,45 @@
 # Grok lean defaults and one-shot adapter
 
-Two independent pieces support `h-agent grok`. Both follow the Grok Build 1.0.x
-headless documentation. Interactive savings are not measured.
+## Lean sessions
 
-## Lean launch flags
+Grok Build 1.0.112 reads a small agent definition from the h-agent installation
+through `GROK_AGENT`. Its `discoverSkills: false` setting removes skill
+descriptions from the prompt. A tool allowlist alone still sends those
+descriptions. The definition has no prompt body, so project instructions
+remain available.
 
-`h-app/h-agent-lean-grok.sh` defines `ha_lean_grok`. The launcher sources it and
-calls `ha_lean_grok "$@"` after MCP setup when the profile toolset is lean (the
-default). It appends to the global `flags` array, reads the global `mcp_active`
-(0 or 1) and returns 0. It does not touch model, effort, permissions, capture,
-registry or resume.
-
-| Run | Flags added |
+| Selection | What the model can use |
 | --- | --- |
-| Headless (`-p`, `--single`, `--print`, `--prompt-json`, `--prompt-file`), no MCP | `--tools run_terminal_cmd --disallowed-tools search_tool,use_tool` |
-| Headless, MCP active | `--tools run_terminal_cmd` (keeps the MCP meta-tools `search_tool` and `use_tool`) |
-| Any run | `--no-subagents --no-memory --disable-web-search --no-plan` |
+| Default, including the TUI | The terminal (`run_terminal_command`) |
+| MCP active | The terminal plus `search_tool` and `use_tool` for MCP |
+| Native `--tools` or `--disallowed-tools` | Grok's native tool selection, with skill discovery still off |
+| Explicit `--agent` or nonempty `GROK_AGENT` | The chosen agent's instructions and discovery settings |
+| Named profile with `"toolset": "full"` | Native Grok defaults, without the lean definition, plugin check or lean switches |
 
-- `--tools` and `--disallowed-tools` are headless-only. The TUI ignores them
-  with a warning, so interactive runs get only the global switches.
-- The tool input name is `run_terminal_cmd`, not the `run_terminal_command` the
-  model sees.
-- Native overrides win. Passing `--tools` or `--disallowed-tools` disables both
-  tool filters. Passing `--no-subagents`, `--no-memory` or `--experimental-memory`,
-  `--disable-web-search` or `--no-plan` suppresses the matching default.
-- Arguments after `--` are prompt text and are never inspected.
-- Grok 1.0.112 accepted the combined flags and exposed one terminal tool
-  in the [headless loopback check](verification.md). The interactive
-  effect of the switches remains unmeasured.
+Grok's interactive client ignores the headless tool flags. The definition
+limits both modes. Headless launches also keep `--tools run_terminal_cmd`
+and, without MCP, `--disallowed-tools search_tool,use_tool` unless the caller
+supplies a tool filter. Both modes use `--no-subagents`, `--no-memory`,
+`--disable-web-search` and `--no-plan`. Native overrides win. Parsing ends
+at `--` and skips prompt values.
+
+### Plugins and hooks
+
+Grok can run plugin hooks even with skill discovery off. It has no per-run
+switch for all installed plugins. In lean mode h-agent checks
+`grok inspect --json` with `jq` before starting a session. An enabled plugin,
+an unreadable inventory or an explicit `--plugin-dir` stops the launch with
+exit 2. Disable unwanted plugins in Grok or deliberately choose a full
+profile. The launcher leaves plugin configuration, ordinary hooks, login
+state and approval settings alone. Management commands such as
+`h-agent grok plugin` remain available.
+
+On 1.0.112, interactive and one-shot requests to a loopback model both
+retained an `AGENTS.md` marker and advertised one terminal tool. Neither
+included planted user or project skills or a custom subagent description.
+The full profile restored the markers and ran a test plugin hook. The lean
+check stopped that plugin before it ran or sent a model request.
+See [verification](verification.md) for the other clients.
 
 ## One-shot adapter
 

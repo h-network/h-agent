@@ -888,7 +888,8 @@ if [ "$toolset" = lean ]; then
             # arguments and profile data cannot select an arbitrary file.
             # shellcheck disable=SC1090
             . "$self_dir/h-agent-lean-$cli.sh" || exit 1
-            "ha_lean_$cli" "$@" || exit $? ;;
+            "ha_lean_$cli" "$@" || exit $?
+            if [ "$cli" = grok ]; then ha_grok_check_plugins || exit $?; fi ;;
     esac
 fi
 

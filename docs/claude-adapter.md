@@ -4,24 +4,101 @@ The [shared runner](run.md) launches Claude Code and emits lifecycle events.
 
 ## Launch flags: `h-app/h-agent-lean-claude.sh`
 
-Source the file and call `ha_lean_claude "$@"` after MCP is applied, on session
-launches when the profile toolset is lean. It appends to the global `flags`
-array and returns 0.
+Source the file and call `ha_lean_claude "$@"` after MCP is applied, on launches
+whose profile toolset is lean (the default; a `full` toolset skips this file).
+The launcher builds every Claude start the same way, so interactive sessions and
+`h-agent run`/`serve` get identical flags. It appends to the global `flags` array
+and returns 0.
 
-| Flag | When |
+| Control | Effect |
 |---|---|
-| `--disable-slash-commands` | Always. Turns off skills and slash commands. |
-| `--strict-mcp-config` | Always in lean mode. Only explicitly supplied MCP configurations are loaded. |
+| `--disable-slash-commands` | Turns off all skills and slash commands: bundled, user, project and plugin. |
+| `--strict-mcp-config` | Loads only MCP servers passed with `--mcp-config` (the launcher's registry, or the caller's). Drops user, project and plugin servers. |
+| `enabledPlugins` set to `false` in the launcher's `--settings` | Turns off every plugin that user, project or local settings enable: its skills, commands, agents, hooks and MCP servers. |
+| `--disallowed-tools=Agent` | Removes the Agent (subagent) tool and the subagent listing from the prompt when `--tools` does not name Agent, `Task` or `default`. |
 
-A flag already in `flags`, or in the native arguments before `--`, is not
-added again. Tools, model, effort, permissions, capture and resume belong to
-the launcher. Login, hooks and project instructions are untouched; `--bare` is
-never added.
+A flag already in `flags`, or in the native arguments before `--`, is not added
+again. A native `--settings` is the caller's choice and disables the plugin step.
+Tools, model, effort, permissions, capture and resume belong to the launcher.
+Login, hooks, user and project instructions and approval choices are untouched.
+`--bare`, `--safe-mode`, `--restricted` and `--setting-sources` are never added.
 
-Limits: Claude has no per-run flag that turns off installed plugins or the
-Agent (subagent) tool apart from `--tools`, `--bare` and `--safe-mode`, which
-also drop login, hooks or MCP. Plugin and subagent reduction therefore comes
-from the launcher's tool list, not from this file.
+### Why per-launch settings and not a switch
+
+No Claude flag disables all plugins. The plugin step reads `enabledPlugins` from
+the files Claude reads for them with `jq` (see below), and merges
+`{name: false}` for each into the launcher's single `--settings` JSON, next to the
+capture hooks. It takes a few `jq` calls and starts no Claude process. Missing or malformed files are ignored. If a settings file mentions
+`enabledPlugins` and `jq` is missing, a lean launch stops with exit 2.
+
+#### Which settings files count
+
+Claude 2.1.311 was launched from a subdirectory of a git repository, in `-p` mode
+and in the interactive TUI, with `demo` enabled in one file at a time:
+
+| File | From the repository root | From a subdirectory |
+|---|---|---|
+| `$CLAUDE_CONFIG_DIR/settings.json` or `~/.claude/settings.json` | loaded | loaded |
+| `<cwd>/.claude/settings.json` and `settings.local.json` | loaded | loaded |
+| `<repo root>/.claude/settings.local.json` | loaded | **loaded** |
+| `<repo root>/.claude/settings.json` | loaded | not loaded |
+| a directory between the root and the working directory | n/a | not loaded |
+| anything above the repository root, or a parent of a non-git directory | not loaded | not loaded |
+
+The launcher reads exactly those files. It finds the root by walking up from the
+working directory to the first `.git` (directory or file) with a `test`, never
+past it, and reads nothing outside a repository except the working directory.
+A file that does not contain `enabledPlugins` costs no process, so sessions
+without plugins start no `jq`. A test using the real CLI (`test_vendor_canary_...`)
+fails if Claude starts reading the root's `settings.json` from a subdirectory.
+
+### Evidence
+
+Claude Code 2.1.311, a private `HOME` with a local marketplace holding a plugin
+that contributes a skill, command, agent, hook and MCP server, a project skill,
+project agent and `CLAUDE.md`, and a loopback endpoint that recorded the first
+request. No account or model was used. `h-app/test/test_claude.py` (`RealCliTest`) repeats this through
+the real launcher when `claude` and `jq` are installed.
+
+| Launch | Plugin | Skills | Plugin hook | Plugin MCP | Agent tool | Instructions | Capture hook |
+|---|---|---|---|---|---|---|---|
+| `--tools Bash` only | loaded | 20 listed | runs | `plugin:demo:plugsrv` | absent | present | n/a |
+| + `--disable-slash-commands --strict-mcp-config` | loaded | none | **runs** | none | absent | present | n/a |
+| + `enabledPlugins:{demo:false}` in `--settings` | gone | none | none | none | absent | present | runs |
+| `--tools default`, no lean flags | loaded | in prompt | runs | in prompt | present | present | n/a |
+| `--tools default` + all four controls | gone | none | none | none | **absent**, no Explore or project agent in prompt | present | n/a |
+| interactive TUI through `h-agent claude` | gone | none | none | none | absent | present | `SessionStart` logged |
+
+Tool-schema size, for the same prompt, falls from about 29.8 KB (`--tools
+default`) to about 4 KB with the lean default (Bash and a placeholder).
+
+### Vendor constraints found
+
+- **A second `--settings` replaces the first**; it does not merge. The capture
+  hooks stop firing if plugin settings are passed separately, so the plugin
+  entries must be merged into the one value.
+- **`--disallowed-tools` is variadic.** `--disallowed-tools Agent PROMPT` makes the
+  option swallow the prompt and fail with "Input must be provided". The `=` form
+  takes one value and is safe in front of native arguments.
+- **`--setting-sources project,local` is not a substitute.** It drops plugins but
+  also user instructions (`~/.claude/CLAUDE.md`), user hooks and user settings.
+- **`enabledPlugins` has no wildcard** (`"*": false` is ignored), so plugins
+  are named individually.
+- `--disable-slash-commands` alone leaves plugin hooks, plugin agents and plugin
+  MCP configuration active; `--strict-mcp-config` removes only the MCP part.
+- The built-in `cc-plugin-*` plugins and anything enabled by managed (policy)
+  settings or `--plugin-dir` cannot be turned off this way and stay loaded.
+- With `--tools Bash`, skills, agents and plugin MCP never reach the prompt, so
+  the controls above mainly stop plugin hooks and startup work. With a wider tool
+  list they also remove skill and agent listings.
+- The CLI-default tool set (`AGENT_CLAUDE_TOOLS=''`) still includes `ListAgents`,
+  `Workflow` and `ScheduleWakeup`; only Agent and Skill are removed.
+
+### Opt-out
+
+`AGENT_PROFILE` with `"toolset": "full"` skips this file entirely. A native
+`--tools` naming Agent, `--settings`, `--disable-slash-commands` or
+`--strict-mcp-config` overrides the matching control only.
 
 ## One-shot adapter: `h-app/h_agent/claude.py`
 

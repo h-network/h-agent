@@ -15,6 +15,7 @@ cd "$HOME"
 cat >"$tmp/bin/vendor" <<'EOF'
 #!/usr/bin/env bash
 set -eu
+if [ "${0##*/}:$*" = 'grok:inspect --json' ]; then echo '{"plugins":[], "mcpServers":[]}'; exit; fi
 if [ "$*" = 'mcp list --json' ]; then
     cat "$HOME/native"
     exit
