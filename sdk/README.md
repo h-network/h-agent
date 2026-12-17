@@ -88,7 +88,11 @@ Aborting a POST cannot undo work already accepted by the server.
 
 Keep the run ID and the last accepted sequence. Each new iterator starts
 at its supplied cursor. Within it, the SDK drops duplicate sequences and
-ignores heartbeats. Interrupted reads check status and reconnect with
+ignores heartbeats. A new progress type with a valid envelope and matching
+SSE ID advances the reconnect cursor without exposing its payload. Visible
+sequence numbers can therefore skip ahead without a gap. Malformed frames,
+unknown `run.*` types and unknown types carrying `status` raise
+`invalid_response`. Interrupted reads check status and reconnect with
 bounded delays of 250, 500, 1000 and 2000 ms. A replay gap yields
 `{ type: "gap", run_id, after }` and recovers the outcome via status. The
 gap has no sequence. The terminal response replaces all drafts. Preserve
