@@ -24,7 +24,7 @@ mkdir "$tmp/home" "$tmp/project"
 touch "$tmp/.demo"
 git -C "$root" archive HEAD Makefile h-app | tar -xf - -C "$tmp/project"
 git init -q "$tmp/project"
-cp "$here/present.sh" "$here/art.sh" "$here/lunch/quotes.txt" "$tmp/project/"
+cp "$here/present.sh" "$here/art.sh" "$here"/incident/*-incident.txt "$tmp/project/"
 cd "$tmp/project"
 # Keep the endpoint and the disposable home out of the asciicast metadata.
 env -i HOME="$PWD/../home" PATH="$PWD/../home/.local/bin:$PATH" \
@@ -32,8 +32,8 @@ env -i HOME="$PWD/../home" PATH="$PWD/../home/.local/bin:$PATH" \
     AGENT_PROVIDER_URL="$AGENT_PROVIDER_URL" AGENT_PROVIDER_MODEL="$AGENT_PROVIDER_MODEL" \
     AGENT_CAPTURE=0 AGENT_MCP=0 AGENT_SKIP_PERMISSIONS=0 AGENT_CLAUDE_TOOLS=none \
     AGENT_EFFORT='' DISABLE_AUTOUPDATER=1 GROK_DISABLE_AUTOUPDATER=1 \
-    asciinema rec --headless --window-size 82x23 --return \
-    --title 'h-agent | Three quotes, one conversation' \
+    asciinema rec --headless --window-size 68x19 --return \
+    --title 'h-agent | Two specialists, one incident' \
     --command 'bash present.sh' "$out/poc.cast" || {
         [[ ! -f ../diagnostics ]] || cat ../diagnostics >&2
         exit 1

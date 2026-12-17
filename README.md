@@ -2,9 +2,9 @@
 
 # h-agent
 
-**Switch assistants and keep the conversation.**
+**Choose your assistant. Control what it remembers.**
 
-Ask Claude Code, Codex, agy or [Grok Build](https://github.com/xai-org/grok-build) the next question without repeating the brief.
+Open Claude Code, Codex, agy or [Grok Build](https://github.com/xai-org/grok-build) in its own interface. Use a named chat to pick up where another assistant left off.
 
 [![CI](https://github.com/h-network/h-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/h-network/h-agent/actions/workflows/ci.yml)
 [![License: PolyForm Noncommercial 1.0.0](assets/badges/license.svg)](LICENSE)
@@ -13,38 +13,58 @@ Ask Claude Code, Codex, agy or [Grok Build](https://github.com/xai-org/grok-buil
 
 [Install](#install) · [Usage](#use) · [Local inference](#local-inference-with-vllm-or-ollama) · [REST API](api/v1/README.md) · [TypeScript SDK](sdk/README.md) · [Web demo](examples/web/README.md)
 
-[![Lunch for 30 becomes lunch for 40. Claude Code compares the quotes, Codex checks the new headcount and Grok Build drafts the order. Download the narrated video.](assets/demo/preview.gif)](assets/demo/poc.mp4?raw=true)
+[![Two specialists, one incident. Codex and Claude Code investigate a branch outage in separate chats. One finding connects their diagnoses. Click for the narrated film.](assets/demo/walkthrough.gif)](assets/demo/poc.mp4?raw=true)
 
-**[Watch the full walkthrough · 1 min 22 sec · MP4](assets/demo/poc.mp4?raw=true)**
-
-[Transcript](examples/terminal/README.md#transcript) · [Terminal replay](assets/demo/poc.gif) · [Try the example app](examples/terminal/README.md#try-the-lunch-planner)
+**[Watch with sound · 2 min · MP4](assets/demo/poc.mp4?raw=true)** · [Full GIF](assets/demo/walkthrough.gif) · [Transcript](examples/terminal/README.md#transcript) · [Try the incident](examples/terminal/README.md#try-the-incident)
 
 </div>
 
-## Tell it once
+## Two specialists. One incident.
 
-You have three lunch quotes and $650. Claude Code picks Maple Deli for 30 people.
-Ten more guests join. Ask Codex **“Now it’s 40. Who still fits our budget?”**
-It uses the original quotes to find the one caterer that still fits. Grok Build
-can draft the order with the right headcount and total.
+A branch office loses access to its business software. The routers still talk to
+one another. **Which route disappeared?**
 
-The video starts in an [example app](examples/terminal/README.md#try-the-lunch-planner) built with h-agent.
-At 0:44 it shows how to do this in a terminal. Give the conversation a name,
-then keep that name when you switch tools.
+Codex examines the routes the branch learned through BGP. Claude Code checks
+how OSPF connects the routers. They work in separate [named sessions](docs/sessions.md).
+You read Claude’s one-sentence finding before sharing it with Codex. Grok Build
+then uses the BGP conversation to brief management.
 
 ```sh
-h-agent run claude --session lunch 'Lunch is $14 each plus $90 delivery. Total for 40?'
-h-agent run codex --session lunch "And for 45?"
-h-agent run grok --session lunch 'How far over my $650 budget is that?'
+# Start two chats with different evidence.
+h-agent run codex --session bgp < examples/terminal/incident/bgp-incident.txt
+h-agent run claude --session ospf < examples/terminal/incident/ospf-incident.txt
+
+# Save one sentence and read it before sharing.
+finding=$(mktemp)
+h-agent run claude --session ospf "Which OSPF advertisement stopped, and why? One sentence." > "$finding"
+cat "$finding"
 ```
 
-[Named sessions](docs/sessions.md) save the conversation locally and pass along
-recent text within your limits. Omit `--session` for a [standalone turn](docs/run.md).
+If the finding looks right, pass it to the original BGP chat. Keep using
+`--session bgp` when you switch to Grok Build.
 
-Launch any CLI interactively with `h-agent claude`, `h-agent codex`, `h-agent agy`
-or `h-agent grok`. It runs as you, with your home directory and configuration.
-[Accounts and profiles](#accounts-and-tuning-profiles) let you choose a login
-and tune the default shell tools independently.
+```sh
+h-agent run codex --session bgp < "$finding"
+h-agent run grok --session bgp "Brief managers on ERP. No jargon. Fix pending. 25 words."
+```
+
+[Follow the complete handoff](examples/terminal/README.md#try-the-incident) or
+[replay the recorded terminal](assets/demo/poc.gif). The network snapshots are
+fictional. All five answers came from real calls to one local model.
+
+## Open an interactive assistant
+
+```sh
+h-agent claude
+h-agent codex
+h-agent agy
+h-agent grok
+```
+
+Each command opens the vendor’s interactive terminal interface with its own
+history. Use [`h-agent run`](docs/run.md) for a single reply. Add `--session NAME`
+to share recent conversation text across tools. [Accounts and profiles](#accounts-and-tuning-profiles)
+let you choose a login and tune tools independently.
 
 Building an app? [`h-agent serve`](docs/middleware.md) streams authenticated
 jobs over HTTP. The [TypeScript SDK](sdk/README.md) works in Node.js and
