@@ -1,0 +1,21 @@
+# journalctl -u metrics-relay.service --no-pager
+Dec 16 09:14:01 node-04 systemd[1]: Started Internal Metrics Relay Daemon.
+Dec 16 09:14:01 node-04 metrics-relay[4102]: level=info msg="loaded config /etc/metrics-relay/relay.conf"
+Dec 16 09:14:01 node-04 metrics-relay[4102]: level=warn msg="TLS disabled for loopback listener 127.0.0.1:9104"
+Dec 16 09:14:01 node-04 metrics-relay[4102]: level=fatal msg="open /var/spool/metrics-relay/wal.lock: read-only file system"
+Dec 16 09:14:01 node-04 systemd[1]: metrics-relay.service: Main process exited, code=exited, status=1/FAILURE
+Dec 16 09:14:01 node-04 systemd[1]: metrics-relay.service: Failed with result 'exit-code'.
+Dec 16 09:14:06 node-04 systemd[1]: metrics-relay.service: Scheduled restart job, restart counter is at 1.
+Dec 16 09:14:06 node-04 systemd[1]: Started Internal Metrics Relay Daemon.
+Dec 16 09:14:06 node-04 metrics-relay[4118]: level=fatal msg="open /var/spool/metrics-relay/wal.lock: read-only file system"
+Dec 16 09:14:06 node-04 systemd[1]: metrics-relay.service: Main process exited, code=exited, status=1/FAILURE
+Dec 16 09:14:06 node-04 systemd[1]: metrics-relay.service: Failed with result 'exit-code'.
+Dec 16 09:14:11 node-04 systemd[1]: metrics-relay.service: Scheduled restart job, restart counter is at 2.
+Dec 16 09:14:11 node-04 systemd[1]: Started Internal Metrics Relay Daemon.
+Dec 16 09:14:11 node-04 metrics-relay[4134]: level=fatal msg="open /var/spool/metrics-relay/wal.lock: read-only file system"
+Dec 16 09:14:11 node-04 systemd[1]: metrics-relay.service: Main process exited, code=exited, status=1/FAILURE
+Dec 16 09:14:11 node-04 systemd[1]: metrics-relay.service: Failed with result 'exit-code'.
+Dec 16 09:14:16 node-04 systemd[1]: metrics-relay.service: Scheduled restart job, restart counter is at 3.
+Dec 16 09:14:16 node-04 systemd[1]: metrics-relay.service: Start request repeated too quickly.
+Dec 16 09:14:16 node-04 systemd[1]: metrics-relay.service: Failed with result 'start-limit-hit'.
+Dec 16 09:14:16 node-04 systemd[1]: Failed to start Internal Metrics Relay Daemon.
