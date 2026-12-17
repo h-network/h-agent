@@ -56,6 +56,9 @@ class PublishTests(unittest.TestCase):
         index = (self.root / "README.md").read_text()
         for day in ("2026-12-17", "2026-12-18"):
             self.assertIn(f"]({day}/README.md)", index)
+        self.assertIn("B 35B | claude | 6,425 | 10/18", index)
+        self.assertIn("14/18 | 11,183", index)
+        self.assertIn("2026-12-18/tables.md", index)
 
     def test_private_fields_and_new_dates(self):
         path = self.work / "8b/shell.jsonl"
@@ -81,6 +84,17 @@ class PublishTests(unittest.TestCase):
         self.assertIn("Keep this note.", index.read_text())
         self.assertEqual(index.read_text().count("2026-12-18/README.md"), 1)
         self.assertIn("2026-12-19/README.md", index.read_text())
+        self.assertNotIn("2026-12-18/tables.md", index.read_text())
+        self.args.date = "2026-12-16"
+        publish.publish(self.args, self.root)
+        self.assertIn("2026-12-19/tables.md", index.read_text())
+        self.assertIn("2026-12-16/README.md", index.read_text())
+
+    def test_published_index_matches_dated_measurements(self):
+        latest = max(p for p in publish.RESULTS.glob("????-??-??") if (p / "README.md").is_file())
+        rows = [r for path in latest.glob("runs-*.jsonl") for r in publish.read(path)]
+        index = (publish.RESULTS / "README.md").read_text()
+        self.assertIn(publish.overview(latest.name, rows), index)
 
     def test_reject_invalid_inputs_before_writing(self):
         for name in ("history", "outputs"):

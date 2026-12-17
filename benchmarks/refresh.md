@@ -13,7 +13,7 @@ and public display labels.
 
 ```sh
 python3 benchmarks/publish.py \
-  --date 2026-12-18 --revision a237f68 --reps 3 \
+  --date 2026-12-18 --revision "$(git rev-parse HEAD)" --reps 3 \
   --claude 2.1.311 --codex 0.166.0 --grok 1.0.112 \
   --source 'Small 8B' "$HOME/measurements/small" \
   --source 'Large 35B' "$HOME/measurements/large"
@@ -25,6 +25,9 @@ server, stages files in Git or pushes changes.
 
 ## Check the result
 
+- The [results index](results/README.md) updates its comparison table from
+  the newest snapshot. CI recomputes that table from the saved measurements.
+  Adding an older run preserves the latest table.
 - Open `benchmarks/results/2026-12-18/README.md` and follow the links to
   `tables.md`, the run records and listing counts. The numbered files follow
   the order of the sources. The [index](results/README.md) includes the

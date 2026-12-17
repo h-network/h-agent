@@ -38,6 +38,39 @@ and smaller schemas. Actual billed tokens, model quality, interactive tool
 sets and the number of shell calls needed for real editing tasks remain
 unmeasured.
 
+## Local inference through the shared launcher
+
+On 2026-12-17 we installed launcher `a28f72c` into a temporary prefix.
+Claude Code 2.1.311, Codex 0.166.0 and Grok Build 1.0.112 used the same
+URL and served model settings with their native protocols.
+
+| Live check | vLLM 8B | vLLM 35B |
+| --- | ---: | ---: |
+| Installed `run` returned a fresh marker with zero tool starts | 3/3 | 3/3 |
+| Authenticated `serve` jobs returned the marker and usage | 3/3 | 3/3 |
+| Verified ten-file `ls -l` and three-exchange session recall | 6/6 | 6/6 |
+| Direct Claude to Codex named-session recall | 1/1 | 1/1 |
+
+h-agent rejected local agy jobs before vendor execution on both servers.
+Independent QA reproduced the four Claude and Codex marker checks.
+
+Grok Build sent two automatic session-title requests for `grok-4.6` to
+the configured local server before the main request. These returned 404
+on the single-model servers. Main requests used the selected model and
+completed. Disabling title refresh did not suppress initial title generation
+in 1.0.112. The benchmark lists the extra HTTP requests and counts any
+successful auxiliary generation in the token totals.
+
+Ollama 0.40.23 accepted all three routes. On the final installed check with
+`qwen3:0.6b`, all three clients returned the exact marker. Earlier checks
+included Claude marker mismatches on the 0.6B and 1.7B models and Codex
+mismatches on 1.7B, despite completed requests. These short checks verify
+connectivity and report exact-answer failures. They do not measure TUI
+usability or predict task accuracy.
+
+See the [live check commands](../benchmarks/README.md#check-a-live-endpoint)
+and the separate [dated workload measurements](../benchmarks/results/README.md).
+
 ## Offline model check
 
 Claude Code 2.1.311 sent `Reply with the single word: pong` to a local

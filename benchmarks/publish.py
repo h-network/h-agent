@@ -110,6 +110,28 @@ def lines(records):
     return "".join(json.dumps(r, separators=(",", ":"), allow_nan=False) + "\n" for r in records)
 
 
+def overview(day, rows):
+    """Keep the CLI choice visible in the index without hand-copying scores."""
+    data = []
+    for model in sorted({r["model"] for r in rows}):
+        for vendor in report.VENDORS:
+            sample = [r for r in rows if r["model"] == model and r["vendor"] == vendor]
+            listing = [r for r in sample if r["case"] == "long" and not r.get("inline")
+                       and r["verified"] and r["status"] == "completed"]
+            tasks = [r for r in sample if r["case"] in report.TASKS]
+            shell = report.task_metrics([r for r in tasks if not r.get("inline")])
+            inline = report.task_metrics([r for r in tasks if r.get("inline")])
+            data.append([model, vendor, report.mid(listing, report.tokens),
+                         shell[0], shell[2], inline[0], inline[2]])
+    with redirect_stdout(io.StringIO()) as table:
+        report.table(["Model", "CLI", "`ls -l` tokens", "Shell pass", "Shell tokens/pass",
+                      "Inline pass", "Inline tokens/pass"], data, last=True)
+    return (f"## Latest comparison • [{day}]({day}/tables.md)\n\n"
+            "Shell tasks require the CLI to read the evidence. Inline tasks supply it in the prompt. "
+            "Tokens per pass include failed attempts. The listing column is the median total for "
+            "a verified ten-file `ls -l` turn. Compare CLIs within one model.\n\n" + table.getvalue())
+
+
 def publish(args, root=RESULTS):
     day = date.fromisoformat(args.date).isoformat()
     require(day == args.date and args.reps > 0, "use YYYY-MM-DD and positive reps")
@@ -139,10 +161,10 @@ def publish(args, root=RESULTS):
     files["tables.md"] = tables.getvalue()
     intro.extend(["", f"Each request allows up to {rows[0].get('limit', 2048)} tokens.", ""])
     files["README.md"] = "\n".join(intro)
-    save(root, day, files)
+    save(root, day, files, overview(day, rows))
 
 
-def save(root, day, files):
+def save(root, day, files, summary):
     root.mkdir(exist_ok=True, parents=True)
     target = root / day
     index = root / "README.md"
@@ -160,6 +182,16 @@ def save(root, day, files):
             text = index.read_text(encoding="utf-8") if index.exists() else "# Benchmark results\n\n"
             dates = {p.name for p in root.iterdir() if re.fullmatch(r"\d{4}-\d\d-\d\d", p.name)
                      and (p / "README.md").is_file()}
+            if not dates or day > max(dates):
+                start, end = "<!-- latest -->", "<!-- /latest -->"
+                section = f"{start}\n{summary}{end}"
+                if start in text:
+                    before, _, rest = text.partition(start)
+                    _, closed, after = rest.partition(end)
+                    require(closed, "incomplete comparison in index")
+                    text = before + section + after
+                else:
+                    text = text.rstrip() + "\n\n" + section + "\n\n## Archive\n\n"
             for name in sorted(dates | {day}, reverse=True):
                 if f"]({name}/README.md)" not in text:
                     text += ("" if text.endswith("\n") else "\n") + f"- [{name}]({name}/README.md)\n"

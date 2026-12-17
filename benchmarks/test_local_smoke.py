@@ -53,6 +53,7 @@ class Models(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        self.server.authorization = self.headers.get("Authorization")
         body = json.dumps({"data": [{"id": i} for i in self.ids]}).encode()
         self.send_response(200 if self.path == "/v1/models" else 404)
         self.send_header("Content-Length", str(len(body)))
@@ -106,7 +107,7 @@ class SmokeTests(unittest.TestCase):
             env = call["env"]
             self.assertEqual(call["argv"][:3], ["run", call["vendor"], "--stream"])
             self.assertTrue(call["git"])
-            self.assertEqual(env["AGENT_PROVIDER_URL"], "http://10.9.8.7:8000")
+            self.assertEqual(env["AGENT_PROVIDER_URL"], "http://10.9.8.7:8000/v1/")
             self.assertEqual(env["AGENT_PROVIDER_MODEL"], "m")
             self.assertIn("10.9.8.7", env["NO_PROXY"].split(","))
             self.assertEqual((env["AGENT_SKIP_PERMISSIONS"], env["AGENT_MCP"], env["AGENT_CAPTURE"]),
@@ -164,7 +165,8 @@ class SmokeTests(unittest.TestCase):
         for given, root in (("http://h:8000", "http://h:8000"), ("http://h:8000/", "http://h:8000"),
                             ("http://h:8000/v1", "http://h:8000"), ("http://h:8000/v1/", "http://h:8000")):
             self.assertEqual(local_smoke.root(given), (root, "h"))
-        for bad in (None, "", "h:8000", "https://h:8000", "http://u:p@h:8000", "http://h:8000/other",
+        self.assertEqual(local_smoke.root("https://h:8000/v1"), ("https://h:8000", "h"))
+        for bad in (None, "", "h:8000", "http://[", "http://u:p@h:8000", "http://h:8000/other",
                     "http://h:8000/v1/x", "http://h:8000?x=1", "http://h:99999", "ftp://h"):
             with self.subTest(bad=bad), self.assertRaises(local_smoke.Usage):
                 local_smoke.root(bad)
@@ -181,6 +183,7 @@ class SmokeTests(unittest.TestCase):
     def serve(self, ids):
         Models.ids = ids
         server = ThreadingHTTPServer(("127.0.0.1", 0), Models)
+        self.server = server
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -191,6 +194,15 @@ class SmokeTests(unittest.TestCase):
         code, rows, _ = self.run_smoke("--endpoint", url + "/v1", "--discover", "--vendors", "claude")
         self.assertEqual(code, 0)
         self.assertEqual(self.calls()[0]["env"]["AGENT_PROVIDER_MODEL"], "only-one")
+        self.assertIsNone(self.server.authorization)
+
+    def test_authenticated_discovery(self):
+        url = self.serve(["model"])
+        code, _, text = self.run_smoke("--endpoint", url, "--discover", "--vendors", "codex",
+                                       extra={"AGENT_PROVIDER_TOKEN": "fixture-token"})
+        self.assertEqual(code, 0)
+        self.assertEqual(self.server.authorization, "Bearer fixture-token")
+        self.assertNotIn("fixture-token", text)
 
     def test_discovery_needs_exactly_one_model(self):
         for ids in ([], ["a", "b"]):

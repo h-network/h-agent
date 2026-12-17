@@ -18,7 +18,8 @@ Both paths run `make install` into a temporary prefix. Fake native CLIs
 receive the installed launcher's arguments. The checks cover direct launches,
 unknown and missing vendors, text, JSON, ordered events, model and effort
 selection, native usage, failure exits, missing terminal records, local session
-handoff, external history and list/forget commands.
+handoff, external history and list/forget commands. They also cover the
+installed local provider helpers and rejection of local agy requests.
 
 The [REST check](../h-app/test/clean-container/rest-session-check) starts
 the installed service on loopback with two temporary scopes. It follows a
@@ -34,7 +35,13 @@ Redis instance or SDK. Run `make test` for the rest of the offline suite.
 These run real service processes with private temporary homes and fake CLIs. See also
 [the checks with real CLI binaries](verification.md).
 
-## Optional vLLM check
+## Real vLLM and Ollama checks
+
+Use the [live smoke test](../benchmarks/README.md#check-a-live-endpoint)
+for Claude Code, Codex and Grok Build. Supply `--launcher /path/to/h-agent`
+to check an installed build. See [live results](verification.md#local-inference-through-the-shared-launcher).
+
+### Single Claude check
 
 Use an offline Anthropic-compatible endpoint that you operate and the exact
 model ID it serves. Install Claude Code and put it on `PATH`. If the endpoint

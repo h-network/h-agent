@@ -23,7 +23,7 @@ SHELL = {"control": None, "long": "ls -l", "names": "ls -1"}
 TASKS = sorted(d.name for d in (HERE / "cases").iterdir() if d.is_dir())
 
 
-def environment(home, vendor, url, model, window, limit=2048):
+def environment(home, vendor, url, model, limit=2048):
     binary = shutil.which(vendor)
     if not binary:
         raise FileNotFoundError(vendor)
@@ -34,40 +34,10 @@ def environment(home, vendor, url, model, window, limit=2048):
                AGENT_MCP="0", AGENT_CAPTURE="0", AGENT_EFFORT="", DISABLE_AUTOUPDATER="1",
                GROK_DISABLE_AUTOUPDATER="1", HTTPS_PROXY="http://127.0.0.1:1",
                HTTP_PROXY="http://127.0.0.1:1", NO_PROXY="localhost,127.0.0.1")
+    # Exercise the same launcher path as standalone and HTTP callers.
+    env.update(AGENT_PROVIDER_URL=url, AGENT_PROVIDER_MODEL=model)
     if vendor == "claude":
-        env.update(AGENT_PROVIDER_URL=url, AGENT_PROVIDER_MODEL=model,
-                   AGENT_CLAUDE_TOOLS="Bash", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
-                   CLAUDE_CODE_MAX_OUTPUT_TOKENS=str(limit))
-    elif vendor == "codex":
-        env.update(CODEX_HOME=str(home / ".codex"), AGENT_MODEL=model)
-        (home / ".codex").mkdir()
-        (home / ".codex/config.toml").write_text(f'''model_provider="offline"
-analytics.enabled=false
-check_for_update_on_startup=false
-features.enable_request_compression=false
-[model_providers.offline]
-name="Offline"
-base_url="{url}/v1"
-wire_api="responses"
-requires_openai_auth=false
-request_max_retries=0
-stream_max_retries=0
-''')
-    elif vendor == "grok":
-        env["AGENT_MODEL"] = "localtest"
-        (home / ".grok").mkdir()
-        (home / ".grok/config.toml").write_text(f'''[features]
-telemetry=false
-[cli]
-auto_update=false
-[model.localtest]
-model={json.dumps(model)}
-api_key="local-test-only"
-base_url="{url}/v1"
-name="Local test"
-api_backend="chat_completions"
-context_window={int(window)}
-''')
+        env.update(AGENT_CLAUDE_TOOLS="Bash", CLAUDE_CODE_MAX_OUTPUT_TOKENS=str(limit))
     return env
 
 
@@ -110,7 +80,7 @@ def prepare(work, case):
     return task["command"], task["prompt"], task["expected"], []
 
 
-def trial(endpoint, model, window, vendor, case, rep, *, inline=False, limit=2048):
+def trial(endpoint, model, vendor, case, rep, *, inline=False, limit=2048):
     with tempfile.TemporaryDirectory() as tmp:
         home, work = Path(tmp) / "home", Path(tmp) / "work"
         home.mkdir()
@@ -132,7 +102,7 @@ def trial(endpoint, model, window, vendor, case, rep, *, inline=False, limit=204
             prompt = "Use no tools. " + prompt
         before = counters(endpoint)
         with meter(endpoint, command, work, evidence, limit=limit) as server:
-            env = environment(home, vendor, server.url, model, window, limit)
+            env = environment(home, vendor, server.url, model, limit)
             server.start = time.monotonic()
             result, tools = run_cli(vendor, work, env, prompt, args)
             duration = elapsed(server.start)
@@ -185,7 +155,7 @@ def main():
             offset = (rep - 1 + i) % len(args.vendors)
             for vendor in args.vendors[offset:] + args.vendors[:offset]:
                 try:
-                    row = trial(args.endpoint, served["id"], served["max_model_len"], vendor, case,
+                    row = trial(args.endpoint, served["id"], vendor, case,
                                 rep, inline=args.inline, limit=args.limit)
                 except (OSError, ValueError, subprocess.SubprocessError) as exc:
                     row = dict(model=served["id"], vendor=vendor, case=case, rep=rep,
