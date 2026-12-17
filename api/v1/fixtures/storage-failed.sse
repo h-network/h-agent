@@ -1,0 +1,6 @@
+id: 1
+data: {"run_id":"33333333333333333333333333333333","sequence":1,"provider":"grok","type":"run.started"}
+
+id: 2
+data: {"run_id":"33333333333333333333333333333333","sequence":2,"provider":"grok","type":"run.failed","status":"failed","error":{"code":"storage_failed","message":"The response was generated but storage could not be confirmed."},"response":"Generated reply","vendor_status":"completed","duration_ms":719,"usage":{"input_tokens":22,"reasoning_tokens":2,"output_tokens":5},"usage_is_incomplete":true,"history_turns_included":1,"history_truncated":false}
+

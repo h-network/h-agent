@@ -140,3 +140,37 @@ with this request. This interface works without an HTTP service.
   but persistence cannot be confirmed, `storage_failed` preserves
   `vendor_status`, the answer and reported usage in the JSON result. Check
   the session before retrying any operation with side effects.
+
+## Reading saved history in bounded pages
+
+Applications can read committed exchanges from an existing session without
+migrating the JSONL transcript (`sessions.history_page`). Display pagination is
+independent of model recall limits (`history_turns`, `history_age`,
+`history_budget_bytes`) and never exposes injected history prompts, streaming
+drafts, tool payloads or usage records.
+
+- **Committed fields only**: each returned item contains `run_id`, `prompt`,
+  `response` and UTC `completed_at` in chronological (oldest-first) order
+  within the page.
+- **Bounds**: default `limit` is `20` (allowed `1`–`100`) and default
+  `max_bytes` is `262,144` bytes (`256 KiB`, allowed `1`–`1,048,576` bytes).
+  A single exchange larger than `max_bytes` (up to the `4 MiB` single-row
+  limit) is returned alone as a one-item page so pagination always makes
+  forward progress instead of stalling. A selected single exchange exceeding
+  `4 MiB` raises `ExchangeTooLargeError` (HTTP `413 exchange_too_large`), while
+  newer pages that fit before it remain readable.
+- **Keyset cursors**: when older exchanges exist (`has_more: true`),
+  `next_cursor` is an opaque base64url keyset token bound to the scope,
+  session name, transcript's first committed line and the oldest returned
+  exchange. Cursors stay valid across new appends and service restarts, and
+  become stale if the session is forgotten and recreated or if used against a
+  different session or scope.
+- **Concurrent reads and errors**: reads open an immutable file snapshot
+  without taking the per-session write lock, retrying automatically if a
+  concurrent atomic commit replaces the file inode. Missing sessions raise
+  `FileNotFoundError` (`404 not_found`), invalid or stale cursors raise
+  `InvalidCursorError` (`400 invalid_cursor`, with `.stale`), invalid arguments
+  raise `ValueError` (`400 invalid_request`), a selected row above `4 MiB`
+  raises `ExchangeTooLargeError` (`413 exchange_too_large`), and unsafe files,
+  corrupt JSONL or rows exceeding the `9 MiB` storage ceiling raise
+  `PermissionError` or `HistoryUnavailableError` (`503 history_unavailable`).

@@ -1,0 +1,9 @@
+id: 1
+data: {"run_id":"22222222222222222222222222222222","sequence":1,"provider":"codex","type":"run.started"}
+
+id: 2
+data: {"run_id":"22222222222222222222222222222222","sequence":2,"provider":"codex","type":"assistant.message","text":"Café"}
+
+id: 3
+data: {"run_id":"22222222222222222222222222222222","sequence":3,"provider":"codex","type":"run.completed","status":"completed","response":"Café","duration_ms":501,"history_turns_included":1,"history_truncated":false,"usage":{"input_tokens":47,"cached_input_tokens":0,"output_tokens":3}}
+

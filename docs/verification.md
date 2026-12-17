@@ -161,3 +161,54 @@ h-agent grok mcp remove --scope user NAME
 - The optional [vLLM smoke test](clean-container.md#optional-vllm-check)
   also passed against a local Anthropic protocol stub with Claude Code
   sending the selected model ID and zero tools.
+
+## Headless REST v1 and TypeScript SDK
+
+On 17 December 2026 the [installed service](../api/v1/README.md) at
+`3ee0c5b` ran Claude Code 2.1.311, Codex 0.166.0 and Grok Build 1.0.112
+against both local vLLM servers. Each pair used a new home, workspace and
+conversation. A fresh code appeared only in a test file. The
+[benchmark meter](../benchmarks/meter.py) allowed one exact read command
+and verified that its contents returned to the model. We removed the file,
+restarted the service with the same home and asked a different CLI to
+recall the code without tools.
+
+| Endpoint | Verified tool calls | Exact first answers | Exact handoffs after restart |
+| --- | ---: | ---: | ---: |
+| 8B | 3/3 | 3/3 | 3/3 |
+| 35B | 3/3 | 2/3 | 3/3 including the repeat described below |
+
+Grok on 35B read the file and generated a different answer on its first
+trial. We retained that miss in the first-answer column. A separate fresh
+trial returned the exact code and supplied the Grok to Claude handoff.
+The other handoffs were Claude to Codex and Codex to Grok. Every successful
+follow-up used one prior exchange, started no tools and returned the exact
+code. All 13 completed jobs reported usage, emitted a terminal event equal
+to the status result and saved one exchange each. These are smoke checks.
+The small sample does not establish a provider ranking. Local agy remains
+unsupported.
+
+The combined checkout at `1a101ec` passed the following local checks using
+real Make, Python 3.12, Node.js 22.16.0 and Chromium 140. The HTTP and
+browser suites used disposable vendor fixtures. No hosted account was used.
+
+| Check | Result |
+| --- | --- |
+| `REST_V1_REQUIRED=1 python3 -B -m unittest discover -s h-app/test/rest-v1` | 22 legacy and 50 v1 passed, zero skipped |
+| `python3 -B api/v1/test_contract.py` | 4 passed, including installed packets and example validation |
+| `python3 -B -m unittest discover -s examples/web` | 19 passed |
+| `cd sdk && npm ci && npm test` | 19 passed, including an offline packed consumer |
+| `npm run test:browser` and `npm run test:installed` from `sdk/` | Authenticated streaming, browser outage, demo navigation, cancellation, history and restart passed |
+
+The [CI workflow](../.github/workflows/ci.yml) runs these checks alongside
+the CLI, benchmark and clean-container suites. Browser coverage is limited
+to Chromium. Service restart intentionally discards live job records.
+
+The follow-up at `9c305e2` added four SDK cases for progress extensions,
+including cursor recovery without exposing unknown event payloads.
+All 23 SDK tests and both Chromium commands passed with zero skips.
+The remaining local checks passed with the same service code. `make test`
+ran ten shell suites, 196 application tests, 85 benchmark tests and 43
+temporary-install checks. All passed with zero skips. The 72 HTTP, 4
+schema and 19 demo-host tests also passed. The browser test uses the
+installed HTTP service and disposable CLIs for the actual demo page.
