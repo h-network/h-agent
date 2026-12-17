@@ -66,6 +66,7 @@ class Policy:
     def __init__(self, grants=None, environ=os.environ):
         self.grants = grants or {}
         self.environ = environ
+        self._check_service()
 
     @classmethod
     def load(cls, environ=os.environ):
@@ -87,11 +88,26 @@ class Policy:
     def _local(self):
         return bool(self.environ.get("AGENT_PROVIDER_URL"))
 
+    def _check_service(self):
+        """Local inference needs the model the operator serves."""
+        model = self.environ.get("AGENT_PROVIDER_MODEL") or ""
+        if self._local() and (not model.strip() or len(model) > 256
+                              or any(ord(c) < 32 or ord(c) == 127 for c in model)):
+            raise ValueError("local inference needs AGENT_PROVIDER_MODEL")
+
+    def _service_ready(self):
+        """Fixed safe error if the environment changed to an invalid state."""
+        try:
+            self._check_service()
+        except ValueError:
+            raise Problem(503, "service_misconfigured") from None
+
     def _installed(self, provider):
         return shutil.which(provider, path=self.environ.get("PATH")) is not None
 
     def _grant(self, scope, provider):
-        entry = self.grants.get(scope) or self.grants.get("*") or {}
+        # An exact scope entry, even an empty one, replaces the "*" fallback.
+        entry = self.grants[scope] if scope in self.grants else self.grants.get("*", {})
         return entry.get(provider, {})
 
     def _home(self):
@@ -139,6 +155,8 @@ class Policy:
         provider = params.get("provider")
         if provider not in PROVIDERS:
             raise Problem(400, "invalid_request")
+        if not legacy:
+            self._service_ready()
         account, profile = params.get("account"), params.get("profile")
         if legacy and (account is not None or profile is not None):
             raise Problem(400, "invalid_request")
@@ -170,6 +188,7 @@ class Policy:
 
     # Discovery
     def capabilities(self, scope):
+        self._service_ready()
         env, local = self.environ, self._local()
         data = self._profile_file()
         top = data.get("vendors") if isinstance(data.get("vendors"), dict) else {}
@@ -189,11 +208,10 @@ class Policy:
             entry["efforts"] = [e for e in ORDER if e in EFFORTS[provider]
                                 and ("efforts" not in grant or e in grant["efforts"])]
             if local and provider != "agy":
-                model = env.get("AGENT_PROVIDER_MODEL")
-                entry["model"] = {"fixed": model} if model else {}
+                entry["model"] = {"fixed": env["AGENT_PROVIDER_MODEL"]}
             else:
                 entry["model"] = {"allowed": list(grant["models"]) if "models" in grant else None,
-                                  "preferences": self._preferences(top.get(provider), grant),
+                                  "preferences": self._preferences(top.get(provider), grant, provider),
                                   "entitlement": "unverified"}
             entry["accounts"] = [] if local else [
                 {"name": name, "state": self._account_state(provider, name)}
@@ -221,7 +239,7 @@ class Policy:
         return {"turns": limits.turns, "budget_bytes": limits.budget, "age_seconds": limits.age}
 
     @staticmethod
-    def _preferences(entries, grant):
+    def _preferences(entries, grant, provider):
         """Configured pairs this scope could actually select."""
         found = []
         for item in entries[:16] if isinstance(entries, list) else ():
@@ -231,7 +249,7 @@ class Policy:
                 continue
             if "models" in grant and model not in grant["models"]:
                 continue
-            if effort is not None and not isinstance(effort, str):
+            if effort is not None and (not isinstance(effort, str) or effort not in EFFORTS[provider]):
                 continue
             if effort is not None and "efforts" in grant and effort not in grant["efforts"]:
                 continue
