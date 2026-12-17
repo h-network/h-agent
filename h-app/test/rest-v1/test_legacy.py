@@ -361,7 +361,7 @@ class CancellationAndOrdering(ServiceCase):
             self.svc.wait("a1", run_id, timeout=30)
         return res.status, [r["response"] for r in self.svc.stored("alpha", name)]
 
-    def test_legacy_forget_succeeds_while_a_job_is_queued_and_the_job_recreates_the_session(self):
+    def test_forget_with_a_queued_job(self):
         # Documented current behaviour of the unversioned API (unchanged): the delete is accepted
         # and the later job starts a new conversation holding only its own exchange. v1 refuses.
         self.assertEqual(self.forget_while_queued(), (200, ["queued"]))

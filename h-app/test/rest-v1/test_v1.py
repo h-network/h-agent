@@ -38,7 +38,7 @@ class V1CancellationAndOrdering(V1Gate, test_legacy.CancellationAndOrdering):
     base = V1
 
     # v1 refuses the delete while a job is queued; the legacy variant above accepts it.
-    def test_legacy_forget_succeeds_while_a_job_is_queued_and_the_job_recreates_the_session(self):
+    def test_forget_with_a_queued_job(self):
         self.assertEqual(self.forget_while_queued(), (409, ["kept", "queued"]))
 
 

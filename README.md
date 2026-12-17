@@ -17,6 +17,10 @@
 one command line. Launch the native CLI, [run a single turn](docs/run.md),
 [continue a local session](docs/sessions.md) or
 [serve authenticated HTTP jobs](docs/middleware.md).
+Applications can use the [REST v1 contract](api/v1/README.md) directly or
+the [TypeScript SDK](sdk/README.md) for Node.js and browsers. The optional
+[web example](examples/web/README.md) shows streaming, Stop and conversation
+handoff. The launcher and service run without Node.js.
 The defaults keep a small shell-based tool set. A named profile can opt into
 more tools. Accounts select logins independently of profiles.
 Use [local inference](#local-inference-with-vllm-or-ollama) with Claude Code, Codex or Grok Build.

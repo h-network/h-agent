@@ -43,7 +43,7 @@ on loopback. Only `GET /healthz` is public. It checks liveness.
 
 ## Discover and submit a run
 
-Use `/api/v1` for new clients. The unversioned `/api` routes still share the
+Use [`/api/v1`](../api/v1/README.md) for new clients. The unversioned `/api` routes still share the
 same workers, retained jobs, keys and conversations. Discovery and paginated
 history require v1. Keep the bearer in the Authorization header. The
 [stream reference](../api/v1/events.md) includes sample packets.
