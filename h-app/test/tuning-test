@@ -51,7 +51,7 @@ reject 'cannot read' env AGENT_PROFILE=missing h-agent claude
 reject 'cannot read' env AGENT_PROFILE_FILE=missing h-agent codex
 reject AGENT_RESUME env AGENT_RESUME=yes h-agent grok
 export AGENT_PROFILE_FILE="$HOME/custom profiles.json"
-for bad in '{"profiles":{"review":{"account":"fixture-private"}}}' \
+for bad in '{"profiles":{"review":{"toolset":"unsafe"}}}' '{"profiles":{"review":{"account":"fixture-private"}}}' \
     '{"profiles":{"review":{"api_key":"fixture-private"}}}' \
     '{"profiles":{"review":{"env":{"HOME":"other"}}}}' \
     '{"profiles":{"review":{"skip_permissions":true}}}' \
@@ -60,6 +60,9 @@ for bad in '{"profiles":{"review":{"account":"fixture-private"}}}' \
     '{"profiles":{"review":{"mcp_servers":["a","a"]}}}' \
     '{"profiles":{"review":{"mcp_servers":["../b"]}}}' \
     '{"profiles":{"review":{"effort":[]}}}' \
+    '{"profiles":{"review":{"history_age":"2weeks"}}}' \
+    '{"profiles":{"review":{"history_turns":1.5}}}' \
+    '{"profiles":{"review":{"history_budget_bytes":-1}}}' \
     '{"vendors":{"claude":[{"model":"one","effort":"none"}]}}' \
     '{"vendors":{"codex":[{"model":"--config"}]}}' \
     '{"vendors":{"grok":[]}}' '{"vendors":{"other":[]}}' \
@@ -77,11 +80,11 @@ cat >"$AGENT_PROFILE_FILE" <<'EOF'
     "grok":[{"model":"grok-model","effort":"low"}]
   },
   "profiles":{
-    "review":{"claude_tools":["Read","Bash"],"vendors":{
+    "review":{"toolset":"full","claude_tools":["Read","Bash"],"vendors":{
       "claude":[{"model":"review-model","effort":"medium"},{"model":"other","effort":"max"}],
       "codex":[{"model":"cx","effort":"low"},{"model":"cx2","effort":"xhigh"}]
     }},
-    "shared":{"effort":"high"},
+    "shared":{"toolset":"full","effort":"high","history_turns":0,"history_age":"2h","history_budget_bytes":16384},
     "docs":{"mcp_servers":["docs"]},
     "local":{"mcp_servers":["local"]},
     "none":{"mcp_servers":[]},
@@ -92,8 +95,11 @@ EOF
 h-agent profile check >/dev/null
 test "$(h-agent profile list)" = $'bad\ndocs\nlocal\nnone\nreview\nshared'
 reject 'unknown AGENT_PROFILE' env AGENT_PROFILE=unknown h-agent agy
-check '.args | contains(["--model","ordinary","low","Edit"])' h-agent claude
-check '.args == ["-c","model_reasoning_effort=\"high\""]' h-agent codex
+check '.args | contains(["--model","ordinary","low","Bash","--disable-slash-commands","--strict-mcp-config"]) and index("Edit")==null' h-agent claude
+check '.args | contains(["-c","model_reasoning_effort=\"high\"","features.multi_agent=false","features.plugins=false"])' h-agent codex
+check '.args | contains(["--agent","h-lean"])' h-agent agy
+check '.args | contains(["--tools","run_terminal_cmd","--no-subagents"])' h-agent grok -p hi
+check '.args | contains(["Read","Edit"]) and index("--disable-slash-commands")==null' env AGENT_PROFILE=shared h-agent claude
 check '.args == ["--model","grok-model","--reasoning-effort","high"]' env AGENT_PROFILE=shared h-agent grok
 export AGENT_PROFILE=review
 check '.args | .[:5] == ["--model","review-model","--tools","Read","Bash"] and .[-2:] == ["--effort","medium"]' h-agent claude
@@ -131,12 +137,14 @@ h-agent mcp add docs --url https://docs.invalid --token-file "$HOME/token" >/dev
 h-agent mcp add local -- local-tool >/dev/null
 reject 'requires an available token' h-agent claude
 echo 'fixture-private-token' >"$HOME/token"
+# shellcheck disable=SC2016
 check '.token == "present" and (.args | index("--strict-mcp-config") != null) and
-       (.args[-1] | fromjson | .mcpServers | keys == ["docs"])' h-agent claude
-check '.token == "" and (.args[-1] | fromjson | .mcpServers | keys == ["local"])' \
+       (.args as $a | $a[($a|index("--mcp-config")) + 1] | fromjson | .mcpServers | keys == ["docs"])' h-agent claude
+# shellcheck disable=SC2016
+check '.token == "" and (.args as $a | $a[($a|index("--mcp-config")) + 1] | fromjson | .mcpServers | keys == ["local"])' \
     env AGENT_PROFILE=local h-agent claude
 for setting in AGENT_PROFILE=none AGENT_MCP=0; do
-    check '.token == "" and .args[-1] == "--strict-mcp-config" and (.args | index("--mcp-config") == null)' \
+    check '.token == "" and (.args | index("--strict-mcp-config") != null) and (.args | index("--mcp-config") == null)' \
         env "$setting" h-agent claude
 done
 reject 'native MCP' h-agent claude --mcp-config other
@@ -145,8 +153,8 @@ reject 'native MCP' h-agent codex --profile other
 reject 'native MCP' h-agent codex -C elsewhere
 echo '[{"name":"old","enabled":true}]' >"$HOME/native"
 check '.token == "present" and (.args | index("mcp_servers.old.enabled=false") != null) and
-       (.args[-1] | startswith("mcp_servers.docs="))' h-agent codex
-check '.token == "" and .args[-1] == "mcp_servers.old.enabled=false"' env AGENT_PROFILE=none h-agent codex
+       (.args | any(startswith("mcp_servers.docs=")))' h-agent codex
+check '.token == "" and (.args | index("mcp_servers.old.enabled=false") != null)' env AGENT_PROFILE=none h-agent codex
 echo '[{"name":"docs","enabled":true}]' >"$HOME/native"
 reject 'cannot isolate' h-agent codex
 echo 'invalid' >"$HOME/native"

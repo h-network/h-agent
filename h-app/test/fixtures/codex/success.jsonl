@@ -1,0 +1,11 @@
+{"type":"thread.started","thread_id":"thread-1"}
+{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Under-development features enabled: skip_host_skill_discovery."}}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"Checking"}}
+{"type":"item.started","item":{"type":"command_execution","id":"c1","command":"private"}}
+{"type":"item.completed","item":{"type":"command_execution","id":"c1","aggregated_output":"private"}}
+{"type":"item.completed","item":{"type":"reasoning","text":"private"}}
+{"type":"item.started","item":{"type":"mcp_tool_call","id":"c2","arguments":{"value":"private"}}}
+{"type":"item.completed","item":{"type":"agent_message","text":"OK\n✓"}}
+{"type":"item.completed","item":{"type":"mcp_tool_call","id":"c2","result":{"content":["private"]}}}
+{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":2,"reasoning_output_tokens":0}}

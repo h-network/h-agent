@@ -88,6 +88,7 @@ profile selection, ordinary launches keep their built-in defaults.
     "codex": [{"model": "gpt-5.5", "effort": "high"}]
   },
   "profiles": {
+    "full": {"toolset": "full"},
     "coding": {"claude_tools": ["Bash", "Read", "Write", "Edit"]},
     "review": {
       "claude_tools": ["Bash", "Read"],
@@ -99,7 +100,7 @@ profile selection, ordinary launches keep their built-in defaults.
         "codex": [{"model": "gpt-5.5", "effort": "medium"}]
       }
     },
-    "quick": {"effort": "low"},
+    "quick": {"effort": "low", "history_turns": 2, "history_age": "2h", "history_budget_bytes": 16384},
     "with-docs": {"mcp_servers": ["docs"]},
     "offline-tools": {"mcp_servers": []}
   }
@@ -129,7 +130,9 @@ skills, plugins or subagents.
    Grok's `--reasoning-effort` and Codex's `-c model='"..."'` and
    `-c model_reasoning_effort='"..."'`. Arguments after `--` stay literal.
    A native Codex `--profile` remains a Codex option.
-2. `AGENT_MODEL`, `AGENT_EFFORT` and `AGENT_CLAUDE_TOOLS` override file
+2. For `h-agent run`, explicit `--model`, `--effort`, `--account` and
+   `--profile` take priority over the corresponding environment values.
+   `AGENT_MODEL`, `AGENT_EFFORT` and `AGENT_CLAUDE_TOOLS` override file
    values. An explicitly empty model or effort delegates to the CLI.
    Empty `AGENT_CLAUDE_TOOLS` omits the launcher tool restriction.
 3. The selected profile's first model for this vendor is its preference.
@@ -138,9 +141,11 @@ skills, plugins or subagents.
 4. Top-level `vendors` supplies a missing model preference and effort for
    a matching model. Missing vendors inherit the launcher defaults.
 5. The launcher otherwise leaves the model to the vendor, requests `high`
-   effort and limits Claude to `Bash Read Write Edit Glob Grep`.
-   `claude_tools` can select a nonempty subset of those tools. It has no
-   effect on other vendors.
+   effort and uses `toolset: "lean"`. This limits Claude to `Bash`.
+   A named profile with `"toolset": "full"` restores the previous defaults
+   across vendors, including `Bash Read Write Edit Glob Grep` on Claude.
+   `claude_tools` can select a nonempty subset of those tools in either mode.
+   See [the adapter limits](run.md) for what each CLI supports.
 
 Each vendor entry is a nonempty ordered array of model IDs with optional
 effort. A later model is available for explicit selection. h-agent never
@@ -148,6 +153,21 @@ automatically retries a failed request on another model, vendor or account.
 The vendor validates model availability and the effort levels it supports.
 `AGENT_SKIP_PERMISSIONS`, `AGENT_CAPTURE`, `AGENT_IDLE_COMPACTION` and
 `AGENT_MCP` remain operator settings outside the profile.
+
+### History limits
+
+The `quick` profile above selects at most two complete exchanges from the
+last two hours within 16 KiB of rendered dialogue. All three fields are
+optional. Selecting a profile alone never creates a session.
+
+```sh
+h-agent run claude --profile quick --session review "Explain the failure"
+h-agent run codex --profile quick --session review --history-turns 0 "Check independently"
+```
+
+Explicit flags override JSON input values, then the selected profile, then
+defaults. The second call saves the new exchange while skipping recall.
+See [history settings and units](sessions.md#limit-the-context).
 
 ### Select MCP servers
 
@@ -210,6 +230,6 @@ helpers and directory layout until h-mesh has migrated trust, status line,
 native history inspection and purge, and its rollback path has been tested.
 
 This is the standalone h-agent interface for [issue #4](https://github.com/h-network/h-agent/issues/4).
-h-mesh caller changes are separate. One-shot `h-agent run`, streaming events,
-shared memory and replacement of SDK execution paths depend on
-[issue #3](https://github.com/h-network/h-agent/issues/3).
+h-mesh caller changes are separate. For a fresh turn use [`h-agent run`](run.md).
+For conversation continuity across providers use [`--session`](sessions.md)
+or [`h-agent serve`](middleware.md).
