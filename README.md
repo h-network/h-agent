@@ -25,20 +25,20 @@ Switch assistants mid-conversation and choose how much history to share.
 ## Lean by default
 
 **Lean mode used fewer tokens than the full toolset in 17 of 18 comparisons.**
+
 [`h-agent run`](docs/run.md#lean-defaults) keeps the shell available and
-trims the tool list the model has to read. No extra flags required.
+trims the tool list the model has to read. We tested Claude Code, Codex
+and Grok Build on two local vLLM models. Each CLI tried three code review
+and troubleshooting tasks once per setting.
 
-We ran three code review and troubleshooting tasks with Claude Code, Codex
-and Grok Build on two local vLLM models. Each CLI tried each task once
-per setting. The arrows show **full → lean**.
-
-| Model | Total tokens | Saved | Tasks passed |
+| Model | Full tokens | Lean tokens | Saved |
 | --- | ---: | ---: | ---: |
-| Qwen 35B | 171,526 → 93,648 | **45%** | 5/9 → **7/9** |
-| Qwen 8B | 160,797 → 61,967 | **61%** | 3/9 → **2/9** |
+| Qwen 35B | 171,526 | 93,648 | **45%** |
+| Qwen 8B | 160,797 | 61,967 | **61%** |
 
-We counted input and output tokens across all attempts, including failures.
-A pass required the right tool call and an exact answer.
+On 35B, lean passed **7 of 9** tasks, up from 5. On 8B, it passed
+**2 of 9**, down from 3. A pass required the right tool call and an exact
+answer. Totals include input and output tokens from all attempts.
 [See all 36 runs and the test setup](https://github.com/h-network/h-agent/issues/3#issuecomment-7797111946).
 
 <details>
@@ -49,10 +49,10 @@ first request for `Say OK.` using the previous launcher and then `h-agent run`.
 
 | CLI | Tools | Tool definition bytes | Reduction |
 | --- | ---: | ---: | ---: |
-| Claude Code | 7 → 2 | 11,446 → 3,936 | **66%** |
-| Codex | 10 → 3 | 9,191 → 3,198 | **65%** |
-| agy | 15 → 2 | 25,173 → 3,044 | **88%** |
-| Grok Build | 25 → 1 | 38,254 → 918 | **98%** |
+| Claude Code | 7 to 2 | 11,446 to 3,936 | **66%** |
+| Codex | 10 to 3 | 9,191 to 3,198 | **65%** |
+| agy | 15 to 2 | 25,173 to 3,044 | **88%** |
+| Grok Build | 25 to 1 | 38,254 to 918 | **98%** |
 
 These percentages measure only the tool definitions in bytes.
 [See CLI versions, request sizes and test conditions](docs/verification.md#native-request-sizes).
