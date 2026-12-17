@@ -17,6 +17,9 @@ usage() {
   h-network/h-agent // unattended launcher for claude · codex · agy · grok
 
 usage: h-agent [claude|agy|codex|grok] [args...]
+       h-agent run <cli> [--json | --stream] [--session NAME] [options] [PROMPT|-]
+       h-agent session list [--json] | h-agent session forget NAME
+       h-agent serve --help
        h-agent account <prepare|login|status> <cli> NAME
        h-agent profile <list|check>
        h-agent fork [claude|codex|grok] [session-id]
@@ -25,8 +28,14 @@ usage: h-agent [claude|agy|codex|grok] [args...]
        h-agent probeProvider <url> [model-id]
        h-agent --log [agent-name]
 
-  claude   --dangerously-skip-permissions, tools limited to
-           Bash/Read/Write/Edit/Glob/Grep
+  run      one fresh turn, stateless unless --session saves a local conversation
+           --input-format json accepts external history on stdin
+           --history-turns N, --history-age 2h, --history-bytes 16K
+           see h-agent run --help for model, effort, account and profile flags
+  session  list or forget local conversations
+  serve    optional authenticated HTTP API with local conversation files
+           run, session and serve require Python 3.10+
+  claude   --dangerously-skip-permissions, Bash by default
   agy      --dangerously-skip-permissions
   codex    --dangerously-bypass-approvals-and-sandbox
   grok     Grok Build, --always-approve and --reasoning-effort
@@ -51,8 +60,8 @@ Environment:
   AGENT_MODEL             model for this run (native arguments take priority)
   AGENT_RESUME            1 continues the latest session in the working directory
   AGENT_SKIP_PERMISSIONS  1 (default) skips approval prompts; 0 keeps them
-  AGENT_CLAUDE_TOOLS      claude's tool list (default:
-                          "Bash Read Write Edit Glob Grep"; empty = unrestricted)
+  AGENT_CLAUDE_TOOLS      Claude tool list (default Bash, none disables tools,
+                          empty leaves tool selection to Claude)
   AGENT_EFFORT            reasoning effort for all CLIs (default: high)
                           empty = CLI default. Supported levels vary by model.
   AGENT_IDLE_COMPACTION   0 (default) turns claude's idle compaction off; 1 on
@@ -509,6 +518,7 @@ apply_mcp() {
             continue
         fi
         [ -n "$tok" ] && export "$var=$tok"
+        mcp_active=1
         case "$cli" in
             claude)
                 server=$(jq -c --arg var "$var" --argjson hastok "$([ -n "$tok" ] && echo true || echo false)" '
@@ -571,6 +581,14 @@ fi
 self_dir=${BASH_SOURCE[0]%/*}
 if [ "$self_dir" = "${BASH_SOURCE[0]}" ]; then self_dir=.; fi
 self_dir=$(CDPATH='' cd -- "$self_dir" && pwd) || exit 1
+case "${1:-}" in
+    run|session|serve)
+        if ! command -v python3 >/dev/null 2>&1; then
+            echo "error: h-agent $1 needs Python 3.10 or newer" >&2
+            exit 127
+        fi
+        exec python3 -I -B "$self_dir/h_agent/__main__.py" "$@" ;;
+esac
 if [ "${1:-}" = account ] || [ "${AGENT_ACCOUNT+x}" = x ]; then
     # shellcheck source=h-app/seedAccount
     . "$self_dir/seedAccount" || exit 1
@@ -648,7 +666,8 @@ fi
 
 # Native management commands need the selected home even before sign-in.
 case "$cli:${1:-}" in
-    *:mcp|*:--help|*:-h|*:--version|claude:auth|codex:login|codex:logout|agy:login|agy:logout)
+    *:mcp|*:--help|*:-h|*:--version|*:help|claude:auth|codex:login|codex:logout|agy:login|agy:logout|\
+    agy:agent|agy:agents|agy:models|agy:conversations|agy:plugin|agy:plugins|agy:usage|agy:update)
         exec "$cli" "$@" ;;
 esac
 
@@ -758,6 +777,9 @@ fi
 
 mcp_claude_flags=()
 mcp_codex_flags=()
+# Read by the vendor helpers sourced below.
+# shellcheck disable=SC2034
+mcp_active=0
 apply_mcp "$cli" || exit $?
 
 # Reasoning effort: default high, per-launch override via AGENT_EFFORT (a
@@ -769,7 +791,9 @@ flags=()
 case "$cli" in
     claude)
         [ "$skip" = "1" ] && flags+=(--dangerously-skip-permissions)
-        if [ -n "$tools" ]; then
+        if [ "$tools" = none ]; then
+            flags+=(--tools "")
+        elif [ -n "$tools" ]; then
             read -r -a tool_args <<<"$tools"
             flags+=(--tools "${tool_args[@]}")
         fi
@@ -810,5 +834,16 @@ case "$cli" in
         [ "${#mcp_codex_flags[@]}" -gt 0 ] && flags+=("${mcp_codex_flags[@]}")
         ;;
 esac
+
+if [ "$toolset" = lean ]; then
+    case "$cli" in
+        claude|codex|agy|grok)
+            # Only load one of the four installed adapters. Untrusted CLI
+            # arguments and profile data cannot select an arbitrary file.
+            # shellcheck disable=SC1090
+            . "$self_dir/h-agent-lean-$cli.sh" || exit 1
+            "ha_lean_$cli" "$@" || exit $? ;;
+    esac
+fi
 
 exec "$cli" "${flags[@]}" "$@"

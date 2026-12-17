@@ -46,22 +46,25 @@ expect_argv() {
     test "$(cat "$HOME/argv")" = "$expected" || fail 'unexpected Grok arguments'
 }
 
+lean=(--no-subagents --no-memory --disable-web-search --no-plan)
+headless=(--tools run_terminal_cmd --disallowed-tools "search_tool,use_tool" "${lean[@]}")
+
 agent grok
-expect_argv --always-approve --reasoning-effort high
+expect_argv --always-approve --reasoning-effort high "${lean[@]}"
 grep -Fqx "$PWD" "$HOME/session" || fail 'working directory changed'
 grep -Fqx "$root/h-agent-capture" "$HOME/session" || fail 'capture hook missing'
 
 AGENT_CAPTURE=0 AGENT_SKIP_PERMISSIONS=0 AGENT_EFFORT='' agent grok -p "a single prompt"
-expect_argv -p "a single prompt"
+expect_argv "${headless[@]}" -p "a single prompt"
 if grep -Fq h-agent-capture "$HOME/session"; then fail 'capture still enabled'; fi
 AGENT_EFFORT=medium agent grok --model some-model --output-format json -p "say hello"
-expect_argv --always-approve --reasoning-effort medium --model some-model --output-format json -p "say hello"
+expect_argv --always-approve --reasoning-effort medium "${headless[@]}" --model some-model --output-format json -p "say hello"
 agent grok --permission-mode default --effort=low
-expect_argv --permission-mode default --effort=low
+expect_argv "${lean[@]}" --permission-mode default --effort=low
 agent grok --always-approve --reasoning-effort medium
-expect_argv --always-approve --reasoning-effort medium
+expect_argv "${lean[@]}" --always-approve --reasoning-effort medium
 agent grok -- --permission-mode=plan
-expect_argv --always-approve --reasoning-effort high -- --permission-mode=plan
+expect_argv --always-approve --reasoning-effort high "${lean[@]}" -- --permission-mode=plan
 
 # Preserve native stdin, stdout, stderr, status and argument boundaries.
 prompt=$'two lines\n"quotes" * $(touch unexpected)'
@@ -69,16 +72,16 @@ status=0
 AGENT_CLI=grok TEST_STREAM=1 agent -p "$prompt" --output-format streaming-json \
     <<<"piped input" >"$tmp/out" 2>"$tmp/err" || status=$?
 test "$status" = 42 || fail 'exit status lost'
-expect_argv --always-approve --reasoning-effort high -p "$prompt" --output-format streaming-json
+expect_argv --always-approve --reasoning-effort high "${headless[@]}" -p "$prompt" --output-format streaming-json
 test ! -e unexpected || fail 'prompt was evaluated'
 grep -Fqx "piped input" "$HOME/stdin"
 grep -Fqx diagnostic "$tmp/err"
 printf '%s\n' '{"type":"text","data":"hello"}' '{"type":"end","stopReason":"end_turn"}' | cmp - "$tmp/out"
 
 agent fork grok
-expect_argv --always-approve --reasoning-effort high --continue --fork-session
+expect_argv --always-approve --reasoning-effort high "${lean[@]}" --continue --fork-session
 AGENT_CLI=grok agent fork session-1 -p "follow up"
-expect_argv --always-approve --reasoning-effort high --resume session-1 --fork-session -p "follow up"
+expect_argv --always-approve --reasoning-effort high "${headless[@]}" --resume session-1 --fork-session -p "follow up"
 status=0
 AGENT_PROVIDER_URL=http://localhost agent grok 2>"$tmp/error" || status=$?
 test "$status" = 3 || fail 'ignored Claude-only provider'
@@ -93,7 +96,7 @@ expect_argv mcp list
 agent grok login --device-auth
 expect_argv login --device-auth
 AGENT_MCP=0 agent grok
-expect_argv --always-approve --reasoning-effort high
+expect_argv --always-approve --reasoning-effort high "${lean[@]}"
 agent grok >"$tmp/out"
 test ! -s "$tmp/out" || fail 'registration output leaked to stdout'
 grep -Fqx present "$HOME/session" || fail 'missing token reference'
@@ -102,7 +105,7 @@ if grep -Fq fixture-value "$HOME/argv"; then fail 'token leaked in argv'; fi
 jq -se '.[0] == ["mcp","list","--json"] and
     .[1] == ["mcp","add","--transport","http","--header","Authorization: Bearer ${HAGENT_MCP_TOKEN_docs}","docs","https://example.invalid/mcp"] and
     .[2] == ["mcp","add","-e","K=a=b","local","--","example","--flag","two words"] and
-    .[3] == ["--always-approve","--reasoning-effort","high"]' "$HOME/argv" >/dev/null
+    .[3] == ["--always-approve","--reasoning-effort","high","--no-subagents","--no-memory","--disable-web-search","--no-plan"]' "$HOME/argv" >/dev/null
 
 # Never overwrite a native server or export a token to a conflicting URL.
 cat >"$HOME/servers" <<'EOF'

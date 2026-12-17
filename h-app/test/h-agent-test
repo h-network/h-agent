@@ -5,6 +5,9 @@ root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+export HOME="$tmp/home"
+mkdir -p "$HOME"
+
 make_cli() {
     local name=$1
     cat >"$tmp/$name" <<'EOF'

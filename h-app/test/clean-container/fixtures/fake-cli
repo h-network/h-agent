@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Fake native vendor CLI. Install it under the names claude, codex, agy and
+# grok; the invoked name picks the vendor. It never touches the network and
+# needs no credentials. Each call appends its argv as a JSON array to
+# $FAKE_CLI_LOG; with FAKE_CLI_STDIN_LOG set it also keeps headless stdin.
+# FAKE_SCENARIO selects the behaviour:
+#   ok (default)  valid vendor output with a terminal record
+#   no-terminal   events but no terminal record, exit 0
+#   exit-error    valid output, then nonzero exit
+#   vendor-error  vendor-declared failure with usage
+set -eu
+vendor=${0##*/}
+scenario=${FAKE_SCENARIO:-ok}
+answer='fake answer'
+[ -n "${FAKE_CLI_LOG:-}" ] && jq -cn --arg v "$vendor" --args '[$v]+$ARGS.positional' -- "$@" >>"$FAKE_CLI_LOG"
+# Record only the presence of the endpoint and token variables, never values.
+[ -n "${FAKE_CLI_ENV_LOG:-}" ] && jq -cn \
+    --arg base "${ANTHROPIC_BASE_URL:-}" \
+    --arg token "${ANTHROPIC_AUTH_TOKEN:+present}" \
+    --arg home "$HOME" '{base:$base,token:$token,home:$home}' >>"$FAKE_CLI_ENV_LOG"
+
+case "${1:-}" in
+    --version|-v|version) echo "fake-$vendor 0.0.0"; exit 0 ;;
+    --help|-h) echo "fake-$vendor help"; exit 0 ;;
+    mcp) echo '[]'; exit 0 ;;
+esac
+
+# Find the output mode and whether this is a headless call.
+mode=text headless=0
+for a in "$@"; do
+    case "$a" in
+        -p|--print|--prompt-file|--input-format|exec) headless=1 ;;
+        json) mode=json ;;
+        stream-json|streaming-json) mode=stream ;;
+    esac
+done
+prev=''
+for a in "$@"; do
+    if [ "$prev" = --output-format ]; then
+        case "$a" in json) mode=json ;; stream-json|streaming-json) mode=stream ;; esac
+    fi
+    [ "$a" = --json ] && { mode=stream; headless=1; }
+    prev=$a
+done
+if [ "$headless" = 0 ]; then
+    echo "fake-$vendor interactive session"
+    exit 0
+fi
+echo "fake-$vendor diagnostic noise" >&2
+# Opt-in: keep what the launcher sent on stdin so tests can inspect rendered history.
+if [ -n "${FAKE_CLI_STDIN_LOG:-}" ] && [ ! -t 0 ]; then
+    jq -Rs -c --arg v "$vendor" '{vendor:$v,stdin:.}' >>"$FAKE_CLI_STDIN_LOG"
+fi
+
+emit() { printf '%s\n' "$1"; }
+case "$vendor:$mode" in
+    claude:json)
+        emit '{"type":"result","subtype":"success","is_error":false,"result":"'"$answer"'","session_id":"claude-sess-1","usage":{"input_tokens":11,"cache_read_input_tokens":7,"output_tokens":3}}' ;;
+    claude:stream)
+        emit '{"type":"system","subtype":"init","session_id":"claude-sess-1"}'
+        emit '{"type":"assistant","message":{"usage":{"input_tokens":1,"output_tokens":1},"content":[{"type":"text","text":"draft"}]}}'
+        if [ "$scenario" != no-terminal ]; then
+            emit '{"type":"result","subtype":"success","is_error":false,"result":"'"$answer"'","session_id":"claude-sess-1","usage":{"input_tokens":11,"cache_read_input_tokens":7,"output_tokens":3}}'
+        fi
+        emit '{"type":"notification","text":"unrelated trailing event"}' ;;
+    codex:*)
+        emit '{"type":"thread.started","thread_id":"codex-thread-1"}'
+        emit '{"type":"item.completed","item":{"type":"agent_message","text":"early draft"}}'
+        emit '{"type":"item.completed","item":{"type":"command_execution","command":"true"}}'
+        if [ "$scenario" = vendor-error ]; then
+            emit '{"type":"turn.failed","error":{"message":"fake failure"},"usage":{"input_tokens":5,"cached_input_tokens":2,"output_tokens":0}}'
+        elif [ "$scenario" != no-terminal ]; then
+            emit '{"type":"item.completed","item":{"type":"agent_message","text":"'"$answer"'"}}'
+            emit '{"type":"turn.completed","usage":{"input_tokens":1250,"cached_input_tokens":800,"output_tokens":32}}'
+        fi ;;
+    agy:json)
+        emit '{"event":"result","result":{"response":"'"$answer"'","status":"SUCCESS","conversation_id":"agy-conv-1","usage":{"input_tokens":20,"output_tokens":4,"thinking_tokens":2,"cache_read_tokens":9}}}' ;;
+    agy:stream)
+        emit '{"event":"step_update","step_update":{"text_delta":"fake "}}'
+        emit '{"event":"step_update","step_update":{"text_delta":"answer"}}'
+        if [ "$scenario" != no-terminal ]; then
+            emit '{"event":"result","result":{"response":"'"$answer"'","status":"SUCCESS","conversation_id":"agy-conv-1","usage":{"input_tokens":20,"output_tokens":4,"thinking_tokens":2,"cache_read_tokens":9}}}'
+        fi ;;
+    grok:json)
+        emit '{"text":"'"$answer"'","sessionId":"grok-sess-1","stopReason":"end_turn","usage":{"inputTokens":30,"outputTokens":5}}' ;;
+    grok:stream)
+        emit '{"type":"text","data":"fake "}'
+        emit '{"type":"text","data":"answer"}'
+        emit '{"type":"usage","usage":{"inputTokens":1,"outputTokens":1}}'
+        if [ "$scenario" != no-terminal ]; then
+            emit '{"type":"end","stopReason":"end_turn","sessionId":"grok-sess-1","usage":{"inputTokens":30,"outputTokens":5}}'
+        fi ;;
+    *:text) echo "$answer" ;;
+esac
+[ "$scenario" = exit-error ] && exit 9
+exit 0
