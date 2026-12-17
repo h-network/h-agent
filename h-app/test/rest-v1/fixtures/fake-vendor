@@ -42,6 +42,9 @@ def out(obj):
     sys.stdout.flush()
 
 
+if vendor == "grok" and sys.argv[1:] == ["inspect", "--json"]:
+    print('{"plugins":[],"mcpServers":[]}')
+    sys.exit(0)
 if sys.argv[1:3] == ["auth", "status"] or sys.argv[1:3] == ["login", "status"]:
     sys.exit(0)  # account check: no stdin, no inference, not logged as a launch
 if len(sys.argv) > 1 and sys.argv[1] in ("--version", "-v", "--help", "-h", "mcp"):

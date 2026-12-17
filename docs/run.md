@@ -88,10 +88,10 @@ under `profiles` and use `AGENT_PROFILE=full` to opt into the earlier tool set.
 
 | CLI | What the default changes | Important limits |
 | --- | --- | --- |
-| [Claude](claude-adapter.md) | Bash, slash commands off, only explicitly supplied MCP configuration | Claude can include a deferred-tool placeholder. Installed plugin hooks and project instructions can still run. |
+| [Claude](claude-adapter.md) | Bash, slash commands off, only explicitly supplied MCP configuration | With `jq`, h-agent disables plugins enabled in ordinary settings. Managed plugins and native settings overrides can still apply. |
 | [Codex](codex-adapter.md) | Disables optional features, skill discovery, delegation, web and image tools | Shell continuation, patching and MCP discovery depend on the model. Some overrides are experimental. |
 | [agy](agy-adapter.md) | Selects a managed `h-lean` agent that declares `run_command` | agy adds `manage_task` and any enabled MCP bridge. An unmanaged file or symlink blocks generation. |
-| [Grok Build](grok-adapter.md) | Disables subagents, memory, web search and planning. Headless tool selection keeps the terminal and MCP discovery when configured. | Grok's TUI does not support the headless allowlist. |
+| [Grok Build](grok-adapter.md) | Keeps the terminal and optional MCP discovery in both modes. Suppresses skill listings, subagents, memory, web search and planning. | Requires `jq`. An enabled plugin blocks a lean launch because its hooks can run independently. |
 
 Keep vendor homes clean in automated environments. Native Codex configuration
 can add servers unless a [profile MCP list](accounts-and-profiles.md#select-mcp-servers)

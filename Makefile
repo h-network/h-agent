@@ -11,7 +11,7 @@ install:
 	install -d "$(DESTDIR)$(bindir)"
 	install -d "$(DESTDIR)$(bindir)/h_agent"
 	install -m 0644 h-app/h_agent/*.py "$(DESTDIR)$(bindir)/h_agent/"
-	install -m 0644 h-app/h-agent-lean-*.sh h-app/h-agent-local-*.sh "$(DESTDIR)$(bindir)/"
+	install -m 0644 h-app/h-agent-lean-*.sh h-app/h-agent-lean-grok-*.md h-app/h-agent-local-*.sh "$(DESTDIR)$(bindir)/"
 	install -m 0755 h-app/h-agent "$(DESTDIR)$(bindir)/h-agent"
 	install -m 0755 h-app/seedAccount "$(DESTDIR)$(bindir)/seedAccount"
 	install -m 0755 h-app/h-agent-tuning.sh "$(DESTDIR)$(bindir)/h-agent-tuning.sh"
@@ -23,7 +23,7 @@ install:
 uninstall:
 	rm -f $(foreach file,$(wildcard h-app/h_agent/*.py),"$(DESTDIR)$(bindir)/h_agent/$(notdir $(file))")
 	-rmdir "$(DESTDIR)$(bindir)/h_agent"
-	rm -f $(foreach file,$(wildcard h-app/h-agent-lean-*.sh h-app/h-agent-local-*.sh),"$(DESTDIR)$(bindir)/$(notdir $(file))")
+	rm -f $(foreach file,$(wildcard h-app/h-agent-lean-*.sh h-app/h-agent-lean-grok-*.md h-app/h-agent-local-*.sh),"$(DESTDIR)$(bindir)/$(notdir $(file))")
 	rm -f "$(DESTDIR)$(bindir)/h-agent"
 	rm -f "$(DESTDIR)$(bindir)/seedAccount"
 	rm -f "$(DESTDIR)$(bindir)/h-agent-tuning.sh"
