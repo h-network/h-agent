@@ -15,23 +15,26 @@ page must share its origin. `serve.py` (Python 3.10+, standard library) serves
 the page and the built SDK and forwards `/api/` and `/healthz` to the service.
 It holds no token, logs no requests and changes nothing about the service.
 
-```sh
-# 1. Build the SDK (see sdk/README for the exact commands).
+From the repository root, build the SDK and start the installed service.
+Use a fresh random bearer (at least 32 random bytes encoded as hex) from
+your secret manager for this isolated test. Paste it at the Bash prompt.
+
+```bash
 (cd sdk && npm ci && npm run build)
-
-# 2. Start the service in a disposable workspace (see docs/middleware.md).
-export TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
-export H_AGENT_SERVE_TOKENS="$(python3 -c 'import os,json; print(json.dumps({os.environ["TOKEN"]: "demo"}))')"
-mkdir -p /tmp/h-agent-demo
-env -u TOKEN h-agent serve --workspace /tmp/h-agent-demo --allow-launch --port 8765 &
-
-# 3. Serve the demo on the same origin.
+read -rsp 'Demo bearer token: ' demo_token
+printf '\n'
+workspace=$(mktemp -d)
+H_AGENT_SERVE_TOKENS=$(printf '%s' "$demo_token" | python3 -c 'import json,sys; print(json.dumps({sys.stdin.read(): "demo"}))') \
+  h-agent serve --workspace "$workspace" --allow-launch --port 8765 &
+service_pid=$!
+unset demo_token
 python3 examples/web/serve.py --service 127.0.0.1:8765 --sdk sdk/dist
 ```
 
-Open `http://127.0.0.1:8080/` and paste the token. It is held in page memory
-and cleared from the field on connect; reloading forgets it. Print it with
-`printf %s "$TOKEN"` in the shell that started the service.
+Open `http://127.0.0.1:8080/` and enter the same bearer. The page clears
+the field on connect and forgets the token on reload. After closing the
+demo with Ctrl+C, stop the background service in the same shell with
+`kill "$service_pid"` and review any files created in `"$workspace"`.
 
 The service can run commands as your OS user. Use a disposable workspace and
 outside isolation. `serve.py` binds `127.0.0.1`, accepts only that host name
