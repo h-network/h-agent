@@ -5,20 +5,30 @@ from contextlib import ExitStack
 import os
 
 from . import history, sessions
+from .jobs import Problem
 from .runner import Run, cancelled, failure, invoke
 
+# Operator configuration the vendor CLI and its tools never need.
+WITHHELD = {"H_AGENT_SERVE_TOKENS", "H_AGENT_SERVE_GRANTS", "H_AGENT_SERVE_GRANTS_FILE",
+            "H_AGENT_REDIS_URL", "REDIS_URL"}
 
-def _environment(model, effort):
-    # The HTTP API accepts no environment, executable, account, profile,
-    # registry, permission, endpoint or directory overrides from the client.
-    env = {k: v for k, v in os.environ.items()
-           if k not in {"H_AGENT_SERVE_TOKENS", "H_AGENT_REDIS_URL", "REDIS_URL"}}
+
+def _environment(model, effort, account=None, profile=None):
+    # The HTTP API accepts no environment, executable, registry, permission,
+    # endpoint or directory overrides from the client. A logical account or
+    # profile reaches the launcher only after the operator's policy approved
+    # it. Each job gets its own copy, so concurrent jobs never share it.
+    env = {k: v for k, v in os.environ.items() if k not in WITHHELD}
     env["H_AGENT_SERVICE_RUN"] = "1"
     env["AGENT_SKIP_PERMISSIONS"] = "1" if env.get("AGENT_SKIP_PERMISSIONS") == "1" else "0"
     if model is not None:
         env["AGENT_MODEL"] = model
     if effort is not None:
         env["AGENT_EFFORT"] = effort
+    if account is not None:
+        env["AGENT_ACCOUNT"] = account
+    if profile is not None:
+        env["AGENT_PROFILE"] = profile
     return env
 
 
@@ -56,11 +66,21 @@ def turn(run, prompt, *, env, cwd, cancel, limits, conversation_id=None, scope=N
 
 
 def execute(*, run_id, scope, provider, conversation_id, prompt, model, effort, cwd, emit,
-            cancel, **tuning):
-    env = _environment(model, effort)
+            cancel, account=None, profile=None, policy=None, **tuning):
+    env = _environment(model, effort, account, profile)
     run = Run(provider, emit, run_id=run_id, agent_name=env.get("AGENT_NAME"),
               requested_model=env.get("AGENT_MODEL") or env.get("AGENT_PROVIDER_MODEL"))
     run.send("run.started")
+    # Grants are checked again here, so a request that reached a worker by any
+    # other route still needs an approval. Without a policy no selector is allowed.
+    if policy is not None:
+        try:
+            policy.authorize(scope, {"provider": provider, "model": model, "effort": effort,
+                                     "account": account, "profile": profile}, launch=True)
+        except Problem as exc:
+            return run.finish(failure(exc.code, "The selected option is not available."))
+    elif account is not None or profile is not None:
+        return run.finish(failure("invalid_configuration", "No selectors are approved."))
     try:
         limits = history.Limits.resolve(env, tuning, service=True)
     except ValueError:
