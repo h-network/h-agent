@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 import { aborted, check, HAgentError, transport } from "./errors.js";
-import { frames, parseJSON, terminal, validateEvent } from "./sse.js";
+import { frames, knownEvent, parseJSON, terminal } from "./sse.js";
 import type { Capabilities, HistoryOptions, HistoryPage, Options, Result, Snapshot,
   StreamEvent, StreamOptions, Submission, Turn } from "./types.js";
 
@@ -85,7 +85,7 @@ class API {
 function snapshot(value: any, id?: string): Snapshot {
   check(typeof value?.run_id === "string" && value.run_id && (!id || id === value.run_id));
   if (value.result) {
-    validateEvent(value.result, value.run_id);
+    check(knownEvent(value.result, value.run_id));
     check(terminal(value.result) && value.status === value.result.status);
   } else check(["queued", "running", "cancelling"].includes(value.status));
   return value;
@@ -204,12 +204,13 @@ export class Run {
       try {
         const response = await this.#api.request(this.#path + "/events?after=" + after, { signal, stream: true });
         this.#known = true;
-        for await (const event of frames(response, this.runId, signal)) {
+        for await (const { sequence, event } of frames(response, this.runId, signal)) {
           aborted(signal);
-          if (event.sequence <= after) continue;
-          if (event.sequence !== after + 1) { gap = true; break; }
-          after = event.sequence;
+          if (sequence <= after) continue;
+          if (sequence !== after + 1) { gap = true; break; }
+          after = sequence;
           retries = 0;
+          if (!event) continue;
           if (terminal(event)) this.#terminal = event;
           yield event;
           if (terminal(event)) return;
