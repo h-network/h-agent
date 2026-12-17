@@ -146,7 +146,7 @@ AGENT_SKIP_PERMISSIONS=1 agent grok -p "work"
 trust 0
 AGENT_SKIP_PERMISSIONS=1 agent grok --permission-mode default
 trust 0
-GROK_FOLDER_TRUST= agent grok
+GROK_FOLDER_TRUST='' agent grok
 trust ''
 AGENT_SKIP_PERMISSIONS=0 agent grok
 trust unset; no_grant
