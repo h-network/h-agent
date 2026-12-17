@@ -49,7 +49,7 @@ async function exercise({ baseUrl, module, name, token, previous }) {
     check(event.sequence === ++after, "replay sequence");
     remainder.push(event.type);
   }
-  check(remainder.join() === "tool.started,tool.completed,assistant.message,run.completed", "replay");
+  check(remainder.join() === "tool.started,tool.completed,assistant.message,run.completed", "replay " + remainder.join());
   const result = await run.result();
   check(result.response === "ok é中文😀" && result.usage_is_incomplete && result.usage.x_unknown_counter === 5, "usage");
   const next = await session.run({ provider: "codex", prompt: "[[say=next]]" });
