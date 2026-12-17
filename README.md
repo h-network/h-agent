@@ -372,16 +372,32 @@ covers code review, Linux, Junos, sessions and shell commands.
 #### Probe a local provider
 
 ```sh
+h-agent probeProvider "$AGENT_PROVIDER_URL" "$AGENT_PROVIDER_MODEL"
 h-agent probeProvider --cli codex "$AGENT_PROVIDER_URL" "$AGENT_PROVIDER_MODEL"
 ```
 
-The probe lists models through `/v1/models` or Ollama's `/api/tags`, then sends a
-small request to the selected route. Without `--cli` it checks Claude. Without
-a model ID it checks the first listed model. Success prints the URL and model
-exports. The token stays out of the output and curl arguments. Exit status is
-0 for a matching response, 1 for an unusable endpoint and 2 for invalid usage.
-This requires `curl` and `jq`. Discovery allows 10 seconds per route. Set
-`PROBE_TIMEOUT` to change the 90-second generation timeout.
+The first command lists models through `/v1/models` or Ollama's `/api/tags`
+and sends one small request to each supported route for the same model.
+Omit the model ID to use the first listed model. A server with all three
+routes produces a summary like this one.
+
+```text
+  claude  OK       /v1/messages
+  codex   OK       /v1/responses
+  grok    OK       /v1/chat/completions
+  agy     SKIPPED  local inference unsupported
+Verified API routes for 3 of 4 CLIs (model: qwen3:8b)
+```
+
+Only verified routes count. A Chat Completions-only server can score 1 of 4.
+Use `--cli claude`, `--cli codex` or `--cli grok` to check just one route.
+The second command above requires Codex's Responses route to pass.
+
+The probe prints the URL and model exports once and exits 0 if at least
+one requested route passes. It exits 1 if none pass and 2 for invalid usage.
+The token stays out of the output and curl arguments. This requires `curl`
+and `jq`. Discovery allows 10 seconds per route. Set `PROBE_TIMEOUT` to
+change the 90-second timeout for each generation request.
 
 To test the actual CLIs, run `python3 benchmarks/local_smoke.py` from a
 checkout with the two settings above. See the [live checks](benchmarks/README.md).
