@@ -85,4 +85,6 @@ Browser checklist for QA (needs the built SDK and a service):
 The demo does not offer account or profile selection, forget, reattaching to a
 run after a reload, or any history controls beyond the latest page and Older.
 The SDK exposes those; adding them would widen a one-page demonstration.
-The page has not yet been run against a real SDK build or a browser.
+The browser checklist above was run in headless Chromium against SDK 0543be0
+and service 48382e9 (fake vendor CLI, disposable home) and against a fake v1
+service; no live model was used.
