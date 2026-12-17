@@ -23,7 +23,7 @@ SHELL = {"control": None, "long": "ls -l", "names": "ls -1"}
 TASKS = sorted(d.name for d in (HERE / "cases").iterdir() if d.is_dir())
 
 
-def environment(home, vendor, url, model, window):
+def environment(home, vendor, url, model, window, limit=2048):
     binary = shutil.which(vendor)
     if not binary:
         raise FileNotFoundError(vendor)
@@ -37,7 +37,7 @@ def environment(home, vendor, url, model, window):
     if vendor == "claude":
         env.update(AGENT_PROVIDER_URL=url, AGENT_PROVIDER_MODEL=model,
                    AGENT_CLAUDE_TOOLS="Bash", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
-                   CLAUDE_CODE_MAX_OUTPUT_TOKENS="2048")
+                   CLAUDE_CODE_MAX_OUTPUT_TOKENS=str(limit))
     elif vendor == "codex":
         env.update(CODEX_HOME=str(home / ".codex"), AGENT_MODEL=model)
         (home / ".codex").mkdir()
@@ -110,7 +110,7 @@ def prepare(work, case):
     return task["command"], task["prompt"], task["expected"], []
 
 
-def trial(endpoint, model, window, vendor, case, rep, *, inline=False):
+def trial(endpoint, model, window, vendor, case, rep, *, inline=False, limit=2048):
     with tempfile.TemporaryDirectory() as tmp:
         home, work = Path(tmp) / "home", Path(tmp) / "work"
         home.mkdir()
@@ -131,17 +131,23 @@ def trial(endpoint, model, window, vendor, case, rep, *, inline=False):
         elif case not in HISTORY:
             prompt = "Use no tools. " + prompt
         before = counters(endpoint)
-        with meter(endpoint, command, work, evidence) as server:
-            env = environment(home, vendor, server.url, model, window)
+        with meter(endpoint, command, work, evidence, limit=limit) as server:
+            env = environment(home, vendor, server.url, model, window, limit)
             server.start = time.monotonic()
             result, tools = run_cli(vendor, work, env, prompt, args)
             duration = elapsed(server.start)
         totals = accounting(server.records)
         cached = reconcile(before, counters(endpoint), totals)
+        if cached is None and totals and before:
+            time.sleep(.25)
+            cached = reconcile(before, counters(endpoint), totals)
         answer = result.get("response", "")
         verdict = grade(answer, expected)
+        # A filename can already appear in the CLI's initial Git metadata.
+        first_call = next((i for i, r in enumerate(server.records) if r.get("calls")),
+                          len(server.records))
         observed = any(r.get("evidence") and r.get("tools") and r.get("http") == 200
-                       for r in server.records[1:])
+                       for r in server.records[first_call + 1:])
         verified = (server.called and observed and tools == 1) if command else not server.called and not tools
         if case in HISTORY:
             turns = int(case.split("-")[1])
@@ -151,7 +157,8 @@ def trial(endpoint, model, window, vendor, case, rep, *, inline=False):
                 transcript = (home / ".h-agent/sessions/handoff.jsonl").read_text().splitlines()
                 verified = (verified and len(transcript) == 7
                             and json.loads(transcript[-1])["response"] == answer)
-        return dict(model=model, vendor=vendor, case=case, rep=rep, ms=duration, inline=inline,
+        verified = bool(verified and not server.blocked and totals and totals["requests"])
+        return dict(model=model, vendor=vendor, case=case, rep=rep, ms=duration, inline=inline, limit=limit,
                     totals=totals, cached=cached, status=result["status"], error=result.get("error", {}).get("code"),
                     usage=result.get("usage"), requests=server.records, tools=tools,
                     history=result.get("history_turns_included"), verified=verified,
@@ -165,12 +172,13 @@ def main():
     parser.add_argument("--cases", nargs="+", choices=[*SHELL, *TASKS, *HISTORY], default=None)
     parser.add_argument("--vendors", nargs="+", choices=VENDORS, default=VENDORS)
     parser.add_argument("--inline", action="store_true", help="include the command output in the initial prompt")
+    parser.add_argument("--limit", type=int, default=2048, help="maximum output tokens per inference request")
     parser.add_argument("--reps", type=int, default=3)
     args = parser.parse_args()
     if not args.cases:
         args.cases = (["long", "names"] if args.inline else list(SHELL)) + TASKS
-    if args.reps <= 0 or (args.inline and set(args.cases) & {"control", *HISTORY}):
-        parser.error("use positive reps and command fixtures only for --inline")
+    if args.limit < 1 or args.reps <= 0 or (args.inline and set(args.cases) & {"control", *HISTORY}):
+        parser.error("use a positive limit, positive reps and command fixtures only for --inline")
     served, = request(args.endpoint, "/v1/models")["data"]
     for rep in range(1, args.reps + 1):
         for i, case in enumerate(args.cases):
@@ -178,7 +186,7 @@ def main():
             for vendor in args.vendors[offset:] + args.vendors[:offset]:
                 try:
                     row = trial(args.endpoint, served["id"], served["max_model_len"], vendor, case,
-                                rep, inline=args.inline)
+                                rep, inline=args.inline, limit=args.limit)
                 except (OSError, ValueError, subprocess.SubprocessError) as exc:
                     row = dict(model=served["id"], vendor=vendor, case=case, rep=rep,
                                inline=args.inline, status="harness_error", passed=False,
