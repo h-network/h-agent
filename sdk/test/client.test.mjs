@@ -198,3 +198,49 @@ test("an interrupted partial frame does not advance the replay cursor", async t 
   assert.deepEqual(events.map(e => e.sequence), [1,2,3,4,5,6,7]);
   assert.ok(calls.at(-1).path.endsWith("?after=3"));
 });
+
+const progress = {
+  run_id: id, sequence: 4, provider: "claude", type: "context.updated", detail: "private fixture",
+};
+
+test("unknown progress consumes its ID without exposing payload or signalling a gap", async t => {
+  const data = first + frame(progress) + frame(progress) + claude.slice(claude.indexOf("id: 5"));
+  const { client, calls } = setup(t, sse(data));
+  const run = client.run(id);
+  const events = await collect(run.stream());
+  assert.deepEqual(events.map(e => e.sequence), [1, 2, 3, 5, 6, 7]);
+  assert.ok(!JSON.stringify(events).includes(progress.detail));
+  assert.deepEqual(await run.result(), Job.result);
+  assert.equal(calls.length, 1);
+});
+
+test("reconnect after unknown progress resumes at its ID and emits the final outcome once", async t => {
+  const { client, calls } = setup(t, sse(first + frame(progress)), json(pending), sse(claude));
+  const run = client.run(id);
+  const events = await collect(run.stream());
+  assert.equal(calls.at(-1).path, `/api/v1/runs/${id}/events?after=4`);
+  assert.deepEqual(events.map(e => e.sequence), [1, 2, 3, 5, 6, 7]);
+  assert.deepEqual(events.at(-1), Job.result);
+  assert.deepEqual(await run.result(), Job.result);
+});
+
+test("unknown progress cannot conceal a real sequence gap", async t => {
+  const { client } = setup(t, sse(first + frame({ ...progress, sequence: 5 })), json(Job));
+  assert.deepEqual((await collect(client.run(id).stream())).slice(3),
+    [{ type: "gap", run_id: id, after: 3 }, Job.result]);
+});
+
+test("reject malformed envelopes, reserved lifecycle types and malformed known events", async t => {
+  const invalid = [
+    { type: "run.future" }, { status: null }, { status: "running" }, { status: "completed" },
+    { type: 42 }, { type: " " }, { type: undefined }, { provider: undefined }, { provider: "" },
+    { run_id: "other" }, { sequence: 0 }, { sequence: 4.5 }, { requested_model: 9 },
+    { type: "assistant.delta" }, { type: "assistant.message", text: 3 }, { type: "tool.started", tool: 1 },
+    { type: "run.failed", status: "failed" }, { type: "run.completed", status: "completed" },
+  ].map(fields => frame({ ...progress, ...fields }));
+  invalid.push(frame(progress).replace("id: 4", "id: 5"), frame(progress).slice(6));
+  const { client } = setup(t, ...invalid.map(sse), json({ ...Job, result: progress }));
+  const run = client.run(id);
+  for (const data of invalid) await assert.rejects(collect(run.stream({ after: 3 })), code("invalid_response"), data);
+  await assert.rejects(run.status(), code("invalid_response"));
+});
