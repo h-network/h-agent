@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Repeatable browser check for the demo, against check/fake_service.py.
+// Uses locators only (no page-side eval), so it also runs under a strict CSP.
 // Needs Node 20+, playwright-core and a Chromium (CHROMIUM_PATH).
 // usage: node browser_check.mjs DEMO_URL TOKEN
 import { chromium } from "playwright-core";
@@ -21,7 +22,7 @@ const text = (selector) => page.locator(selector).innerText();
 const send = async (prompt) => {
   await page.fill("#prompt", prompt);
   await page.click("#send");
-  await page.waitForFunction(() => !document.querySelector("#send").disabled, null, { timeout: 20000 });
+  await page.locator("#send:not([disabled])").waitFor({ timeout: 20000 });
 };
 
 try {
@@ -40,7 +41,7 @@ try {
   // Start a fresh one from it: nothing of the old log may remain.
   await page.fill("#new-name", "fresh");
   await page.click("#new-form button");
-  await page.waitForFunction(() => document.querySelector("#title").textContent === "fresh");
+  await page.locator("#title", { hasText: /^fresh$/ }).waitFor();
   check("fresh conversation: no error", await page.isHidden("#error"), await text("#error"));
   check("fresh conversation: log cleared", (await text("#log")).trim() === "", await text("#log"));
   check("fresh conversation: no Older", await page.isHidden("#older"));
@@ -53,14 +54,14 @@ try {
     await page.locator("#session-list button").first().isDisabled() && await page.isDisabled("#new-name"));
   await page.waitForTimeout(600);
   await page.click("#stop");
-  await page.waitForFunction(() => /status: cancelled/.test(document.querySelector("#log").innerText), null, { timeout: 20000 });
-  await page.waitForFunction(() => !document.querySelector("#send").disabled);
+  await page.locator("#log", { hasText: "status: cancelled" }).waitFor({ timeout: 20000 });
+  await page.locator("#send:not([disabled])").waitFor();
   check("switching unlocked afterwards", await page.locator("#session-list button").first().isEnabled());
 
   // Back to the prior conversation: its history, not the fresh one's.
   await page.locator("#session-list button", { hasText: "research" }).click();
-  await page.waitForFunction(() => document.querySelector("#title").textContent === "research");
-  await page.waitForFunction(() => document.querySelector("#log").innerText.includes("ECHO: first"));
+  await page.locator("#title", { hasText: /^research$/ }).waitFor();
+  await page.locator("#log", { hasText: "ECHO: first" }).waitFor();
   check("history belongs to the opened conversation", !(await text("#log")).includes("slow work"));
 
   // Accessible names and a narrow layout.
