@@ -46,8 +46,7 @@ and a 1024 output cap in the direct check only.
 | junos-export | codex | pass | 1 | 10460 / 231 | 8448 | 2 |
 
 7 of 8 passed. The Claude `long` row is counted as a failure because the task required running
-`ls -l` once; the model wrote the right filename without using the tool (it is guessable from the
-prompt's naming pattern), so the measurement of tool-output cost is missing for that cell.
+`ls -l` once; the model returned the expected filename without using the tool (I did not establish why), so the measurement of tool-output cost is missing for that cell.
 Direct recall passed with the same procedure: Claude 1503 in / 24 out, 0 tools; Codex 4674 in /
 18 out, 0 tools, one history turn included, exact marker returned.
 
