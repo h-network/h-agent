@@ -191,3 +191,10 @@ test("network outage covers both the stream and the following status request", a
   assert.equal(calls.filter(c => c.method === "POST").length, 1);
   assert.equal(calls.at(-1).path, `/api/v1/runs/${id}/events?after=3`);
 });
+
+test("an interrupted partial frame does not advance the replay cursor", async t => {
+  const { client, calls } = setup(t, sse(first + 'id: 4\ndata: {"run_'), json(pending), sse(claude));
+  const events = await collect(client.run(id).stream());
+  assert.deepEqual(events.map(e => e.sequence), [1,2,3,4,5,6,7]);
+  assert.ok(calls.at(-1).path.endsWith("?after=3"));
+});

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 export type Provider = "claude" | "codex" | "agy" | "grok";
+export type Effort = "" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
 export interface Options { signal?: AbortSignal }
 export interface Turn {
   provider: Provider;
   prompt: string;
   model?: string;
-  effort?: string;
+  effort?: Effort;
   profile?: string;
   account?: string;
   history_turns?: number;
@@ -46,7 +47,7 @@ export type Result = Envelope & {
   usage_is_incomplete?: boolean;
 } & (
   | { type: "run.completed"; status: "completed"; response: string }
-  | { type: "run.failed"; status: "failed"; error: JobError; response?: string; vendor_status?: string }
+  | { type: "run.failed"; status: "failed"; error: JobError; response?: string; vendor_status?: "completed" }
   | { type: "run.cancelled"; status: "cancelled" }
 );
 export interface Snapshot {
@@ -61,16 +62,16 @@ export type RunEvent = Result | (Envelope & (
 ));
 export interface Gap { type: "gap"; run_id: string; after: number }
 export type StreamEvent = RunEvent | Gap;
-interface Limit<T> { default: T; max: T }
+interface Limit { default: number | null; max: number | null }
 export interface ProviderInfo {
   installed: boolean;
   available: boolean;
   reason?: "not_installed" | "local_unsupported";
   streaming: "delta+message" | "delta" | "message";
-  efforts: string[];
+  efforts: Effort[];
   model: { fixed: string } | {
     allowed: string[] | null;
-    preferences: { model: string; effort?: string }[];
+    preferences: { model: string; effort?: Effort }[];
     entitlement: "unverified";
   };
   accounts: { name: string; state: "prepared" | "missing" }[];
@@ -80,7 +81,7 @@ export interface Capabilities {
   mode: "hosted" | "local";
   limits: {
     prompt_bytes: number;
-    history: { turns: Limit<number>; budget_bytes: Limit<number>; age_seconds: Limit<number | null> };
+    history: { turns: Limit; budget_bytes: Limit; age_seconds: Limit };
   };
   providers: Record<Provider, ProviderInfo>;
 }
