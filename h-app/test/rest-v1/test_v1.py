@@ -394,6 +394,100 @@ class V1Grants(V1Gate, ServiceCase):
         self.assertNotIn("home", json.dumps(alpha["accounts"]))
 
 
+ACCOUNT_GRANTS = {"scopes": {
+    "alpha": {"claude": {"accounts": ["work", "spare"], "profiles": ["quick", "undefined"]},
+              "codex": {"accounts": ["work"]}}}}
+
+
+class V1AccountsAndProfiles(V1Gate, ServiceCase):
+    """Granted account and profile selection against the installed launcher (fake claude login check)."""
+    base = V1
+    env = {"H_AGENT_SERVE_GRANTS": json.dumps(ACCOUNT_GRANTS)}
+
+    @classmethod
+    def prepare(cls, svc):
+        (svc.home / ".claude-work").mkdir(mode=0o700)
+        (svc.home / ".codex-work").mkdir(mode=0o700)
+        config = svc.home / ".config/h-agent"
+        config.mkdir(parents=True)
+        (config / "profiles.json").write_text(json.dumps(
+            {"profiles": {"quick": {"history_turns": 0, "effort": "medium", "mcp_servers": []}}}))
+
+    def launch(self, marker):
+        rows = [r for r in self.svc.launches() if marker in r["stdin"]]
+        self.assertEqual(len(rows), 1, f"{marker}: {len(rows)} launches")
+        return rows[0]
+
+    def test_capabilities_list_granted_accounts_and_profiles_with_state(self):
+        claude = self.svc.request("a1", "GET", "/api/capabilities").json["providers"]["claude"]
+        self.assertEqual({a["name"]: a["state"] for a in claude["accounts"]}, {"work": "prepared", "spare": "missing"})
+        self.assertEqual([p["name"] for p in claude["profiles"]], ["quick"])
+        self.assertEqual(claude["profiles"][0]["history"]["turns"], 0)
+        self.assertEqual(self.svc.request("b1", "GET", "/api/capabilities").json["providers"]["claude"]["accounts"], [])
+        self.assertNotIn(str(self.svc.home), json.dumps(claude))
+
+    def test_default_launch_inherits_no_account_or_profile(self):
+        self.svc.run("a1", "claude", self.conv("acc"), "mark-default")
+        env = self.launch("mark-default")["env"]
+        for name in ("AGENT_ACCOUNT", "CLAUDE_CONFIG_DIR", "AGENT_PROFILE"):
+            self.assertNotIn(name, env)
+
+    def test_granted_account_and_profile_reach_the_launch(self):
+        before = len(self.svc.launches())
+        run = self.svc.run("a1", "claude", self.conv("acc"), "mark-granted", account="work", profile="quick")
+        self.assertEqual(run["status"], "completed", run)
+        row = self.launch("mark-granted")
+        self.assertEqual(row["env"]["AGENT_ACCOUNT"], "work")
+        self.assertEqual(row["env"]["AGENT_PROFILE"], "quick")
+        self.assertTrue(row["env"]["CLAUDE_CONFIG_DIR"].endswith("/.claude-work"))
+        self.assertEqual(len(self.svc.launches()) - before, 1, "the login check must not count as inference")
+        self.assertIn("medium", row["argv"], "the profile's effort did not reach the CLI")
+        # The profile's history limit (0 turns) governs recall for this job only.
+        name = self.conv("prof")
+        self.svc.run("a1", "claude", name, "first [[say=one]]")
+        zero = self.svc.run("a1", "claude", name, "second", profile="quick")
+        self.assertEqual(zero["result"]["history_turns_included"], 0)
+        full = self.svc.run("a1", "claude", name, "third")
+        self.assertEqual(full["result"]["history_turns_included"], 2)
+        self.assertEqual(len(self.svc.stored("alpha", name)), 3)
+
+    def test_two_simultaneous_jobs_do_not_share_selection(self):
+        name_a, name_b = self.conv("par"), self.conv("par")
+        a = self.svc.submit("a1", "claude", name_a, "[[slow=1]] mark-sim-a", account="work", profile="quick")
+        b = self.svc.submit("a2", "claude", name_b, "[[slow=1]] mark-sim-b")
+        c = self.svc.submit("a1", "codex", self.conv("par"), "[[slow=1]] mark-sim-c", account="work")
+        for who, res in (("a1", a), ("a2", b), ("a1", c)):
+            self.assertEqual(res.status, 202, res.raw)
+            self.assertEqual(self.svc.wait(who, res.json["run_id"], timeout=20)["status"], "completed")
+        env_a, env_b, env_c = (self.launch(f"mark-sim-{k}")["env"] for k in "abc")
+        self.assertEqual((env_a["AGENT_ACCOUNT"], env_a["AGENT_PROFILE"]), ("work", "quick"))
+        self.assertNotIn("AGENT_ACCOUNT", env_b)
+        self.assertNotIn("AGENT_PROFILE", env_b)
+        self.assertEqual(env_c["AGENT_ACCOUNT"], "work")
+        self.assertTrue(env_c["CODEX_HOME"].endswith("/.codex-work") or "CODEX_HOME" not in env_c, env_c)
+        self.assertNotIn("AGENT_PROFILE", env_c)
+
+    def test_ungranted_unprepared_and_undefined_selections_launch_nothing(self):
+        before = len(self.svc.launches())
+        cases = [("a1", "claude", dict(account="other"), 403), ("a1", "claude", dict(profile="other"), 403),
+                 ("a1", "claude", dict(account="spare"), 409), ("a1", "claude", dict(profile="undefined"), 409),
+                 ("a1", "grok", dict(account="work"), 403), ("a1", "agy", dict(account="work"), 403),
+                 ("b1", "claude", dict(account="work"), 403), ("b1", "claude", dict(profile="quick"), 403)]
+        for who, provider, extra, status in cases:
+            res = self.svc.submit(who, provider, self.conv("no"), "hi", **extra)
+            self.assertEqual(res.status, status, (who, provider, extra, res.raw))
+        self.assertEqual(len(self.svc.launches()), before)
+
+    def test_explicit_empty_effort_delegates_to_the_cli_but_omitted_uses_the_default(self):
+        self.svc.run("a1", "grok", self.conv("eff"), "mark-omitted")
+        self.svc.run("a1", "grok", self.conv("eff"), "mark-empty", effort="")
+        omitted, empty = self.launch("mark-omitted"), self.launch("mark-empty")
+        self.assertIn("--reasoning-effort", omitted["argv"])
+        self.assertNotIn("--reasoning-effort", empty["argv"])
+        self.assertEqual(empty["env"].get("AGENT_EFFORT"), "")
+        self.assertNotEqual(omitted["env"].get("AGENT_EFFORT"), "")
+
+
 class V1GrantConfiguration(unittest.TestCase):
     def test_both_grant_sources_fail_startup(self):
         svc = Service(extra_env={"H_AGENT_SERVE_GRANTS": json.dumps(GRANTS),

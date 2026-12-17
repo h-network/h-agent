@@ -259,11 +259,16 @@ class ServiceCase(unittest.TestCase):
         installed()
         cls.svc = Service(extra_env=cls.env)
         cls.svc.base = cls.base
+        cls.prepare(cls.svc)
         cls.svc.start()
 
     @classmethod
     def tearDownClass(cls):
         cls.svc.close()
+
+    @classmethod
+    def prepare(cls, svc):
+        """Hook: create files under the private HOME before the service starts."""
 
     def conv(self, label="c"):
         return f"{label}-{secrets.token_hex(4)}"
