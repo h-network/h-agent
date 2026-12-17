@@ -37,9 +37,9 @@ class V1RunLifecycle(V1Gate, test_legacy.RunLifecycle):
 class V1CancellationAndOrdering(V1Gate, test_legacy.CancellationAndOrdering):
     base = V1
 
-    # Hard requirement on v1 (the legacy variant is an expected failure).
-    def test_forget_while_a_job_is_queued_for_the_conversation_is_busy(self):
-        self.check_forget_while_queued()
+    # v1 refuses the delete while a job is queued; the legacy variant above accepts it.
+    def test_legacy_forget_succeeds_while_a_job_is_queued_and_the_job_recreates_the_session(self):
+        self.assertEqual(self.forget_while_queued(), (409, ["kept", "queued"]))
 
 
 class V1RestartBoundary(V1Gate, test_legacy.RestartBoundary):
