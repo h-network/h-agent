@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Run only through record.sh, with disposable files, history and install prefix.
 set -euo pipefail
-[[ -f ../.demo && "$HOME" == "$PWD/../home" && ! -e "$HOME/.h-agent" ]] || {
+[[ -f ../.demo && "$HOME" == "$PWD/../home" && ! -e "$HOME/.h-agent" && "$PWD" == */project ]] || {
     echo 'Start the isolated demo with examples/terminal/record.sh.' >&2
     exit 1
 }
@@ -59,43 +59,49 @@ step install 'Install from the checkout. The CLIs are already here.' \
 [[ $(command -v h-agent) == "$HOME/.local/bin/h-agent" ]]
 sleep 1
 
-chapter routes 'BGP   /   Codex'
-step bgp 'Why is the ERP route hidden?' \
-    'h-agent run codex --session bgp < bgp-incident.txt'
+chapter incident 'erp   /   Claude Code'
+step diagnose 'Start one investigation with the router snapshots.' \
+    'h-agent run claude --session erp < incident.txt'
 sleep 5
 
-chapter internal 'OSPF   /   Claude Code'
-step ospf 'What changed during maintenance?' \
-    'h-agent run claude --session ospf < ospf-incident.txt'
-sleep 5
-
-chapter extract 'OSPF   /   Claude Code'
-step note 'Save one finding to a file.' \
-    'h-agent run claude --session ospf \
-    "Which OSPF advertisement stopped, and why? One sentence." \
-    > finding.txt'
-# Stop the recording if the lab answer resembles a transcript or includes
-# the change ID. For real data, review the entire finding before sharing.
-[[ -s finding.txt && $(wc -c < finding.txt) -le 350 ]]
-! grep -Eq 'CHG-4817|ops@|ge-0/0/0|10\.0\.7\.1' finding.txt || exit 1
-step read 'Read exactly what the other agent will receive.' 'cat finding.txt'
+# The only copy of the input in the disposable project goes away here.
+# Follow-up prompts never attach the incident or read another CLI's output.
+rm -- incident.txt
+chapter prefix 'erp   /   Claude Code'
+step prefix 'Make the most recent exchange just about the prefix.' \
+    'h-agent run claude --session erp \
+    "Give only the missing prefix in CIDR format."'
 sleep 4
 
-chapter connect 'BGP   /   Codex'
-step handoff 'Give the BGP conversation only that finding.' \
-    'h-agent run codex --session bgp < finding.txt'
-sleep 6
+# Keep the CLI, session and question identical. Only the recall limit changes.
+recall() {
+    local turns=$1 question
+    question='From this chat only, give the missing IPv4 prefix
+    and change ID. Use UNKNOWN for each missing value.
+    One line. No tools.'
+    chapter "recall-$turns" 'erp   /   Codex'
+    step "ask-$turns" "$2" \
+        "h-agent run codex --session erp --history-turns $turns \\
+    \"$question\""
+    sleep 4
+}
+recall 1 'Give Codex the last exchange with Claude.'
+recall 0 'Ask the same question with no prior exchanges.'
+recall 4 'Include all four exchanges, back to the original report.'
 
-chapter report 'BGP   /   Grok Build'
-step brief 'Switch assistants. Keep the BGP conversation.' \
-    'h-agent run grok --session bgp \
-    "Brief managers on ERP. No jargon. Fix pending. 25 words."'
+chapter repair 'erp   /   Grok Build'
+step fix 'Ask a third assistant to use the whole investigation.' \
+    'h-agent run grok --session erp --history-turns 5 \
+    "Based on this chat, how do we restore ERP?
+    Reset BGP? 25 words, no tools."'
 sleep 5
 
-chapter memory 'Choose what to keep'
-step list 'Two named conversations.' 'h-agent session list'
-step forget 'Remove the local OSPF chat.' 'h-agent session forget ospf'
-step kept 'The BGP conversation still holds the shared finding.' 'h-agent session list'
-[[ $(h-agent session list) == bgp ]]
+chapter memory 'Local history'
+step list 'One saved chat across all three assistants.' 'h-agent session list'
+[[ $(h-agent session list) == erp ]]
+step forget 'Remove this local conversation when you are done.' \
+    'h-agent session forget erp'
+step verify 'Check that the list is empty.' 'h-agent session list'
+[[ -z $(h-agent session list) ]]
 cue end
 sleep 1
