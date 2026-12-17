@@ -114,6 +114,13 @@ status=0; bash -c ". '$root/h-agent-local-grok.sh'; ha_exec_local_grok x" 2>/dev
 test "$status" = 3 || fail 'ran without ha_local_grok'
 test "$(leftovers)" = 0 || fail 'rejected input created state'
 
+for arg in --continue --resume=session-1 --fork-session; do
+    status=0
+    AGENT_PROVIDER_URL=http://h:1 AGENT_PROVIDER_MODEL=m "$root/h-agent" grok "$arg" 2>"$tmp/err" || status=$?
+    test "$status" = 3 || fail 'accepted local native resume'
+    grep -Fq -- '--session NAME' "$tmp/err"
+done
+
 # stdin, stdout, stderr and the exit status pass through.
 status=0
 printf 'piped in\n' | FAKE_MODE=stdin launch http://h:1 m >"$tmp/stdout" 2>"$tmp/stderr" || status=$?
@@ -124,7 +131,7 @@ test "$(leftovers)" = 0 || fail 'home left after run'
 
 # TERM reaches grok and the home is removed.
 rm -f "$tmp/out/ready" "$tmp/out/signal"
-FAKE_MODE=wait launch_bg http://h:1 m &
+FAKE_MODE='wait' launch_bg http://h:1 m &
 pid=$!
 for _ in $(seq 100); do [ -e "$tmp/out/ready" ] && break; sleep 0.05; done
 test -e "$tmp/out/ready" || fail 'fake grok did not start'

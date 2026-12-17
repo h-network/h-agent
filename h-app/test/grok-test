@@ -84,8 +84,8 @@ AGENT_CLI=grok agent fork session-1 -p "follow up"
 expect_argv --always-approve --reasoning-effort high "${headless[@]}" --resume session-1 --fork-session -p "follow up"
 status=0
 AGENT_PROVIDER_URL=http://localhost agent grok 2>"$tmp/error" || status=$?
-test "$status" = 3 || fail 'ignored Claude-only provider'
-test ! -s "$HOME/argv" || fail 'launched Grok despite Claude-only provider'
+test "$status" = 3 || fail 'accepted local Grok without a served model'
+test ! -s "$HOME/argv" || fail 'launched Grok without a served model'
 
 agent mcp add docs --url https://example.invalid/mcp --token-file "$tmp/token" >/dev/null
 agent mcp add local --env K=a=b -- example --flag "two words" >/dev/null

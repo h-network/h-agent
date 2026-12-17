@@ -140,6 +140,20 @@ for v in claude codex agy grok; do
     ok "run $v: missing terminal record or nonzero exit yields one run.failed and a nonzero status"
 done
 
+for v in claude codex grok; do
+    reset_log
+    out=$(AGENT_PROVIDER_URL=http://localhost:11434/v1/ AGENT_PROVIDER_MODEL=qwen3:8b \
+        h-agent run "$v" --json 'say hi' 2>"$tmp/err") || fail "installed local $v" "$(cat "$tmp/err")"
+    jq -e --arg v "$v" '.provider==$v and .status=="completed" and .response=="fake answer"' \
+        <<<"$out" >/dev/null || fail "local $v result" "$out"
+    ok "installed $v accepts the shared local endpoint settings"
+done
+reset_log
+if AGENT_PROVIDER_URL=http://localhost:11434 AGENT_PROVIDER_MODEL=qwen3:8b \
+    h-agent run agy --json 'say hi' >"$tmp/out" 2>"$tmp/err"; then fail 'local agy accepted'; fi
+[ ! -s "$FAKE_CLI_LOG" ] || fail 'local agy launched the vendor'
+ok 'unsupported local agy fails before launch'
+
 # Vendor-declared failure keeps native usage.
 status=0
 out=$(FAKE_SCENARIO=vendor-error h-agent run codex --stream "say hi" 2>/dev/null) || status=$?

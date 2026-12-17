@@ -67,7 +67,7 @@ and the OS user remain shared. Account selection is not a security boundary.
   including Claude OAuth or API keys, Codex/OpenAI API keys and Grok's
   alternate auth path, provider command or configuration overlay. Callers
   intentionally managing those settings can omit `AGENT_ACCOUNT`.
-- Local Claude inference uses `AGENT_PROVIDER_URL` and `AGENT_PROVIDER_MODEL`.
+- [Local inference](../README.md#local-inference-with-vllm-or-ollama) for Claude Code, Codex and Grok Build uses `AGENT_PROVIDER_URL` and `AGENT_PROVIDER_MODEL`.
   Omit the named account and model override. This path skips the vendor
   login check and ignores configured vendor model pairs.
 - Selection errors exit with 2 for invalid configuration or 3 for unavailable
