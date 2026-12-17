@@ -1,33 +1,48 @@
 <div align="center">
 
-<img src="assets/banner.png" alt="H-AGENT" width="760">
+# h-agent
 
-<br/>
+**One command line for Claude Code, Codex, agy and [Grok Build](https://github.com/xai-org/grok-build).**
 
 [![CI](https://github.com/h-network/h-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/h-network/h-agent/actions/workflows/ci.yml)
 [![License: PolyForm Noncommercial 1.0.0](assets/badges/license.svg)](LICENSE)
 ![Agents: claude codex agy grok](assets/badges/agents.svg)
 ![Runtime: Bash 4+](assets/badges/bash.svg)
 
+[Install](#install) · [Usage](#use) · [Local inference](#local-inference-with-vllm-or-ollama) · [REST API](api/v1/README.md) · [TypeScript SDK](sdk/README.md) · [Web demo](examples/web/README.md)
+
+[![A live h-agent install and a session shared by Claude Code, Codex and Grok Build. The last turn recalls both earlier replies.](assets/demo/poc.gif)](assets/demo/poc.mp4?raw=true)
+
+**31 seconds** · [MP4](assets/demo/poc.mp4?raw=true) · [Original cast](assets/demo/poc.cast) · [Transcript](examples/terminal/README.md#transcript) · [Record your own](examples/terminal/README.md#record-your-own)
+
 </div>
 
-# h-agent
+## One session, three CLIs
 
-`h-agent` gives Claude Code, Codex, agy and [Grok Build](https://github.com/xai-org/grok-build)
-one command line. Launch the native CLI, [run a single turn](docs/run.md),
-[continue a local session](docs/sessions.md) or
-[serve authenticated HTTP jobs](docs/middleware.md).
-Applications can use the [REST v1 contract](api/v1/README.md) directly or
-the [TypeScript SDK](sdk/README.md) for Node.js and browsers. The optional
-[web example](examples/web/README.md) shows streaming, Stop and conversation
-handoff. The launcher and service run without Node.js.
-The defaults keep a small shell-based tool set. A named profile can opt into
-more tools. Accounts select logins independently of profiles.
-Use [local inference](#local-inference-with-vllm-or-ollama) with Claude Code, Codex or Grok Build.
+Claude Code picked `Titan`. Codex turned it into `titan.test`. Grok Build returned
+`https://titan.test/health`. All three used the same 35B model on a
+[local vLLM server](#local-inference-with-vllm-or-ollama).
 
-The wrapper is standalone: it does not create a user, change identity, or
-assume a particular username or home path. The selected CLI runs as the caller
-and inherits that caller's `HOME` and configuration files.
+```sh
+h-agent run claude --session ops "Pick one moon. Reply with its name only."
+h-agent run codex --session ops "Make it a .test hostname. Hostname only."
+h-agent run grok --session ops --json 'Its HTTPS URL for /health? URL only.' |
+  jq '{provider, history_turns_included, response}'
+```
+
+The last prompt never mentions Titan. In the recording, `history_turns_included`
+is `2` because h-agent passed both earlier exchanges to Grok.
+[Named sessions](docs/sessions.md) keep a local record and send only recent
+text within your limits. Omit `--session` for a [standalone turn](docs/run.md).
+
+Launch any CLI interactively with `h-agent claude`, `h-agent codex`, `h-agent agy`
+or `h-agent grok`. It runs as you, with your home directory and configuration.
+[Accounts and profiles](#accounts-and-tuning-profiles) let you choose a login
+and tune the default shell tools independently.
+
+Building an app? [`h-agent serve`](docs/middleware.md) streams authenticated
+jobs over HTTP. The [TypeScript SDK](sdk/README.md) works in Node.js and
+browsers. The launcher and service run without Node.js.
 
 > **New here?** The [**Quickstart**](https://github.com/h-network/h-agent/wiki)
 > walks through install → first run → reading the command log.
