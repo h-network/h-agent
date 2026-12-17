@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Copyright 2026 h-network
+set -euo pipefail
+
+if [[ ${1:-} != --isolated ]]; then
+    exec env -i PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" bash "$0" --isolated
+fi
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export HOME=$tmp CODEX_HOME=$tmp/.codex
+cd "$HOME"
+# shellcheck source=h-app/h-agent-local-codex.sh
+source "$root/h-agent-local-codex.sh"
+
+url='http://127.0.0.1:11434/proxy'
+AGENT_PROVIDER_MODEL='example:8b'
+model=previous
+flags=(--color never)
+reject() {
+    local rc=0
+    ha_local_codex "$@" 2>"$tmp/error" || rc=$?
+    [[ $rc == 3 && $model == previous && ${#flags[@]} == 2 ]]
+    grep -q AGENT_PROVIDER_URL "$tmp/error"
+    ! grep -q private-fixture "$tmp/error" || exit 1
+}
+reject --oss
+reject exec --local-provider ollama
+reject --local-provider=lmstudio
+reject --remote ws://127.0.0.1
+reject -pnative
+reject --profile=native
+reject -c 'model_provider="private-fixture"'
+reject exec --config ' model_provider = "private-fixture"'
+reject --config='model_providers={}'
+reject '-cmodel_providers.other.base_url="private-fixture"'
+reject '-c=oss_provider=ollama'
+reject -c '"model_provider"="other"'
+reject -c 'profile="other"'
+reject -c 'model="other"'
+reject --config 'openai_base_url="private-fixture"'
+reject --enable enable_request_compression
+reject -c features.enable_request_compression=true
+
+export OPENAI_API_KEY=fake CODEX_API_KEY=fake OPENAI_BASE_URL=http://invalid
+ha_local_codex exec --json -c 'model_reasoning_effort="high"' --config=features.goals=false \
+    --sandbox read-only -- --oss -c model_provider=literal
+[[ $model == "$AGENT_PROVIDER_MODEL" && ${flags[0]} == --color && ${flags[1]} == never ]]
+[[ ! -v OPENAI_API_KEY && ! -v CODEX_API_KEY && ! -v OPENAI_BASE_URL ]]
+[[ ${flags[2]} == -c && ${flags[4]} == -c ]]
+provider=${flags[3]#model_provider=}
+provider=${provider//\"/}
+[[ $provider == h_agent_local_* && ${flags[5]} == "model_providers.$provider={"* ]]
+[[ ${flags[5]} == *'base_url="http://127.0.0.1:11434/proxy/v1"'* ]]
+[[ ${flags[5]} == *'wire_api="responses"'* && ${flags[5]} == *requires_openai_auth=false* ]]
+[[ ${flags[5]} != *env_key* && ${flags[5]} != *bearer_token* ]]
+for setting in features.enable_request_compression features.api_key_model_discovery \
+    check_for_update_on_startup analytics.enabled feedback.enabled; do
+    [[ " ${flags[*]} " == *" -c $setting=false "* ]]
+done
+
+flags=()
+url='http://localhost:8000/path"with\quotes'
+AGENT_PROVIDER_TOKEN=private-fixture
+ha_local_codex
+[[ ${flags[3]} == *'base_url="http://localhost:8000/path\"with\\quotes/v1"'* ]]
+[[ ${flags[3]} == *'env_key="AGENT_PROVIDER_TOKEN"'* ]]
+[[ ${flags[*]} != *private-fixture* ]]
+bash -c '[[ -n ${AGENT_PROVIDER_TOKEN:-} ]]'
+[[ ! -e $CODEX_HOME ]]
+echo 'ok - Codex local Responses provider, token handling, native conflicts and passthrough'
