@@ -22,15 +22,23 @@
 # inherit it. The home is removed on exit and on TERM, HUP or INT. ha_local_grok
 # replaces any EXIT trap.
 #
-# The home also holds the sessions, so --continue and --resume only see
-# sessions from the same run.
+# Native session history is temporary. Use h-agent run grok --session NAME
+# for cross-launch continuity.
 
 ha_local_grok_alias=h-local
-ha_local_grok_id=
 ha_local_grok_home=
 ha_local_grok_pid=
 
 ha_local_grok() {
+    local arg
+    for arg in "$@"; do
+        case "$arg" in
+            --) break ;;
+            --continue|-c|--resume|--resume=*|-r|--fork-session)
+                echo 'error: local Grok has a temporary home. Use h-agent run grok --session NAME for continuity.' >&2
+                return 3 ;;
+        esac
+    done
     local raw=${url:-${AGENT_PROVIDER_URL:-}} id=${AGENT_PROVIDER_MODEL:-}
     if [ -z "$raw" ] || [ -z "$id" ]; then
         echo 'error: a local Grok run needs AGENT_PROVIDER_URL and AGENT_PROVIDER_MODEL' >&2
@@ -85,7 +93,8 @@ TOML
         GROK_CLI_CHAT_PROXY_BASE_URL GROK_CONFIG GROK_CONFIG_PATH \
         GROK_AUTH_PROVIDER_COMMAND GROK_AUTH_PROVIDER_LABEL GROK_AUTH_TOKEN_TTL \
         GROK_OIDC_ISSUER GROK_OIDC_CLIENT_ID GROK_DEPLOYMENT_KEY
-    ha_local_grok_id=$id
+    # The shared launcher appends --model.
+    # shellcheck disable=SC2034
     model=$ha_local_grok_alias
     url=$raw
 }
@@ -100,7 +109,8 @@ ha_local_grok_cleanup() {
     case "$ha_local_grok_home" in
         */h-agent-grok.??????*) rm -rf -- "$ha_local_grok_home" ;;
     esac
-    ha_local_grok_home= ha_local_grok_pid=
+    ha_local_grok_home=''
+    ha_local_grok_pid=''
 }
 
 ha_exec_local_grok() {

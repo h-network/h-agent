@@ -9,6 +9,7 @@ cat >"$tmp/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 set -u
 printf '%s\n' "$*" >>"$TEST_PROBE_LOG"
+cat >>"$TEST_PROBE_LOG.headers"
 args=" $* "
 case "$args" in
     *'/v1/models '*)
@@ -20,13 +21,20 @@ case "$args" in
         [ "${TEST_PROBE_CASE:-success}" = listfail ] && exit 22
         printf '{"models":[{"name":"ollama-model"}]}'
         ;;
-    *'/v1/messages '*)
+    *'/v1/messages '*|*'/v1/responses '*|*'/v1/chat/completions '*)
         output=''
         while [ "$#" -gt 0 ]; do
             if [ "$1" = -o ]; then output=$2; shift 2; else shift; fi
         done
         case "${TEST_PROBE_CASE:-success}" in
-            success|ollama) printf '{"type":"message"}' >"$output"; printf 200 ;;
+            success|ollama)
+                case "$args" in
+                    *'/v1/responses '*) printf '{"object":"response","status":"completed"}' ;;
+                    *'/v1/chat/completions '*) printf '{"choices":[{"message":{"role":"assistant"}}]}' ;;
+                    *) printf '{"type":"message"}' ;;
+                esac >"$output"
+                printf 200 ;;
+            wrong) printf '{"type":"message"}' >"$output"; printf 200 ;;
             timeout) exit 28 ;;
             missing) printf '{"error":"missing"}' >"$output"; printf 404 ;;
             invalid) printf '{"type":"error"}' >"$output"; printf 500 ;;
@@ -47,9 +55,22 @@ assert_has "$output" 'USABLE by claude (model: served-model)'
 assert_has "$output" 'export AGENT_PROVIDER_URL=http://localhost:8000'
 assert_has "$output" 'export AGENT_PROVIDER_MODEL=served-model'
 grep -Fq -- '--max-time 10 http://localhost:8000/v1/models' "$TEST_PROBE_LOG"
-grep -Fq -- 'anthropic-version: 2023-06-01' "$TEST_PROBE_LOG"
-grep -Fq -- 'x-api-key: secret' "$TEST_PROBE_LOG"
+grep -Fq -- 'anthropic-version: 2023-06-01' "$TEST_PROBE_LOG.headers"
+grep -Fq -- 'x-api-key: secret' "$TEST_PROBE_LOG.headers"
+grep -Fq -- 'Authorization: Bearer secret' "$TEST_PROBE_LOG.headers"
+if grep -Fq secret "$TEST_PROBE_LOG" || [[ $output == *secret* ]]; then fail 'token exposed'; fi
 grep -Fq -- '"model":"served-model"' "$TEST_PROBE_LOG"
+
+for vendor in codex grok; do
+    output=$("$root/h-agent" probeProvider --cli "$vendor" http://localhost:8000/v1)
+    assert_has "$output" "USABLE by $vendor (model: served-model)"
+    if TEST_PROBE_CASE=wrong "$root/h-agent" probeProvider --cli "$vendor" http://localhost:8000 \
+        >/dev/null 2>&1; then fail "accepted the wrong protocol for $vendor"; fi
+done
+grep -Fq -- '/v1/responses ' "$TEST_PROBE_LOG"
+grep -Fq -- '"max_output_tokens":16' "$TEST_PROBE_LOG"
+grep -Fq -- '/v1/chat/completions ' "$TEST_PROBE_LOG"
+if "$root/h-agent" probeProvider --cli agy http://localhost >/dev/null 2>&1; then fail 'accepted agy'; fi
 
 output=$(TEST_PROBE_CASE=ollama "$root/h-agent" probe-provider http://localhost:8000)
 assert_has "$output" 'serves (from /api/tags):'

@@ -19,6 +19,7 @@ one command line. Launch the native CLI, [run a single turn](docs/run.md),
 [serve authenticated HTTP jobs](docs/middleware.md).
 The defaults keep a small shell-based tool set. A named profile can opt into
 more tools. Accounts select logins independently of profiles.
+Use [local inference](#local-inference-with-vllm-or-ollama) with Claude Code, Codex or Grok Build.
 
 The wrapper is standalone: it does not create a user, change identity, or
 assume a particular username or home path. The selected CLI runs as the caller
@@ -183,13 +184,12 @@ any account and home directory:
   for Claude's native defaults.
 - `AGENT_IDLE_COMPACTION`: `0` (default) turns claude's idle compaction off for the launch, `1` leaves it on; passed via `--settings`, so it beats `settings.json`
 - `AGENT_EFFORT` sets reasoning effort for all four CLIs. It defaults to `high`. An empty value uses the CLI's default. Claude and agy take `--effort`, Codex takes a `-c model_reasoning_effort` override and Grok takes `--reasoning-effort`. Supported values depend on the selected model.
-- `AGENT_PROVIDER_URL`: local endpoint URL (Claude only)
+- `AGENT_PROVIDER_URL`: local endpoint URL for Claude Code, Codex or Grok Build
 - `AGENT_PROVIDER_MODEL`: model exposed by the endpoint
-- `AGENT_PROVIDER_SMALL_MODEL`: optional smaller model
+- `AGENT_PROVIDER_SMALL_MODEL`: optional smaller Claude model
 - `AGENT_PROVIDER_TOKEN`: optional endpoint token
 - `CLAUDE_CODE_MAX_OUTPUT_TOKENS` overrides the local Claude output budget
-  for `run` and `serve` (4,096 by default). Direct launches inherit Claude's
-  own setting.
+  (4,096 by default).
 - `AGENT_CAPTURE` enables logging by default. Set it to `0` to disable logging.
 - `AGENT_CAPTURE_FILE`: capture log path (default `~/.local/state/h-agent/commands.jsonl`)
 - `AGENT_NAME`: instance label recorded as `name` in each log entry (e.g. a framework's per-agent name)
@@ -241,8 +241,9 @@ doesn't support effort levels.
 
 `h-agent fork grok` uses `--continue --fork-session`. Supplying an ID
 uses `--resume ID --fork-session`. Grok keeps its own session files.
-The Claude-specific `AGENT_PROVIDER_URL` setting stops a Grok launch
-with exit code 3. Unset it and use Grok's own model configuration.
+Local inference uses a temporary Grok home that is removed on exit.
+Local Grok rejects native resume, continue and fork. Use
+`h-agent run grok --session NAME` to retain text across launches.
 Use `h-agent account prepare grok work` to prepare a named Grok home with
 capture hooks. Existing callers can still set `GROK_HOME` directly when
 `AGENT_ACCOUNT` is omitted.
@@ -326,30 +327,61 @@ the raw JSON Lines.
 Codex hook dispatch has been reported to be unreliable in some front-ends, so
 confirm commands actually appear in the log for your Codex version.
 
-### Probe a local provider
+### Local inference with vLLM or Ollama
 
-`h-agent probeProvider <url> [model-id]` checks that a local endpoint is
-actually usable by Claude Code. It discovers models from the OpenAI-compatible
-`/v1/models` route, falling back to Ollama's `/api/tags`, and then sends a real
-Anthropic-protocol request to `/v1/messages`. Passing a model ID verifies that
-the endpoint lists that exact model before probing it; otherwise the first
-discovered model is used.
-
-The probe distinguishes a cold-load timeout, a missing Anthropic route, and an
-HTTP response that is not an Anthropic message. On success it prints shell
-exports for `AGENT_PROVIDER_URL` and `AGENT_PROVIDER_MODEL` (and
-`AGENT_PROVIDER_TOKEN` when supplied). The command exits 0 when verified, 1
-when unusable, and 2 for invalid usage.
-
-The diagnostic requires `curl` and `jq`. Model listing uses a 10-second
-timeout. Set `PROBE_TIMEOUT` to change the message-probe timeout from its
-90-second default, and set `AGENT_PROVIDER_TOKEN` when the endpoint requires an
-API key:
+Set the URL and the exact model ID once. Choose the CLI on each call.
+For example, with `qwen3:8b` already served by Ollama, run
 
 ```sh
-PROBE_TIMEOUT=180 AGENT_PROVIDER_TOKEN=local-secret \
-  h-agent probeProvider http://localhost:8000/v1
+export AGENT_PROVIDER_URL=http://127.0.0.1:11434/v1
+export AGENT_PROVIDER_MODEL=qwen3:8b
+
+h-agent run claude "Explain this directory."
+h-agent run codex --json "Review the latest diff."
+h-agent run grok --session research "Summarize the README."
 ```
+
+For vLLM use its server root, for example `http://127.0.0.1:8000`, and its
+served model ID. Either root or trailing `/v1` works. Supply an optional
+`AGENT_PROVIDER_TOKEN` through the environment if the server requires one.
+Leave `AGENT_ACCOUNT`, `AGENT_MODEL` and native model overrides unset.
+The same settings work for direct launches and for the process running
+[`h-agent serve`](docs/middleware.md). Unset the provider settings to
+return to the normal vendor configuration.
+
+| CLI | Required HTTP route | How h-agent selects it |
+| --- | --- | --- |
+| Claude Code | `/v1/messages` | Anthropic-compatible endpoint and model settings |
+| Codex | `/v1/responses` | A per-launch Responses provider |
+| Grok Build | `/v1/chat/completions` | A private temporary Grok home |
+
+A server offering only Chat Completions supports the Grok route. Check the
+server version, model, streaming and tool support for the CLI you want.
+agy uses another protocol and rejects this local setting. h-agent never
+switches to a different CLI if a call fails. Local inference controls model
+requests. Native extensions, tools and MCP servers may have their own network
+access.
+
+Compare [measured CLI costs and accuracy](benchmarks/results/README.md)
+before choosing. The [December comparison](benchmarks/results/2026-12-17/README.md)
+covers code review, Linux, Junos, sessions and shell commands.
+
+#### Probe a local provider
+
+```sh
+h-agent probeProvider --cli codex "$AGENT_PROVIDER_URL" "$AGENT_PROVIDER_MODEL"
+```
+
+The probe lists models through `/v1/models` or Ollama's `/api/tags`, then sends a
+small request to the selected route. Without `--cli` it checks Claude. Without
+a model ID it checks the first listed model. Success prints the URL and model
+exports. The token stays out of the output and curl arguments. Exit status is
+0 for a matching response, 1 for an unusable endpoint and 2 for invalid usage.
+This requires `curl` and `jq`. Discovery allows 10 seconds per route. Set
+`PROBE_TIMEOUT` to change the 90-second generation timeout.
+
+To test the actual CLIs, run `python3 benchmarks/local_smoke.py` from a
+checkout with the two settings above. See the [live checks](benchmarks/README.md).
 
 ### Legacy account helpers
 
@@ -398,7 +430,7 @@ shellcheck h-app/h-agent h-app/h-agent-capture install.sh h-app/seedProfile \
     h-app/setupConfigDir h-app/h-agent-profile-lib.sh h-app/test/h-agent-test \
     h-app/test/grok-test h-app/test/h-agent-capture-test h-app/test/install-test \
     h-app/test/profile-test h-app/test/probe-provider-test h-app/seedAccount \
-    h-app/h-agent-tuning.sh h-app/test/accounts-test h-app/test/tuning-test
+    h-app/h-agent-tuning.sh h-app/h-agent-{lean,local}-*.sh h-app/test/{local-codex,local-grok,accounts,tuning}-test
 ```
 
 ## License
