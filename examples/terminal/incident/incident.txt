@@ -1,0 +1,44 @@
+After maintenance, BRANCH-01
+cannot reach the ERP application at 10.60.4.20. RR-01 is the route
+reflector. Its separate link to the edge is healthy. This is the only
+path to the ERP prefix. Selected Junos output follows.
+
+ops@BRANCH-01> show bgp neighbor 10.255.0.1 | match "Peer:|State:"
+Peer: 10.255.0.1+179 AS 64512 Local: 10.255.0.11+52134 AS 64512
+  Type: Internal    State: Established    Flags: <Sync>
+
+ops@BRANCH-01> show route 10.60.0.0/16 hidden extensive
+10.60.0.0/16 (1 entry, 0 announced)
+         BGP    Preference: 170/-101
+                Source: 10.255.0.1
+                Next hop type: Unusable
+                State: <Hidden Int Ext>
+                Protocol next hop: 10.255.0.7
+                Localpref: 100
+
+No other router advertises the loopback of EDGE-07. The
+branch has no covering route. These are selected Junos snapshots.
+
+ops@BRANCH-01> show ospf neighbor
+Address          Interface              State     ID               Pri  Dead
+10.0.1.1         ge-0/0/0.0             Full      10.255.0.2       128    36
+
+ops@EDGE-07> show ospf neighbor
+Address          Interface              State     ID               Pri  Dead
+10.0.7.1         ge-0/0/0.0             Full      10.255.0.2       128    38
+
+ops@EDGE-07> show configuration interfaces lo0 | display set
+set interfaces lo0 unit 0 family inet address 10.255.0.7/32
+
+CHG-4817 | EDGE-07 | committed change
+[edit protocols ospf area 0.0.0.0]
+-    interface lo0.0 {
+-        passive;
+-    }
+
+ops@BRANCH-01> show route 10.255.0.7/32 exact
+[no matching route]
+
+Use only this snapshot. In at most 35 words, identify the change ID,
+the missing loopback prefix and why ERP is unreachable despite healthy
+peers. Use plain language. No tools or commands.
