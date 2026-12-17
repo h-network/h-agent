@@ -29,8 +29,8 @@ document holds names only, never credentials.
 ```
 
 - A scope is a name from `H_AGENT_SERVE_TOKENS`. `"*"` applies to a scope
-  that has no entry of its own. A scope with an entry does not also inherit
-  `"*"`.
+  that has no entry of its own. A scope with an entry, even an empty `{}`,
+  does not also inherit `"*"`: an empty entry means no named grants.
 - Under each provider (`claude`, `codex`, `agy`, `grok`), `accounts` and
   `profiles` list the logical names a client may select. Absent or empty
   means none. Name `default` must be listed to be selectable. agy supports
@@ -75,6 +75,7 @@ All happen before any vendor starts. Bodies contain only the code.
 | 409 | `selector_unavailable` | The vendor CLI is not installed (versioned routes), the granted account home is not prepared, or the granted profile is missing or invalid in the operator's profile file. |
 | 409 | `selector_conflict` | A `model` or named `account` while the service uses local inference. The operator owns the local model and endpoint. |
 | 409 | `provider_unavailable` | agy while local inference is configured. |
+| 503 | `service_misconfigured` | `AGENT_PROVIDER_URL` is set without a usable `AGENT_PROVIDER_MODEL`. Discovery and versioned jobs return this fixed error. The service refuses to start in that state when the policy is loaded at startup. |
 
 The unversioned `/api` routes never accept `account` or `profile`. They keep
 reporting a local agy job or a local `model` override as a failed job. Model
@@ -110,7 +111,9 @@ or contacts a model, and it shows nothing about other scopes.
 - `streaming` states what the adapter emits: `delta+message` (Claude, Grok),
   `delta` (agy) or `message` (Codex).
 - `preferences` come from the profile file's top-level `vendors` entry, cut
-  down to pairs this scope could select. `entitlement` is always `unverified`.
+  down to pairs whose model is well formed, whose effort (when present) is
+  one this provider supports, and that this scope could select. Malformed
+  entries are dropped. `entitlement` is always `unverified`.
   Whether the vendor allows a model for the login is not checked.
 - Profile `history` values are the effective defaults for that profile after
   operator caps. A request can still raise them up to `limits.history.*.max`.
