@@ -346,14 +346,11 @@ class CancellationAndOrdering(ServiceCase):
         self.assertNotIn(name, self.svc.request("a1", "GET", "/api/sessions").json["sessions"])
         self.assertEqual(self.svc.run("a1", "codex", name, "x")["result"]["history_turns_included"], 0)
 
-    @unittest.expectedFailure
-    def test_forget_while_a_job_is_queued_for_the_conversation_is_busy(self):
-        self.check_forget_while_queued()
+    def forget_while_queued(self):
+        """Forget a conversation while a job for it still waits behind a full worker pool.
 
-    def check_forget_while_queued(self):
-        # Pending contract decision (h-agent-dev, 04:59): v1 DELETE must return 409 while any
-        # non-terminal job targets the scope/name. Legacy /api allows it when the job is still
-        # queued behind a full worker pool (it holds no conversation lock yet).
+        The queued job holds no conversation lock yet. Returns (forget status, stored responses
+        after every job finished)."""
         name = self.conv("race")
         self.svc.run("a1", "claude", name, "[[say=kept]]")
         blockers = [self.svc.submit("a1", "claude", self.conv("blk"), "[[slow=2]]").json["run_id"] for _ in range(4)]
@@ -362,7 +359,12 @@ class CancellationAndOrdering(ServiceCase):
         res = self.svc.request("a1", "DELETE", f"/api/sessions/{name}")
         for run_id in blockers + [queued]:
             self.svc.wait("a1", run_id, timeout=30)
-        self.assertEqual(res.status, 409, "forget succeeded while a job was queued for the conversation")
+        return res.status, [r["response"] for r in self.svc.stored("alpha", name)]
+
+    def test_legacy_forget_succeeds_while_a_job_is_queued_and_the_job_recreates_the_session(self):
+        # Documented current behaviour of the unversioned API (unchanged): the delete is accepted
+        # and the later job starts a new conversation holding only its own exchange. v1 refuses.
+        self.assertEqual(self.forget_while_queued(), (200, ["queued"]))
 
 
 class RestartBoundary(ServiceCase):
