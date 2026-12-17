@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// Every agent operation goes through the public SDK. Model text is shown with
+// textContent only. The token lives in one variable and is never stored.
+import { HAgent, HAgentError } from "/sdk/index.js";
+
+const $ = (id) => document.getElementById(id);
+let client = null;
+let session = null;
+let name = "";
+let caps = { providers: [] };
+let live = null; // the run being followed
+let before = null; // cursor for older history
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function showError(error) {
+  const box = $("error");
+  if (!error) { box.hidden = true; return; }
+  const code = error instanceof HAgentError ? error.code : "error";
+  const status = error.status ? ` (HTTP ${error.status})` : "";
+  box.textContent = `${code}${status}: ${error.message}`;
+  box.hidden = false;
+}
+
+// The capability payload shape is read here only (pending the contract revision).
+function providersOf(c) {
+  const list = Array.isArray(c?.providers) ? c.providers : Object.entries(c?.providers ?? {})
+    .map(([id, value]) => ({ id, ...value }));
+  return list.map((p) => ({ id: p.id ?? p.name, available: p.available ?? p.allowed ?? true,
+    models: p.models ?? [], efforts: p.efforts ?? p.effort ?? [] }))
+    .filter((p) => p.id);
+}
+function fill(select, values, blank) {
+  select.replaceChildren();
+  if (blank) select.append(new Option(blank, ""));
+  for (const v of values) {
+    const id = typeof v === "string" ? v : v.id ?? v.name;
+    select.append(new Option(id, id));
+  }
+  select.disabled = !values.length && !blank;
+}
+
+function applyProvider() {
+  const p = providersOf(caps).find((x) => x.id === $("provider").value);
+  fill($("model"), p?.models ?? [], "default model");
+  fill($("effort"), p?.efforts ?? [], "default effort");
+}
+
+function turn(kind, text) {
+  const box = el("div", "turn" + (kind === "draft" ? " draft" : ""));
+  box.append(el("div", "who", kind === "you" ? "you" : "agent"), el("pre", "text", text));
+  return box;
+}
+
+function addExchange(item, prepend) {
+  const pair = el("div");
+  pair.append(turn("you", item.prompt ?? ""), turn("agent", item.response ?? ""));
+  if (prepend) $("log").prepend(pair); else $("log").append(pair);
+}
+
+async function loadHistory(older) {
+  const page = await session.history({ limit: 10, ...(older ? { before } : {}) });
+  if (!older) $("log").replaceChildren();
+  // Pages are oldest first. Older pages go above, so prepend from the newest.
+  for (const item of older ? [...page.exchanges].reverse() : page.exchanges) addExchange(item, older);
+  before = page.has_more ? page.next_cursor : null;
+  $("older").hidden = !before;
+}
+
+async function refreshList() {
+  const names = await client.list();
+  const list = $("session-list");
+  list.replaceChildren();
+  for (const n of names) {
+    const li = el("li");
+    const button = el("button", "", n);
+    button.addEventListener("click", () => open(n).catch(showError));
+    li.append(button);
+    list.append(li);
+  }
+}
+
+async function open(n) {
+  showError(null);
+  name = n;
+  session = client.session(n);
+  $("title").textContent = n;
+  $("chat").hidden = false;
+  await loadHistory(false);
+}
+
+function terminalOf(event) {
+  const result = event.result ?? event;
+  return { status: String(event.type ?? "").replace(/^run\./, ""), response: result.response,
+    usage: result.usage, model: result.model, error: result.error ?? event.error };
+}
+
+function finish(box, tools, event) {
+  const end = terminalOf(event);
+  box.classList.remove("draft");
+  if (end.status !== "completed") box.classList.add("failed");
+  if (end.response !== undefined) box.querySelector(".text").textContent = end.response;
+  const lines = [`status: ${end.status}${end.model ? ` · model: ${end.model}` : ""}`];
+  if (end.error) lines.push(`error: ${end.error.code ?? ""} ${end.error.message ?? ""}`.trim());
+  box.append(el("div", "tools", lines.join("\n")));
+  if (end.usage) box.append(el("div", "usage", "usage (as reported)\n" + JSON.stringify(end.usage, null, 2)));
+}
+
+async function send(event) {
+  event.preventDefault();
+  showError(null);
+  const prompt = $("prompt").value;
+  const body = { provider: $("provider").value, prompt };
+  if ($("model").value) body.model = $("model").value;
+  if ($("effort").value) body.effort = $("effort").value;
+  $("send").disabled = true;
+  const sent = turn("you", prompt);
+  const box = turn("draft", "");
+  const tools = el("div", "tools");
+  box.append(tools);
+  $("log").append(sent, box);
+  try {
+    live = await session.run(body);
+    $("stop").disabled = false;
+    $("prompt").value = "";
+    const state = new Map();
+    for await (const e of live.stream()) {
+      const text = box.querySelector(".text");
+      if (e.type === "assistant.delta") text.textContent += e.text;
+      else if (e.type === "assistant.message") text.textContent = e.text;
+      else if (e.type === "tool.started") state.set(e.call_id, `${e.tool}: running`);
+      else if (e.type === "tool.completed") state.set(e.call_id, `${e.tool ?? "tool"}: done`);
+      else if (e.type === "gap") state.set("gap", "stream gap: recovering from run status");
+      else if (/^run\.(completed|failed|cancelled)$/.test(e.type)) { finish(box, tools, e); }
+      tools.textContent = [...state.values()].join("\n");
+    }
+    // A terminal event may arrive only through status after a gap.
+    if (box.classList.contains("draft")) finish(box, tools, await live.result());
+  } catch (error) {
+    box.classList.remove("draft");
+    box.classList.add("failed");
+    showError(error);
+  } finally {
+    live = null;
+    $("stop").disabled = true;
+    $("send").disabled = false;
+    refreshList().catch(() => {});
+  }
+}
+
+$("connect-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  showError(null);
+  try {
+    client = new HAgent({ baseUrl: "", token: $("token").value });
+    $("token").value = "";
+    caps = await client.capabilities();
+    fill($("provider"), providersOf(caps).filter((p) => p.available));
+    applyProvider();
+    await refreshList();
+    $("sessions").hidden = false;
+    $("connect").hidden = true;
+    $("state").textContent = "connected";
+  } catch (error) {
+    client = null;
+    showError(error);
+    $("chat").hidden = false;
+  }
+});
+$("provider").addEventListener("change", applyProvider);
+$("new-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  open($("new-name").value.trim()).catch(showError);
+  $("new-name").value = "";
+});
+$("older").addEventListener("click", () => loadHistory(true).catch(showError));
+$("send-form").addEventListener("submit", send);
+$("stop").addEventListener("click", () => live?.cancel().catch(showError));
