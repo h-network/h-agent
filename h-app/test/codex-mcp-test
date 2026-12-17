@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Copyright 2026 h-network
+set -euo pipefail
+
+if [[ ${1:-} != --isolated ]]; then
+    exec env -i PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" bash "$0" --isolated
+fi
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export HOME=$tmp CODEX_HOME=$tmp/.codex
+cd "$tmp"
+mkdir -p "$CODEX_HOME" 'other repo'
+export HTTPS_PROXY=original NO_PROXY=localhost no_proxy='*'
+# shellcheck source=h-app/h-agent-mcp-codex.sh
+source "$root/h-agent-mcp-codex.sh"
+
+# Record exactly what discovery saw. No real Codex installation required.
+codex() {
+    local proxy
+    for proxy in HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy; do
+        [[ ${!proxy} == http://127.0.0.1:0 ]] || return 1
+    done
+    # shellcheck disable=SC2031  # Check the discovery subshell.
+    [[ -z $NO_PROXY && -z $no_proxy && $CODEX_HOME == "$tmp/.codex" ]] || return 1
+    [[ ! -t 0 ]] || return 1
+    printf '%s\n' "$PWD" "$@" >"$tmp/seen"
+    echo private-diagnostic >&2
+    printf '%s\n' "$listing_fixture"
+    return "${status:-0}"
+}
+check() {
+    mcp_codex_flags=(prior)
+    ha_mcp_codex "$@" 2>"$tmp/error"
+    [[ $PWD == "$tmp" && ! -s $tmp/error ]]
+    # shellcheck disable=SC2031  # The proxy changes must stay in the subshell.
+    [[ $HTTPS_PROXY == original && $NO_PROXY == localhost && $no_proxy == '*' ]]
+}
+reject() {
+    local rc=0
+    mcp_codex_flags=(prior)
+    ha_mcp_codex "$@" 2>"$tmp/error" || rc=$?
+    [[ $rc == 2 && ${mcp_codex_flags[*]} == prior && -s $tmp/error ]]
+    ! grep -q private "$tmp/error" || exit 1
+}
+
+listing_fixture='[]'
+PATH=/nonexistent check '[]' exec --ignore-user-config -- --cd missing --profile bad
+[[ ${mcp_codex_flags[*]} == prior && $(<seen) == "$tmp"$'\nmcp\nlist\n--json' ]]
+listing_fixture='[{"name":"old-1","enabled":false,"transport":{"type":"stdio"}},
+                  {"name":"proj_2","transport":{"type":"streamable_http"}}]'
+for style in long short attached equals; do
+    case "$style" in
+        long) args=(--cd 'other repo' --profile demo) ;;
+        short) args=(-C 'other repo' -p demo) ;;
+        attached) args=('-Cother repo' -pdemo) ;;
+        equals) args=('--cd=other repo' --profile=demo) ;;
+    esac
+    CODEX_HOME=.codex check '["chosen"]' exec "${args[@]}" -m example -c model_reasoning_effort=high
+    [[ $(<seen) == "$tmp/other repo"$'\n--profile\ndemo\nmcp\nlist\n--json' ]]
+    [[ ${mcp_codex_flags[*]} == 'prior -c mcp_servers.old-1.enabled=false -c mcp_servers.old-1.command="/dev/null" -c mcp_servers.proj_2.enabled=false -c mcp_servers.proj_2.url="http://127.0.0.1:0"' ]]
+done
+check '[]' --enable=plugins -c 'plugins.demo.enabled=true' --config=features.plugins=true
+[[ $(<seen) == "$tmp"$'\n--enable\nplugins\n-c\nplugins.demo.enabled=true\n-c\nfeatures.plugins=true\nmcp\nlist\n--json' ]]
+reject '["old-1"]'
+reject '["proj_2"]'
+reject '[]' --cd missing
+reject '[]' --profile
+reject '[]' --worktree
+reject '[]' -C . exec --cd 'other repo'
+reject '[]' -p foo exec -p bar
+for listing_fixture in '' 'private-invalid' '{}' '[{}]' '[] []' '[{"name":"bad.name"}]' \
+    '[{"name":"a\n"}]' '[{"name":"dup"},{"name":"dup"}]'; do
+    reject '[]'
+done
+listing_fixture='[]'
+status=1 reject '[]'
+echo 'ok - Codex MCP discovery, native context, exclusions, collisions and safe errors'
