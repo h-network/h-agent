@@ -12,14 +12,18 @@ function segment(id: string) {
   return encodeURIComponent(id);
 }
 
-function wait(signal?: AbortSignal) {
+function interrupted(error: unknown) {
+  return error instanceof HAgentError && error.code === "transport" && error.status === undefined;
+}
+
+function wait(signal?: AbortSignal, retry = 0) {
   aborted(signal);
   return new Promise<void>((resolve, reject) => {
     const stop = () => { clearTimeout(timer); reject(new HAgentError("aborted")); };
     const timer = setTimeout(() => {
       signal?.removeEventListener("abort", stop);
       resolve();
-    }, 250);
+    }, 250 * 2 ** retry);
     signal?.addEventListener("abort", stop, { once: true });
   });
 }
@@ -29,7 +33,9 @@ class API {
   #token: string;
 
   constructor({ baseUrl, token }: { baseUrl: string; token: string }) {
-    const root = new URL(baseUrl || "/", globalThis.location?.href);
+    let root: URL;
+    try { root = new URL(baseUrl || "/", globalThis.location?.href); }
+    catch { throw new HAgentError("invalid_configuration"); }
     if (!/^https?:$/.test(root.protocol) || root.username || root.password || root.search || root.hash
         || !token?.trim() || /[\r\n]/.test(token)) throw new HAgentError("invalid_configuration");
     this.#root = root.href.replace(/\/+$/, "") + "/api/v1";
@@ -168,9 +174,17 @@ export class Run {
 
   async result({ signal }: Options = {}): Promise<Result> {
     aborted(signal);
+    let retries = 0;
     while (!this.#terminal) {
-      const job = await this.status({ signal });
-      if (job.result) return job.result;
+      try {
+        const job = await this.status({ signal });
+        if (job.result) return job.result;
+        retries = 0;
+      } catch (error) {
+        if (!interrupted(error) || retries >= 4) throw error;
+        await wait(signal, retries++);
+        continue;
+      }
       await wait(signal);
     }
     return this.#terminal;
@@ -197,7 +211,7 @@ export class Run {
         }
       } catch (error) {
         if (error instanceof HAgentError && error.code === "replay_gap") gap = true;
-        else if (!(error instanceof HAgentError && error.code === "transport")) this.#error(error);
+        else if (!interrupted(error)) this.#error(error);
       }
       if (gap) {
         yield { type: "gap", run_id: this.runId, after };
@@ -205,14 +219,18 @@ export class Run {
         if (terminal.sequence > after) yield terminal;
         return;
       }
-      const job = await this.status({ signal });
-      if (job.result) {
+      // The status check can fail in the same outage as the stream.
+      // Share a retry budget until the cursor actually advances.
+      let job: Snapshot | undefined;
+      try { job = await this.status({ signal }); }
+      catch (error) { if (!interrupted(error)) throw error; }
+      if (job?.result) {
         if (job.result.sequence > after + 1) yield { type: "gap", run_id: this.runId, after };
         if (job.result.sequence > after) yield job.result;
         return;
       }
-      if (++retries > 3) throw new HAgentError("transport");
-      await wait(signal);
+      if (retries >= 4) throw new HAgentError("transport");
+      await wait(signal, retries++);
     }
   }
 }
