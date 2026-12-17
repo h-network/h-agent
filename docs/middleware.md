@@ -137,7 +137,7 @@ without a terminal record produces `internal_error`.
 | 413 | `body_too_large`, `prompt_too_large`, `exchange_too_large` |
 | 415 | `expected_json` |
 | 429 | `busy` |
-| 503 | `unavailable`, `history_unavailable` |
+| 503 | `unavailable`, `history_unavailable`, `service_misconfigured` |
 
 ## Conversation storage
 
