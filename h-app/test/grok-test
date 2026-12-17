@@ -147,7 +147,7 @@ trust 0
 AGENT_SKIP_PERMISSIONS=1 agent grok --permission-mode default
 trust 0
 GROK_FOLDER_TRUST= agent grok
-trust 0
+trust ''
 AGENT_SKIP_PERMISSIONS=0 agent grok
 trust unset; no_grant
 GROK_FOLDER_TRUST=1 agent grok
@@ -170,7 +170,7 @@ for vendor in claude codex agy; do
 printf 'trust=%s\n' "\${GROK_FOLDER_TRUST-unset}" >"\$HOME/$vendor-trust"
 VENDOR
     chmod +x "$tmp/bin/$vendor"
-    "$root/h-agent" "$vendor" >/dev/null 2>&1 || true
+    "$root/h-agent" "$vendor" >/dev/null 2>&1 || fail "$vendor launch failed"
     grep -Fqx trust=unset "$HOME/$vendor-trust" || fail "$vendor inherited folder trust"
 done
 
