@@ -11,11 +11,19 @@ export function terminal(event: RunEvent): event is Result {
   return event.type === "run.completed" || event.type === "run.failed" || event.type === "run.cancelled";
 }
 
-export function validateEvent(event: any, id: string): asserts event is RunEvent {
+// False means a valid extension frame. Malformed records must still fail.
+export function knownEvent(event: any, id: string): event is RunEvent {
   check(event?.run_id === id && Number.isSafeInteger(event.sequence) && event.sequence > 0
-    && typeof event.provider === "string");
+    && ["claude", "codex", "agy", "grok"].includes(event.provider)
+    && typeof event.type === "string" && event.type.trim()
+    && (!("agent_name" in event) || typeof event.agent_name === "string")
+    && (!("requested_model" in event) || typeof event.requested_model === "string"));
   switch (event.type) {
-    case "run.started": case "tool.started": case "tool.completed": break;
+    case "run.started": break;
+    case "tool.started": case "tool.completed":
+      check((!("tool" in event) || typeof event.tool === "string")
+        && (!("call_id" in event) || typeof event.call_id === "string"));
+      break;
     case "assistant.delta": case "assistant.message": check(typeof event.text === "string"); break;
     case "run.completed": check(event.status === "completed" && typeof event.response === "string"); break;
     case "run.cancelled": check(event.status === "cancelled"); break;
@@ -23,8 +31,11 @@ export function validateEvent(event: any, id: string): asserts event is RunEvent
       check(event.status === "failed" && typeof event.error?.code === "string"
         && typeof event.error.message === "string");
       break;
-    default: throw new HAgentError("invalid_response");
+    default:
+      check(!event.type.startsWith("run.") && !("status" in event));
+      return false;
   }
+  return true;
 }
 
 // Keep a partial line across reads. CRLF may itself straddle two chunks.
@@ -59,7 +70,8 @@ async function* lines(body: ReadableStream<Uint8Array>, signal?: AbortSignal) {
   }
 }
 
-export async function* frames(response: Response, runId: string, signal?: AbortSignal) {
+export async function* frames(response: Response, runId: string, signal?: AbortSignal):
+    AsyncGenerator<{ sequence: number; event?: RunEvent }> {
   check(response.body && response.headers.get("content-type")?.split(";")[0].trim() === "text/event-stream");
   let id = "", kind = "", data: string[] = [];
   for await (const line of lines(response.body, signal)) {
@@ -74,9 +86,10 @@ export async function* frames(response: Response, runId: string, signal?: AbortS
           throw error;
         }
         if (kind === "gap" && event?.error === "replay_gap") throw new HAgentError("replay_gap");
-        validateEvent(event, runId);
+        const known = knownEvent(event, runId);
         check(id === String(event.sequence));
-        yield event;
+        // Retain only the cursor for unrecognized progress.
+        yield { sequence: event.sequence, event: known ? event : undefined };
       }
       id = kind = "";
       data = [];
