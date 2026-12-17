@@ -26,11 +26,31 @@ Login, hooks, user and project instructions and approval choices are untouched.
 ### Why per-launch settings and not a switch
 
 No Claude flag disables all plugins. The plugin step reads `enabledPlugins` from
-the files Claude reads for them (`$CLAUDE_CONFIG_DIR` or `~/.claude`, then
-`./.claude/settings.json` and `settings.local.json`) with `jq`, and merges
+the files Claude reads for them with `jq` (see below), and merges
 `{name: false}` for each into the launcher's single `--settings` JSON, next to the
 capture hooks. It takes a few `jq` calls and starts no Claude process. Missing files,
 invalid JSON or a missing `jq` leave the settings untouched and never stop a launch.
+
+#### Which settings files count
+
+Claude 2.1.311 was launched from a subdirectory of a git repository, in `-p` mode
+and in the interactive TUI, with `demo` enabled in one file at a time:
+
+| File | From the repository root | From a subdirectory |
+|---|---|---|
+| `$CLAUDE_CONFIG_DIR` or `~/.claude/settings.json` | loaded | loaded |
+| `<cwd>/.claude/settings.json` and `settings.local.json` | loaded | loaded |
+| `<repo root>/.claude/settings.local.json` | loaded | **loaded** |
+| `<repo root>/.claude/settings.json` | loaded | not loaded |
+| a directory between the root and the working directory | n/a | not loaded |
+| anything above the repository root, or a parent of a non-git directory | not loaded | not loaded |
+
+The launcher reads exactly those files. It finds the root by walking up from the
+working directory to the first `.git` (directory or file) with a `test`, never
+past it, and reads nothing outside a repository except the working directory.
+A file that does not contain `enabledPlugins` costs no process, so sessions
+without plugins start no `jq`. A test using the real CLI (`test_vendor_canary_...`)
+fails if Claude starts reading the root's `settings.json` from a subdirectory.
 
 ### Evidence
 

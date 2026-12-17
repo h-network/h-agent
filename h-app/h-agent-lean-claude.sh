@@ -53,31 +53,52 @@ ha_lean_claude_tools_allow_agent() {
     return 1
 }
 
-# Print a JSON object that turns off every plugin the settings files enable.
-# Claude has no switch that disables all plugins, and a second --settings
-# replaces the first, so the names are read from the same files Claude reads
-# (user, project, local) and merged into the launcher's single --settings.
+# Print the settings files Claude reads for plugins: the user's, the working
+# directory's .claude (shared and local) and, inside a git work tree, the
+# repository root's settings.local.json. Claude 2.1.311 reads no other file from
+# the root (its settings.json is ignored from a subdirectory), no directory
+# between, and nothing above the root; neither do we. Outside a git work tree
+# only the working directory counts.
+ha_lean_claude_settings_files() {
+    local dir=$PWD root='' config=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+    printf '%s\n' "$config/settings.json"
+    while :; do
+        if [ -e "$dir/.git" ]; then root=$dir; break; fi
+        [ -n "$dir" ] || break
+        dir=${dir%/*}
+    done
+    printf '%s\n' "$PWD/.claude/settings.json" "$PWD/.claude/settings.local.json"
+    if [ -n "$root" ] && [ "$root" != "$PWD" ]; then
+        printf '%s\n' "$root/.claude/settings.local.json"
+    fi
+}
+
+# Print a JSON object that turns off every plugin those files enable. Claude has
+# no switch that disables all plugins, and a second --settings replaces the
+# first, so the names are read from the files and merged into the launcher's
+# single --settings. Files that do not mention enabledPlugins cost no process.
 ha_lean_claude_plugins_off() {
-    local file off='{}' part
-    for file in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" \
-                "$PWD/.claude/settings.json" "$PWD/.claude/settings.local.json"; do
-        [ -f "$file" ] && [ -r "$file" ] || continue
+    local file text off='{}' part
+    while IFS= read -r file; do
+        if [ ! -f "$file" ] || [ ! -r "$file" ]; then continue; fi
+        text=$(<"$file")
+        case $text in *'"enabledPlugins"'*) ;; *) continue ;; esac
         part=$(jq -c '(.enabledPlugins // {}) | if type == "object" then
                       with_entries(select(.value != false) | .value = false) else {} end' \
                    "$file" 2>/dev/null) || continue
         off=$(jq -cn --argjson a "$off" --argjson b "$part" '$a + $b' 2>/dev/null) || continue
-    done
+    done < <(ha_lean_claude_settings_files)
     printf '%s' "$off"
 }
 
 ha_lean_claude_plugins() {
     local off merged i index=-1 current='{}' arg
-    command -v jq >/dev/null 2>&1 || return 0
     # A native --settings is the caller's choice; leave it alone.
     for arg in "$@"; do
         [ "$arg" = -- ] && break
         case "$arg" in --settings|--settings=*) return 0 ;; esac
     done
+    command -v jq >/dev/null 2>&1 || return 0
     off=$(ha_lean_claude_plugins_off)
     [ "$off" != '{}' ] || return 0
     for ((i = ${#flags[@]} - 2; i >= 0; i--)); do
