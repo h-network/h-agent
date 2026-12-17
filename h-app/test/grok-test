@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export HOME="$tmp/home" AGENT_MCP_FILE="$tmp/mcp.json"
+unset AGENT_CLI AGENT_EFFORT AGENT_SKIP_PERMISSIONS AGENT_PROVIDER_URL AGENT_MCP \
+    AGENT_CAPTURE H_AGENT_GROK_CAPTURE HAGENT_MCP_TOKEN_docs GROK_FOLDER_TRUST
+mkdir -p "$HOME" "$tmp/bin" "$tmp/work dir"
+cd "$tmp/work dir"
+fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
+
+# The missing-binary path must work even on machines with Grok installed.
+ln -s "$(command -v bash)" "$tmp/bin/bash"
+status=0
+PATH="$tmp/bin" "$root/h-agent" grok 2>"$tmp/error" || status=$?
+test "$status" = 127 || fail 'missing Grok exit status'
+grep -Fq "'grok' is not installed" "$tmp/error" || fail 'missing Grok diagnostic'
+
+# Record the argument vector without evaluating it or printing credentials.
+cat >"$tmp/bin/grok" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+jq -cn --args '$ARGS.positional' -- "$@" >>"$HOME/argv"
+if [ "$*" = "mcp list --json" ]; then
+    if [ -e "$HOME/servers" ]; then cat "$HOME/servers"; else echo '[]'; fi
+elif [ "${1:-}" = mcp ]; then
+    echo "native mcp"
+else
+    printf '%s\n' "$PWD" "${H_AGENT_GROK_CAPTURE:-}" "${HAGENT_MCP_TOKEN_docs:+present}" >"$HOME/session"
+    {
+        printf 'trust=%s\n' "${GROK_FOLDER_TRUST-unset}"
+        for f in "$HOME/.grok/trusted_folders.toml" "${GROK_HOME:-$HOME/.grok}/trusted_folders.toml"; do
+            if [ -e "$f" ]; then echo grant; fi
+        done
+    } >"$HOME/trust"
+    if [ "${TEST_STREAM:-}" = 1 ]; then
+        cat >"$HOME/stdin"
+        printf '%s\n' '{"type":"text","data":"hello"}' '{"type":"end","stopReason":"end_turn"}'
+        echo diagnostic >&2
+        exit 42
+    fi
+fi
+EOF
+chmod +x "$tmp/bin/grok"
+export PATH="$tmp/bin:$PATH"
+agent() { : >"$HOME/argv"; "$root/h-agent" "$@"; }
+expect_argv() {
+    local expected
+    expected=$(jq -cn --args '$ARGS.positional' -- "$@")
+    test "$(cat "$HOME/argv")" = "$expected" || fail 'unexpected Grok arguments'
+}
+
+lean=(--no-subagents --no-memory --disable-web-search --no-plan)
+headless=(--tools run_terminal_cmd --disallowed-tools "search_tool,use_tool" "${lean[@]}")
+
+agent grok
+expect_argv --always-approve --reasoning-effort high "${lean[@]}"
+grep -Fqx "$PWD" "$HOME/session" || fail 'working directory changed'
+grep -Fqx "$root/h-agent-capture" "$HOME/session" || fail 'capture hook missing'
+
+AGENT_CAPTURE=0 AGENT_SKIP_PERMISSIONS=0 AGENT_EFFORT='' agent grok -p "a single prompt"
+expect_argv "${headless[@]}" -p "a single prompt"
+if grep -Fq h-agent-capture "$HOME/session"; then fail 'capture still enabled'; fi
+AGENT_EFFORT=medium agent grok --model some-model --output-format json -p "say hello"
+expect_argv --always-approve --reasoning-effort medium "${headless[@]}" --model some-model --output-format json -p "say hello"
+agent grok --permission-mode default --effort=low
+expect_argv "${lean[@]}" --permission-mode default --effort=low
+agent grok --always-approve --reasoning-effort medium
+expect_argv "${lean[@]}" --always-approve --reasoning-effort medium
+agent grok -- --permission-mode=plan
+expect_argv --always-approve --reasoning-effort high "${lean[@]}" -- --permission-mode=plan
+
+# Preserve native stdin, stdout, stderr, status and argument boundaries.
+prompt=$'two lines\n"quotes" * $(touch unexpected)'
+status=0
+AGENT_CLI=grok TEST_STREAM=1 agent -p "$prompt" --output-format streaming-json \
+    <<<"piped input" >"$tmp/out" 2>"$tmp/err" || status=$?
+test "$status" = 42 || fail 'exit status lost'
+expect_argv --always-approve --reasoning-effort high "${headless[@]}" -p "$prompt" --output-format streaming-json
+test ! -e unexpected || fail 'prompt was evaluated'
+grep -Fqx "piped input" "$HOME/stdin"
+grep -Fqx diagnostic "$tmp/err"
+printf '%s\n' '{"type":"text","data":"hello"}' '{"type":"end","stopReason":"end_turn"}' | cmp - "$tmp/out"
+
+agent fork grok
+expect_argv --always-approve --reasoning-effort high "${lean[@]}" --continue --fork-session
+AGENT_CLI=grok agent fork session-1 -p "follow up"
+expect_argv --always-approve --reasoning-effort high "${headless[@]}" --resume session-1 --fork-session -p "follow up"
+status=0
+AGENT_PROVIDER_URL=http://localhost agent grok 2>"$tmp/error" || status=$?
+test "$status" = 3 || fail 'accepted local Grok without a served model'
+test ! -s "$HOME/argv" || fail 'launched Grok without a served model'
+
+agent mcp add docs --url https://example.invalid/mcp --token-file "$tmp/token" >/dev/null
+agent mcp add local --env K=a=b -- example --flag "two words" >/dev/null
+printf 'fixture-value\n' >"$tmp/token"
+agent grok mcp list >"$tmp/out"
+grep -Fqx 'native mcp' "$tmp/out"
+expect_argv mcp list
+agent grok login --device-auth
+expect_argv login --device-auth
+AGENT_MCP=0 agent grok
+expect_argv --always-approve --reasoning-effort high "${lean[@]}"
+agent grok >"$tmp/out"
+test ! -s "$tmp/out" || fail 'registration output leaked to stdout'
+grep -Fqx present "$HOME/session" || fail 'missing token reference'
+if grep -Fq fixture-value "$HOME/argv"; then fail 'token leaked in argv'; fi
+# shellcheck disable=SC2016
+jq -se '.[0] == ["mcp","list","--json"] and
+    .[1] == ["mcp","add","--transport","http","--header","Authorization: Bearer ${HAGENT_MCP_TOKEN_docs}","docs","https://example.invalid/mcp"] and
+    .[2] == ["mcp","add","-e","K=a=b","local","--","example","--flag","two words"] and
+    .[3] == ["--always-approve","--reasoning-effort","high","--no-subagents","--no-memory","--disable-web-search","--no-plan"]' "$HOME/argv" >/dev/null
+
+# Never overwrite a native server or export a token to a conflicting URL.
+cat >"$HOME/servers" <<'EOF'
+[{"name":"docs","url":"https://other.invalid"},{"name":"local","command":"example","args":["--flag","two words"],"env":{"K":"a=b"}}]
+EOF
+agent grok 2>"$tmp/error"
+test "$(wc -l <"$HOME/argv")" = 2 || fail 'overwrote a native server'
+grep -Fq "'docs' differs" "$tmp/error"
+if grep -Fqx present "$HOME/session"; then fail 'token exported for another server'; fi
+
+# Matching persistent registrations reuse the current token on every run.
+cat >"$HOME/servers" <<'EOF'
+[{"name":"docs","url":"https://example.invalid/mcp","headers":{"Authorization":"Bearer ${HAGENT_MCP_TOKEN_docs}"}},{"name":"local","command":"example","args":["--flag","two words"],"env":{"K":"a=b"}}]
+EOF
+agent grok 2>"$tmp/error"
+test ! -s "$tmp/error" || fail 'warned about a matching native server'
+test "$(wc -l <"$HOME/argv")" = 2 || fail 'rewrote a matching native server'
+grep -Fqx present "$HOME/session" || fail 'missing token on repeat launch'
+
+agent mcp add foo-bar --url https://one.invalid --token-file "$tmp/token" >/dev/null
+agent mcp add foo_bar --url https://two.invalid --token-file "$tmp/token" >/dev/null
+agent grok
+jq -se '[.[] | select(.[0:2] == ["mcp","add"]) | .[5]] | unique | length == 2' \
+    "$HOME/argv" >/dev/null || fail 'Grok servers share a token reference'
+
+# Unattended launches skip Grok's folder trust prompt without writing a grant.
+trust() { grep -Fx "trust=$1" "$HOME/trust" >/dev/null || fail "folder trust is not $1"; }
+no_grant() { if grep -Fqx grant "$HOME/trust"; then fail 'trust grant written'; fi; }
+agent grok
+trust 0; no_grant
+AGENT_SKIP_PERMISSIONS=1 agent grok -p "work"
+trust 0
+AGENT_SKIP_PERMISSIONS=1 agent grok --permission-mode default
+trust 0
+GROK_FOLDER_TRUST='' agent grok
+trust ''
+AGENT_SKIP_PERMISSIONS=0 agent grok
+trust unset; no_grant
+GROK_FOLDER_TRUST=1 agent grok
+trust 1
+GROK_FOLDER_TRUST=0 AGENT_SKIP_PERMISSIONS=0 agent grok
+trust 0
+GROK_FOLDER_TRUST=1 AGENT_SKIP_PERMISSIONS=0 agent grok
+trust 1
+GROK_FOLDER_TRUST=false agent grok
+trust false
+rm -f "$HOME/trust"
+agent grok login
+expect_argv login
+trust unset
+
+# The trust setting stays off other vendors.
+for vendor in claude codex agy; do
+    cat >"$tmp/bin/$vendor" <<VENDOR
+#!/usr/bin/env bash
+printf 'trust=%s\n' "\${GROK_FOLDER_TRUST-unset}" >"\$HOME/$vendor-trust"
+VENDOR
+    chmod +x "$tmp/bin/$vendor"
+    "$root/h-agent" "$vendor" >/dev/null 2>&1 || fail "$vendor launch failed"
+    grep -Fqx trust=unset "$HOME/$vendor-trust" || fail "$vendor inherited folder trust"
+done
+
+# A local launch gets a fresh Grok home each time and keeps the setting.
+for _ in 1 2; do
+    rm -f "$HOME/trust"
+    AGENT_PROVIDER_URL=http://127.0.0.1:9/v1 AGENT_PROVIDER_MODEL=local-model agent grok 2>/dev/null
+    trust 0; no_grant
+    test ! -e "$HOME/.grok" || fail 'local launch touched the real Grok home'
+done
+AGENT_SKIP_PERMISSIONS=0 AGENT_PROVIDER_URL=http://127.0.0.1:9/v1 AGENT_PROVIDER_MODEL=local-model agent grok 2>/dev/null
+trust unset
+GROK_FOLDER_TRUST=1 AGENT_PROVIDER_URL=http://127.0.0.1:9/v1 AGENT_PROVIDER_MODEL=local-model agent grok 2>/dev/null
+trust 1
+
+"$root/h-agent" --help | grep -Fq 'GROK_FOLDER_TRUST'
+"$root/h-agent" --help | grep -Fq 'Grok Build'
+printf 'ok - Grok launcher behavior\n'

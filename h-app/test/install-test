@@ -6,11 +6,14 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin"
 export TEST_LOG=$tmp/invocations
+export TEST_ROOT=$root
 # Deliberately different from install.sh's built-in defaults so these assertions
-# also prove install.sh honors the CLAUDE_VERSION / CODEX_VERSION overrides.
+# also prove install.sh honors the per-vendor version overrides.
 # (agy has no version pin, so there is nothing to override for it.)
 export CLAUDE_VERSION=9.9.99
 export CODEX_VERSION=9.99.0
+export GROK_VERSION=9.8.12
+unset GROK_HOME
 
 
 cat >"$tmp/bin/curl" <<'EOF'
@@ -28,6 +31,10 @@ done
 case "$url" in
     https://example.invalid/h-agent)
         body='echo installed-test-agent' ;;
+    https://example.invalid/seedAccount|https://example.invalid/h-agent-tuning.sh)
+        cp "$TEST_ROOT/h-app/${url##*/}" "$output"; exit 0 ;;
+    https://example.invalid/h-agent-lean-*.sh|https://example.invalid/h-agent-local-*.sh|https://example.invalid/h_agent/*.py)
+        cp "$TEST_ROOT/h-app/${url#https://example.invalid/}" "$output"; exit 0 ;;
     https://example.invalid/seedProfile)
         body='echo installed-test-seedProfile' ;;
     https://example.invalid/setupConfigDir)
@@ -46,6 +53,16 @@ case "$url" in
         body='printf "codex %s noninteractive=%s\\n" "$*" "$CODEX_NON_INTERACTIVE" >>"$TEST_LOG"; mkdir -p "$CODEX_INSTALL_DIR"; printf "#!/usr/bin/env bash\\necho codex-cli %s\\n" "$2" >"$CODEX_INSTALL_DIR/codex"; chmod +x "$CODEX_INSTALL_DIR/codex"' ;;
     https://antigravity.google/cli/install.sh)
         body='printf "agy %s version=%s\\n" "$*" "${TEST_AGY_INSTALLER_VERSION:-9.8.7}" >>"$TEST_LOG"; test "$1" = --dir; mkdir -p "$2"; printf "#!/usr/bin/env bash\\necho %s\\n" "${TEST_AGY_INSTALLER_VERSION:-9.8.7}" >"$2/agy"; chmod +x "$2/agy"' ;;
+    https://x.ai/cli/install.sh)
+        if [ "${TEST_GROK_INSTALLER_FAIL:-0}" = 1 ]; then exit 22; fi
+        body='set -eu
+test "$SHELL" = /bin/sh
+test "${PATH%%:*}" = "$GROK_BIN_DIR"
+printf "grok %s bin=%s\n" "$1" "$GROK_BIN_DIR" >>"$TEST_LOG"
+mkdir -p "$GROK_BIN_DIR"
+printf "#!/bin/sh\necho grok %s\n" "$1" >"$GROK_BIN_DIR/grok"
+chmod +x "$GROK_BIN_DIR/grok"
+ln -s grok "$GROK_BIN_DIR/agent"' ;;
     *) echo "unexpected URL: $url" >&2; exit 1 ;;
 esac
 printf '#!/usr/bin/env bash\n%s\n' "$body" >"$output"
@@ -56,6 +73,13 @@ output=$(PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/home" SHELL=/bin/zsh \
     H_AGENT_INSTALL_URL=https://example.invalid/h-agent "$root/install.sh")
 test -x "$tmp/home/.local/bin/h-agent"
 test "$("$tmp/home/.local/bin/h-agent")" = installed-test-agent
+test -x "$tmp/home/.local/bin/seedAccount"
+test -x "$tmp/home/.local/bin/h-agent-tuning.sh"
+for file in "$root"/h-app/h_agent/*.py "$root"/h-app/h-agent-lean-*.sh "$root"/h-app/h-agent-local-*.sh; do
+    cmp "$file" "$tmp/home/.local/bin/${file#"$root"/h-app/}"
+done
+HOME="$tmp/home" "$tmp/home/.local/bin/seedAccount" grok demo >/dev/null
+test -s "$tmp/home/.grok-demo/hooks/h-agent-capture.json"
 test -x "$tmp/home/.local/bin/seedProfile"
 test "$("$tmp/home/.local/bin/seedProfile")" = installed-test-seedProfile
 test -x "$tmp/home/.local/bin/setupConfigDir"
@@ -70,6 +94,15 @@ grep -Fqx 'echo '\''export PATH="$HOME/.local/bin:$PATH"'\'' >> "$HOME/.zshrc" &
 grep -Fqx "claude $CLAUDE_VERSION" "$TEST_LOG"
 grep -Fqx "codex --release $CODEX_VERSION noninteractive=1" "$TEST_LOG"
 grep -Fqx "agy --dir $tmp/home/.local/bin version=9.8.7" "$TEST_LOG"
+grep -Fqx "grok $GROK_VERSION bin=$tmp/home/.grok/bin" "$TEST_LOG"
+test "$("$tmp/home/.local/bin/grok" --version)" = "grok $GROK_VERSION"
+test ! -e "$tmp/home/.local/bin/agent"
+grok_hooks=$tmp/home/.grok/hooks/h-agent-capture.json
+jq -e '(.hooks | keys) == ["PreToolUse","SessionEnd","SessionStart"]
+       and .hooks.PreToolUse[0].matcher == "^run_terminal_command$"
+       and all(.hooks[][]; .hooks[0].command | contains("H_AGENT_GROK_CAPTURE"))' \
+    "$grok_hooks" >/dev/null
+printf '{"hooks":{}}\n' >"$grok_hooks"
 jq -e --arg cwd "$root" '
     .hasCompletedOnboarding == true and
     .projects[$cwd].hasTrustDialogAccepted == true and
@@ -139,6 +172,7 @@ before=$(wc -l <"$TEST_LOG")
 PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/home" \
     H_AGENT_INSTALL_URL=https://example.invalid/h-agent "$root/install.sh" >/dev/null
 test "$(wc -l <"$TEST_LOG")" -eq "$((before + 1))"
+grep -Fqx '{"hooks":{}}' "$grok_hooks"
 grep -Fqx "agy --dir $tmp/home/.local/bin version=9.8.7" "$TEST_LOG"
 before=$(wc -l <"$TEST_LOG")
 
@@ -150,6 +184,8 @@ grep -Fqx 'echo '\''fish_add_path "$HOME/.local/bin"'\'' >> "$HOME/.config/fish/
 PREFIX=/opt/h-agent DESTDIR="$tmp/stage" PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/stage-home" \
     H_AGENT_INSTALL_URL=https://example.invalid/h-agent "$root/install.sh" >/dev/null
 test -x "$tmp/stage/opt/h-agent/bin/h-agent"
+test -x "$tmp/stage/opt/h-agent/bin/seedAccount"
+test -x "$tmp/stage/opt/h-agent/bin/h-agent-tuning.sh"
 test -x "$tmp/stage/opt/h-agent/bin/seedProfile"
 test -x "$tmp/stage/opt/h-agent/bin/setupConfigDir"
 test -x "$tmp/stage/opt/h-agent/bin/h-agent-profile-lib.sh"
@@ -158,6 +194,7 @@ test "$(wc -l <"$TEST_LOG")" -eq "$before"
 test ! -e "$tmp/stage-home/.claude.json"
 test ! -e "$tmp/stage-home/.codex/config.toml"
 test ! -e "$tmp/stage-home/.gemini/config/hooks.json"
+test ! -e "$tmp/stage-home/.grok"
 
 if PREFIX=relative PATH="$tmp/bin:/usr/bin:/bin" "$root/install.sh" >/dev/null 2>&1; then
     echo 'not ok - relative PREFIX was accepted' >&2
@@ -185,8 +222,38 @@ test -s "$codex_fail_home/.claude.json"
 test -s "$codex_fail_home/.codex/config.toml"
 grep -Fq 'error: could not download the Codex CLI installer (https://chatgpt.com/codex/install.sh) — skipping codex, continuing' <<<"$fail_output"
 grep -Fq 'CLI install summary:' <<<"$fail_output"
-grep -Fqx '  ok:     claude agy' <<<"$fail_output"
+grep -Fqx '  ok:     claude agy grok' <<<"$fail_output"
 grep -Fqx '  failed: codex' <<<"$fail_output"
+
+grok_fail_home=$tmp/grok-fail-home
+if fail_output=$(TEST_GROK_INSTALLER_FAIL=1 PATH="$tmp/bin:/usr/bin:/bin" HOME="$grok_fail_home" \
+    H_AGENT_INSTALL_URL=https://example.invalid/h-agent "$root/install.sh" 2>&1); then
+    echo 'not ok - install.sh succeeded after a failed Grok download' >&2
+    exit 1
+fi
+test -x "$grok_fail_home/.local/bin/h-agent"
+test ! -e "$grok_fail_home/.local/bin/grok"
+grep -Fqx '  ok:     claude codex agy' <<<"$fail_output"
+grep -Fqx '  failed: grok' <<<"$fail_output"
+
+# Do not overwrite another program named grok or a custom hook file.
+printf '#!/bin/sh\necho different-program\n' >"$grok_fail_home/.local/bin/grok"
+chmod +x "$grok_fail_home/.local/bin/grok"
+if PATH="$tmp/bin:/usr/bin:/bin" HOME="$grok_fail_home" \
+    H_AGENT_INSTALL_URL=https://example.invalid/h-agent "$root/install.sh" >"$tmp/conflict" 2>&1; then
+    echo 'not ok - install.sh replaced an unmanaged Grok executable' >&2
+    exit 1
+fi
+test "$("$grok_fail_home/.local/bin/grok" --version)" = different-program
+grep -Fq 'leaving it untouched' "$tmp/conflict"
+
+PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/custom-home" GROK_HOME="$tmp/custom-grok" \
+    H_AGENT_INSTALL_CLIS=0 H_AGENT_INSTALL_URL=https://example.invalid/h-agent "$root/install.sh" >/dev/null
+test -f "$tmp/custom-grok/hooks/h-agent-capture.json"
+test ! -e "$tmp/custom-home/.grok"
+PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/no-seed" H_AGENT_SEED_CONFIG=0 \
+    H_AGENT_INSTALL_CLIS=0 H_AGENT_INSTALL_URL=https://example.invalid/h-agent "$root/install.sh" >/dev/null
+test ! -e "$tmp/no-seed/.grok"
 
 # Seeding merges into an existing config in three tiers: jq, then perl, then a
 # minimal plain-shell injection. The jq tier is covered above; these two cover

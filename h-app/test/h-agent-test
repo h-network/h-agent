@@ -5,6 +5,9 @@ root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+export HOME="$tmp/home"
+mkdir -p "$HOME"
+
 make_cli() {
     local name=$1
     cat >"$tmp/$name" <<'EOF'
@@ -44,10 +47,23 @@ assert_has "$output" 'BASE=http://localhost:8000'
 assert_has "$output" 'OPUS=large'
 assert_has "$output" 'HAIKU=small'
 
-if AGENT_PROVIDER_URL=http://localhost AGENT_PROVIDER_MODEL=x \
-    "$root/h-agent" codex >/dev/null 2>&1; then
-    fail 'codex accepted a local provider'
-fi
+output=$(AGENT_PROVIDER_URL=https://localhost:8000/inference/v1/ AGENT_PROVIDER_MODEL=qwen3:8b \
+    "$root/h-agent" codex 2>/dev/null)
+assert_has_sub "$output" 'base_url="https://localhost:8000/inference/v1"'
+assert_has "$output" 'ARG=qwen3:8b'
+
+reject_local() {
+    local status=0
+    AGENT_PROVIDER_URL=$1 AGENT_PROVIDER_MODEL=$2 "$root/h-agent" "$3" >"$tmp/out" 2>"$tmp/err" || status=$?
+    if [ "$status" != 3 ] || [ -s "$tmp/out" ]; then fail "unsafe local launch of $3"; fi
+}
+reject_local http://localhost x agy
+reject_local http://localhost '' claude
+reject_local 'http://user:example@localhost' x codex
+reject_local 'http://localhost/?example' x claude
+reject_local 'ftp://localhost' x codex
+reject_local http://localhost -invalid codex
+AGENT_PROVIDER_TOKEN=$'bad\nheader' reject_local http://localhost x claude
 
 if "$root/h-agent" unknown >/dev/null 2>&1; then
     fail 'unknown CLI was accepted'

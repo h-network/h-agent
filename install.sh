@@ -8,6 +8,7 @@ url=${H_AGENT_INSTALL_URL:-https://raw.githubusercontent.com/$repo/$version/h-ap
 destdir=${DESTDIR:-}
 claude_version=${CLAUDE_VERSION:-2.1.311}
 codex_version=${CODEX_VERSION:-0.166.0}
+grok_version=${GROK_VERSION:-1.0.112}
 # Merging h-agent's defaults into a pre-existing config file needs a JSON
 # parser. We try jq first, then perl (its JSON::PP is a core module, and perl
 # ships by default on Ubuntu/Debian/macOS where jq does not), then fall back to
@@ -159,6 +160,38 @@ install_agy() {
     fi
     if [ ! -x "$binary" ]; then
         echo "error: agy installation could not be verified — skipping agy, continuing" >&2
+        return 1
+    fi
+}
+
+install_grok() {
+    local binary=$HOME/.local/bin/grok installer=$tmpdir/grok-install.sh \
+        grok_bin=$HOME/.grok/bin url=https://x.ai/cli/install.sh
+    if installed_version_is "$binary" "$grok_version"; then
+        echo "Grok Build $grok_version is already installed"
+        return
+    fi
+    # Only expose grok on PATH. The vendor installer also creates 'agent'
+    # and 'gork' aliases and may edit a shell startup file by default.
+    if { [ -e "$binary" ] || [ -L "$binary" ]; } && [ "$(readlink "$binary")" != "$grok_bin/grok" ]; then
+        echo "error: $binary already exists and is not managed by h-agent, leaving it untouched" >&2
+        return 1
+    fi
+    if ! installed_version_is "$grok_bin/grok" "$grok_version"; then
+        if ! download_file "$url" "$installer"; then
+            echo "error: could not download the Grok Build installer ($url) — skipping grok, continuing" >&2
+            return 1
+        fi
+        if ! GROK_BIN_DIR="$grok_bin" PATH="$grok_bin:$PATH" SHELL=/bin/sh \
+            bash "$installer" "$grok_version"; then
+            echo "error: Grok Build $grok_version installer failed — skipping grok, continuing" >&2
+            return 1
+        fi
+    fi
+    if ! installed_version_is "$grok_bin/grok" "$grok_version" ||
+        ! mkdir -p "$HOME/.local/bin" ||
+        { [ ! -L "$binary" ] && ! ln -s "$grok_bin/grok" "$binary"; }; then
+        echo "error: Grok Build $grok_version installation could not be verified — skipping grok, continuing" >&2
         return 1
     fi
 }
@@ -463,9 +496,14 @@ seed_cli_config() {
     seed_claude_settings
     seed_claude_statusline
     seed_agy_hooks
+    # shellcheck source=h-app/seedAccount
+    . "$tmpdir/seedAccount"
+    ha_seed_grok_hooks "${GROK_HOME:-$HOME/.grok}"
     seed_codex_config
 }
 base_download_url=${url%/h-agent}
+seedaccount_url=${H_AGENT_SEEDACCOUNT_URL:-$base_download_url/seedAccount}
+tuning_url=${H_AGENT_TUNING_URL:-$base_download_url/h-agent-tuning.sh}
 seedprofile_url=${H_AGENT_SEEDPROFILE_URL:-$base_download_url/seedProfile}
 setupconfigdir_url=${H_AGENT_SETUPCONFIGDIR_URL:-$base_download_url/setupConfigDir}
 profilelib_url=${H_AGENT_PROFILELIB_URL:-$base_download_url/h-agent-profile-lib.sh}
@@ -481,10 +519,29 @@ download_verified() {
 }
 
 download_verified "$url" "$download"
+download_verified "$seedaccount_url" "$tmpdir/seedAccount"
+download_verified "$tuning_url" "$tmpdir/h-agent-tuning.sh"
 download_verified "$seedprofile_url" "$tmpdir/seedProfile"
 download_verified "$setupconfigdir_url" "$tmpdir/setupConfigDir"
 download_verified "$profilelib_url" "$tmpdir/h-agent-profile-lib.sh"
 download_verified "$capture_url" "$tmpdir/h-agent-capture"
+for vendor in claude codex agy grok; do
+    script=h-agent-lean-$vendor.sh
+    download_verified "$base_download_url/$script" "$tmpdir/$script"
+done
+for vendor in codex grok; do
+    script=h-agent-local-$vendor.sh
+    download_verified "$base_download_url/$script" "$tmpdir/$script"
+done
+mkdir -p "$tmpdir/h_agent"
+for module in __init__ __main__ runner claude codex agy grok server jobs worker sessions history; do
+    file=h_agent/$module.py
+    download_file "$base_download_url/$file" "$tmpdir/$file"
+    if [ ! -s "$tmpdir/$file" ] || ! head -n 1 "$tmpdir/$file" | grep -q '^# SPDX-License-Identifier:'; then
+        echo "error: unexpected download for $file" >&2
+        exit 1
+    fi
+done
 
 cli_ok=()
 cli_failed=()
@@ -494,13 +551,19 @@ if [ -z "$destdir" ] && [ "${H_AGENT_INSTALL_CLIS:-1}" = 1 ]; then
     if install_claude; then cli_ok+=(claude); else cli_failed+=(claude); fi
     if install_codex; then cli_ok+=(codex); else cli_failed+=(codex); fi
     if install_agy; then cli_ok+=(agy); else cli_failed+=(agy); fi
+    if install_grok; then cli_ok+=(grok); else cli_failed+=(grok); fi
 fi
 if [ -z "$destdir" ] && [ "${H_AGENT_SEED_CONFIG:-1}" = 1 ]; then
     seed_cli_config
 fi
 
 install -d "$bindir"
+install -d "$bindir/h_agent"
+install -m 0644 "$tmpdir"/h_agent/*.py "$bindir/h_agent/"
+install -m 0644 "$tmpdir"/h-agent-lean-*.sh "$tmpdir"/h-agent-local-*.sh "$bindir/"
 install -m 0755 "$download" "$bindir/h-agent"
+install -m 0755 "$tmpdir/seedAccount" "$bindir/seedAccount"
+install -m 0755 "$tmpdir/h-agent-tuning.sh" "$bindir/h-agent-tuning.sh"
 install -m 0755 "$tmpdir/seedProfile" "$bindir/seedProfile"
 install -m 0755 "$tmpdir/setupConfigDir" "$bindir/setupConfigDir"
 install -m 0755 "$tmpdir/h-agent-profile-lib.sh" "$bindir/h-agent-profile-lib.sh"
