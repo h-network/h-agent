@@ -6,7 +6,7 @@ import { HAgent, HAgentError } from "/sdk/index.js";
 const $ = (id) => document.getElementById(id);
 let client = null;
 let session = null;
-let name = "";
+
 let caps = { providers: [] };
 let live = null; // the run being followed
 let before = null; // cursor for older history
@@ -90,7 +90,7 @@ async function refreshList() {
   for (const n of names) {
     const li = el("li");
     const button = el("button", "", n);
-    button.disabled = live !== null;
+    button.disabled = $("new-name").disabled;
     button.addEventListener("click", () => open(n, false).catch(showError));
     li.append(button);
     list.append(li);
@@ -101,9 +101,10 @@ async function refreshList() {
 // an empty page, not an error.
 async function open(n, isNew) {
   showError(null);
-  gen += 1;
-  name = n;
-  session = client.session(n);
+  const selected = client.session(n);
+  const mine = ++gen;
+  session = selected;
+  $("send").disabled = true;
   before = null;
   $("older").hidden = true;
   $("log").replaceChildren();
@@ -112,7 +113,9 @@ async function open(n, isNew) {
   try {
     await loadHistory(false);
   } catch (error) {
-    if (!(isNew && error instanceof HAgentError && error.status === 404)) throw error;
+    if (mine === gen && !(isNew && error instanceof HAgentError && error.status === 404)) throw error;
+  } finally {
+    if (mine === gen) $("send").disabled = false;
   }
 }
 
