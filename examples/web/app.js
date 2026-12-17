@@ -102,9 +102,8 @@ async function open(n) {
 }
 
 function terminalOf(event) {
-  const result = event.result ?? event;
-  return { status: String(event.type ?? "").replace(/^run\./, ""), response: result.response,
-    usage: result.usage, model: result.model, error: result.error ?? event.error };
+  return { status: String(event.type ?? "").replace(/^run\./, ""), response: event.response,
+    usage: event.usage, model: event.model, error: event.error };
 }
 
 function finish(box, tools, event) {
