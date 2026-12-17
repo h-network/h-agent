@@ -116,7 +116,7 @@ class Service:
             self.process = subprocess.Popen(
                 [str(self.prefix / "bin/h-agent"), "serve", "--workspace", str(self.work), "--allow-launch",
                  "--port", str(self.port)], env=self.environment(), stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                stdout=subprocess.DEVNULL, stderr=open(self.root / "service.err", "ab"), start_new_session=True)
             deadline = time.monotonic() + 15
             while time.monotonic() < deadline and self.process.poll() is None:
                 try:
@@ -166,6 +166,11 @@ class Service:
             conn.request(method, path, body=data, headers=hdrs)
             res = conn.getresponse()
             return Response(res.status, dict(res.getheaders()), res.read())
+        except ConnectionRefusedError:
+            if self.process is not None and self.process.poll() is not None:
+                err = (self.root / "service.err").read_bytes()[-400:].decode("utf-8", "replace")
+                raise AssertionError(f"the service exited (status {self.process.returncode}) before {method} {path}: {err}")
+            raise
         finally:
             conn.close()
 
