@@ -116,6 +116,19 @@ class LocalHandoff(unittest.TestCase):
                 path = self.submit(port, "agy", chat, "Recall", token=token)
                 self.assertEqual(self.result(port, path, token), "unknown")
 
+    def test_v1_restart_loses_job_but_keeps_history(self):
+        with self.server() as port:
+            body = {"provider": "claude", "conversation_id": "research", "prompt": "Remember abcd"}
+            run = self.request(port, "/api/v1/runs", body, key="original", status=202)
+            path = "/api/v1/runs/" + run["run_id"]
+            self.assertEqual(self.result(port, path), "ack")
+        with self.server() as port:
+            for suffix, method in (("", "GET"), ("/events", "GET"), ("/cancel", "POST")):
+                self.request(port, path + suffix, method=method, status=404)
+            page = self.request(port, "/api/v1/sessions/research/history")
+            self.assertEqual([row["run_id"] for row in page["exchanges"]], [run["run_id"]])
+            self.assertEqual(self.result(port, self.submit(port, "codex", "research", "Recall")), "abcd")
+
     def test_concurrent_services(self):
         with self.server() as first, self.server() as second:
             word = secrets.token_hex(16)
