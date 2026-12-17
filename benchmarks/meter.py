@@ -6,12 +6,31 @@ import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import re
 import threading
 import time
 from urllib.parse import urlsplit
+import zlib
 
 
 ROUTES = {"/v1/messages", "/v1/responses", "/v1/chat/completions"}
+MAX_BODY = 32 << 20
+LIMIT_KEYS = {"/v1/responses": ("max_output_tokens",),
+              "/v1/chat/completions": ("max_tokens", "max_completion_tokens")}
+SAFE_REASON = re.compile(r"[A-Za-z0-9_.-]{1,64}\Z")
+
+
+def unzip(data):
+    """Decode one complete gzip member within MAX_BODY, or raise ValueError."""
+    inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    out = inflater.decompress(data, MAX_BODY + 1)
+    if len(out) > MAX_BODY or inflater.unconsumed_tail or not inflater.eof or inflater.unused_data:
+        raise ValueError("invalid compressed body")
+    return out
+
+
+def clamp(value, limit):
+    return min(value, limit) if type(value) is int and value > 0 else limit
 
 
 def elapsed(start):
@@ -30,10 +49,53 @@ def is_delta(event):
                for c in event.get("choices", []))
 
 
+def whole_calls(e):
+    """Tool calls in a complete (non-stream) response object."""
+    found = []
+    blocks = e.get("content") if e.get("type") == "message" else None
+    for block in blocks or ():
+        if block["type"] == "tool_use":
+            found.append([block["name"], json.dumps(block["input"])])
+    for item in e.get("output") or ():
+        if item["type"] == "function_call":
+            found.append([item["name"], item["arguments"]])
+        elif item["type"] not in ("message", "reasoning"):
+            raise ValueError("unexpected Responses item")
+    for choice in e.get("choices") or ():
+        message = choice.get("message") or {}
+        for call in message.get("tool_calls") or ():
+            found.append([call["function"]["name"], call["function"]["arguments"]])
+        if message.get("function_call"):
+            found.append([message["function_call"]["name"], message["function_call"]["arguments"]])
+    return found
+
+
+def finish_reason(events):
+    """The vendor's stop reason when reported; never any generated text."""
+    reason = None
+    for e in events:
+        kind = e.get("type", "")
+        found = [e.get("stop_reason"), (e.get("delta") or {}).get("stop_reason")
+                 if kind == "message_delta" else None]
+        for choice in e.get("choices") or ():
+            found.append(choice.get("finish_reason"))
+        for record in (e.get("response"), e if e.get("object") == "response" else None):
+            if isinstance(record, dict):
+                details = record.get("incomplete_details") or {}
+                found.append(details.get("reason") or (
+                    record.get("status") not in ("in_progress", "queued") and record.get("status")))
+        for value in found:
+            if isinstance(value, str) and SAFE_REASON.match(value):
+                reason = value
+    return reason
+
+
 def inspect(events):
     """Return final server counters and fully assembled tool calls, including SSE fragments."""
     usage, calls = {}, {}
     for e in events:
+        for number, call in enumerate(whole_calls(e)):
+            calls[("whole", len(calls), number)] = call
         kind = e.get("type")
         for record in (e.get("message", {}), e.get("response", {}), e):
             usage.update(record.get("usage") or {})
@@ -87,55 +149,79 @@ class Meter(BaseHTTPRequestHandler):
         if path not in ROUTES:
             return self.send_error(404)
         meter = self.server
-        if len(meter.records) >= 6 or meter.blocked:
-            return self.send_error(400)
-        record = {"route": path}
-        meter.records.append(record)
+        with meter.lock:
+            if len(meter.records) >= 6 or meter.blocked:
+                return self.send_error(400)
+            record = {"route": path}
+            meter.records.append(record)
         conn = http.client.HTTPConnection(meter.host, meter.port, timeout=60)
         try:
-            body = self.rfile.read(int(self.headers["Content-Length"]))
-            if self.headers.get("Content-Encoding") == "gzip":
-                body = gzip.decompress(body)
+            size = int(self.headers["Content-Length"])
+            if not 0 <= size <= MAX_BODY:
+                raise ValueError("request size")
+            body = self.rfile.read(size)
+            encoding = (self.headers.get("Content-Encoding") or "identity").lower()
+            if encoding == "gzip":
+                body = unzip(body)
+            elif encoding != "identity":
+                raise ValueError("request encoding")
             msg = json.loads(body)
             record["tools"] = len(msg.get("tools") or [])
             digest = hashlib.sha256(body).digest()
-            if digest in meter.seen:
-                record["repeat"] = True
-            meter.seen.add(digest)
+            with meter.lock:
+                if digest in meter.seen:
+                    record["repeat"] = True
+                meter.seen.add(digest)
             if path == "/v1/chat/completions" and msg.get("stream"):
                 msg.setdefault("stream_options", {})["include_usage"] = True
-            limit = "max_output_tokens" if path == "/v1/responses" else "max_tokens"
-            msg[limit] = min(msg.get(limit) or 2048, 2048)
+            names = LIMIT_KEYS.get(path, ("max_tokens",))
+            for name in [n for n in names if n in msg] or names[:1]:
+                msg[name] = clamp(msg.get(name), meter.limit)
             start = time.monotonic()
             conn.request("POST", path, json.dumps(msg), {"Content-Type": "application/json"})
             res = conn.getresponse()
             record["http"] = res.status
+            packed = (res.getheader("Content-Encoding") or "identity").lower()
+            if packed not in ("identity", "gzip"):
+                raise ValueError("response encoding")
             chunks, events = [], []
-            for line in res:
-                chunks.append(line)
+            if packed == "gzip":
+                raw = res.read()
+                lines = unzip(raw).splitlines(True) if res.status == 200 else ()
+            else:
+                lines = res
+            for line in lines:
+                if packed == "identity":
+                    chunks.append(line)
                 if line.startswith(b"data:") and line[5:].strip() != b"[DONE]":
                     event = json.loads(line[5:])
                     if "first_delta_ms" not in record and is_delta(event):
                         record["first_delta_ms"] = elapsed(start)
                         record["since_start_ms"] = elapsed(meter.start)
                     events.append(event)
-            raw = b"".join(chunks)
+            if packed == "identity":
+                raw = b"".join(chunks)
             record["elapsed_ms"] = elapsed(start)
             if res.status == 200:
                 if not events:
-                    events = [json.loads(raw)]
+                    events = [json.loads(unzip(raw) if packed == "gzip" else raw)]
                 usage, calls = inspect(events)
                 record["usage"] = usage
                 record["calls"] = len(calls)
-                if calls and (len(calls) != 1 or meter.called or not valid_call(
-                        *calls[0], meter.command, meter.work)):
-                    raise ValueError("unexpected tool call")
-                if calls:
-                    meter.called = True
+                reason = finish_reason(events)
+                if reason:
+                    record["finish_reason"] = reason
+                valid = len(calls) == 1 and valid_call(*calls[0], meter.command, meter.work)
+                with meter.lock:
+                    if calls and (not valid or meter.called):
+                        raise ValueError("unexpected tool call")
+                    meter.called = meter.called or bool(calls)
                 if meter.evidence and contains(msg, meter.evidence):
                     record["evidence"] = True
             self.send_response(res.status)
             self.send_header("Content-Type", res.getheader("Content-Type", "application/json"))
+            if packed == "gzip":
+                self.send_header("Content-Encoding", "gzip")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             try:
@@ -143,8 +229,9 @@ class Meter(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):
                 # Background inference can outlive the native client.
                 record["disconnected"] = True
-        except (ValueError, KeyError, TypeError, OSError, http.client.HTTPException) as exc:
-            meter.blocked = True
+        except Exception as exc:
+            with meter.lock:
+                meter.blocked = True
             record["blocked"] = type(exc).__name__
             self.send_error(400, "Benchmark request failed validation")
         finally:
@@ -152,12 +239,14 @@ class Meter(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def meter(endpoint, command, work, evidence):
+def meter(endpoint, command, work, evidence, limit=2048):
+    if type(limit) is not int or limit < 1:
+        raise ValueError("limit must be a positive integer")
     url = urlsplit(endpoint)
     with ThreadingHTTPServer(("127.0.0.1", 0), Meter) as server:
         server.daemon_threads = False  # join any outstanding background requests
         server.host, server.port = url.hostname, url.port
-        server.seen = set()
+        server.seen, server.lock, server.limit = set(), threading.Lock(), limit
         server.records, server.called, server.blocked = [], False, False
         server.command, server.work, server.evidence = command, work, evidence
         server.url = f"http://127.0.0.1:{server.server_port}"
