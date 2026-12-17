@@ -68,6 +68,63 @@ When the launcher runs `agy` with the default lean toolset, it sources
   read-only test server returned a fresh marker through this bridge.
   The agent file contains no server definitions or credentials.
 
+## Per-run MCP isolation (`h-app/h-agent-mcp-agy.sh`)
+
+`agy 1.5.32` has no `--settings` key, environment variable, or custom-agent
+frontmatter flag that suppresses `~/.gemini/config/mcp_config.json` (or global
+plugin `mcp_config.json` files) while keeping `HOME` unchanged, and its HTTP
+`mcp_config.json` headers do not expand `${VAR}` placeholders.
+
+To provide per-run MCP selection without mutating or deleting user
+registrations:
+
+- **`ha_mcp_agy "$selected" "$@"`** is called once after MCP selection (and
+  after `_ha_agy_ensure_lean_agent` when lean). `$selected` is a JSON object
+  mapping server names to h-agent entries (`{}` means none).
+- **Clean launches**: when `$selected` is `{}` and neither
+  `~/.gemini/config/mcp_config.json` nor `~/.gemini/config/plugins/*/mcp_config.json`
+  contains an enabled server (`disabled != true`), `ha_mcp_agy` leaves `HOME`
+  completely unchanged (`ha_mcp_agy_active=0`) and creates no temporary files.
+- **Isolated launches**: when `$selected` is non-empty or an enabled native or
+  global-plugin MCP server exists, `ha_mcp_agy` creates a private `0700`
+  temporary directory (`$TMPDIR/h-agent-agy.XXXXXX`) and writes an ephemeral
+  `0600` `.gemini/config/mcp_config.json`.
+  - Existing entries under `~/.gemini/` (such as `antigravity-cli/`, preserving
+    login, `settings.json`, approvals, and conversations) except `config` are
+    symlinked into the private `.gemini/`.
+  - Existing entries under `~/.gemini/config/` (such as `agents/`, `hooks.json`,
+    `config.json`, `projects/`) except `mcp_config.json`, `plugins`, and
+    `plugins.json` are symlinked into the private `.gemini/config/`.
+  - `$HOME` is never symlinked wholesale, original files are never copied or
+    modified, and no new files are written into the user's real `$HOME`.
+  - HTTP bearer tokens are read from the exported `mcp_token_var "$name" agy`
+    environment variable via `jq`'s `env` (never in argv), written only to the
+    ephemeral `0600` `mcp_config.json`, and unset in the `agy` child
+    environment.
+- **`ha_exec_mcp_agy "${flags[@]}" "$@"`** runs in place of `exec agy`. On
+  clean launches it calls `exec agy "$@"` directly. On isolated launches it
+  supervises `agy` with `HOME` set to the private directory, forwards `TERM`
+  and `HUP`, preserves foreground `INT`, and removes the private directory on
+  normal exit, launch failure, or signals. Concurrent `agy` runs in the same
+  `HOME` each get their own isolated directory.
+
+### `HOME` tradeoff and alternate MCP sources (`agy 1.5.32`)
+
+- **Tool shells inside isolated runs**: while an isolated `agy` process runs,
+  `HOME` inside `agy` and its `run_command` child shells points at the private
+  temporary directory (not the user's real `$HOME`). Existing `agy` state
+  (`antigravity-cli`, `hooks.json`, `agents`) remains shared through targeted
+  symlinks, while `~/.gitconfig`, `~/.ssh`, and other top-level dotfiles are
+  intentionally not symlinked. Clean launches (`selected == "{}"` with no
+  enabled native/global-plugin MCP servers) keep the real `HOME` unchanged.
+- **Workspace MCP files**: `agy 1.5.32` also loads
+  `<workspace>/.agents/mcp_config.json` and
+  `<workspace>/.agents/plugins/*/mcp_config.json` from the repository directory.
+  Because those live in the workspace rather than `$HOME`, private-`HOME`
+  isolation suppresses global `~/.gemini/config/mcp_config.json` and global
+  `~/.gemini/config/plugins/*/mcp_config.json` only; workspace `.agents/` MCP
+  definitions remain under workspace control.
+
 ## Verified lean scope (`agy 1.5.32`, headless and interactive PTY)
 
 Verified against an isolated loopback gateway (`AGY_LLM_GATEWAY_URL`) in a
