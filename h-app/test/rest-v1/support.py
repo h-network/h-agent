@@ -113,10 +113,12 @@ class Service:
     def start(self):
         for _ in range(5):
             self.port = free_port()
-            self.process = subprocess.Popen(
-                [str(self.prefix / "bin/h-agent"), "serve", "--workspace", str(self.work), "--allow-launch",
-                 "--port", str(self.port)], env=self.environment(), stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL, stderr=open(self.root / "service.err", "ab"), start_new_session=True)
+            with (self.root / "service.err").open("ab") as errors:
+                self.process = subprocess.Popen(
+                    [str(self.prefix / "bin/h-agent"), "serve", "--workspace", str(self.work),
+                     "--allow-launch", "--port", str(self.port)],
+                    env=self.environment(), stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=errors, start_new_session=True)
             deadline = time.monotonic() + 15
             while time.monotonic() < deadline and self.process.poll() is None:
                 try:

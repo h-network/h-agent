@@ -27,6 +27,9 @@ const server = createServer((req, res) => {
     res.writeHead(200, { "content-type": "text/javascript" });
     return res.end(readFileSync("dist/" + req.url.split("/").pop()));
   }
+  // Desktop Chrome also requests a page icon. It must remain unauthenticated.
+  if (req.method === "GET" && req.url === "/favicon.ico" && !req.headers.authorization)
+    return res.writeHead(204).end();
   requests.push([req.method, req.url]);
   if (req.headers.authorization !== "Bearer " + token) return res.writeHead(401).end();
   if (req.url === "/api/v1/runs") {
