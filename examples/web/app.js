@@ -41,8 +41,8 @@ function providersOf(c) {
 function fill(select, values, blank) {
   select.replaceChildren();
   if (blank) select.append(new Option(blank, ""));
-  for (const v of values) select.append(new Option(v, v));
-  select.disabled = !values.length;
+  for (const v of values.filter(Boolean)) select.append(new Option(v, v));
+  select.disabled = !values.some(Boolean);
 }
 
 function applyProvider() {
