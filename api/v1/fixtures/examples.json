@@ -38,7 +38,7 @@
         "run_id": "22222222222222222222222222222222",
         "prompt": "Which place?",
         "response": "Café",
-        "completed_at": "2026-12-17T05:00:03.123Z"
+        "completed_at": "2026-12-17T05:00:03.123456Z"
       }
     ],
     "has_more": false,
