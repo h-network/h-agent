@@ -45,7 +45,11 @@ def output(work, command):
 def patterns():
     """Only print outputs from the fixed public source snapshot or synthetic cases."""
     root = Path(__file__).resolve().parents[1]
-    rev = "afec06a676a6f09b0b976fa02c80d947eabfca62"
+    # Tree IDs survive changes to commit metadata. Use the original commit time
+    # for ls because git archive gives a bare tree the current time.
+    base = "f6975a13d832e2b20d467defb6613ecf1f120563"
+    snapshot = "b2168d1cdb6b8abed79292124f54159d22fa1356"
+    mtime = 1797442794  # 2026-12-16 17:39:54 UTC
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         for count in (0, 1, 10, 100):
@@ -53,14 +57,17 @@ def patterns():
             for cmd in ("ls -l", "ls -1", "ls -1 | head -n 5", "ls -1 | wc -l"):
                 yield count, cmd, output(work, cmd)
     with tempfile.TemporaryDirectory() as tmp:
-        archive = subprocess.check_output(["git", "archive", rev], cwd=root)
+        archive = subprocess.check_output(["git", "archive", snapshot], cwd=root)
         subprocess.run(["tar", "-xf", "-"], cwd=tmp, input=archive, check=True)
+        for entry in Path(tmp).rglob("*"):
+            os.utime(entry, (mtime, mtime), follow_symlinks=False)
         for cmd in ("ls -l", "ls -l ", "ls -1", "ls -la h-app/test", "ls -1 h-app/test",
                     "cat h-app/h_agent/runner.py", "grep -n ^def h-app/h_agent/runner.py"):
             yield "h-agent", cmd, output(tmp, cmd)
-    for cmd in ("git diff --shortstat 9200a58 afec06a",
-                "git diff --name-only 9200a58 afec06a", "git diff --stat 9200a58 afec06a"):
-        yield "h-agent", cmd, output(root, cmd)
+    for option in ("--shortstat", "--name-only", "--stat"):
+        # The command text itself is a tokenizer input in the published suite.
+        sample = f"git diff {option} 9200a58 afec06a"
+        yield "h-agent", sample, output(root, f"git diff {option} {base} {snapshot}")
     work = root / "benchmarks/cases/linux-service/work"
     for cmd in ("cat journal.log", "tail -n 5 journal.log", "grep -m1 level=fatal journal.log"):
         yield "service", cmd, output(work, cmd)

@@ -2,17 +2,32 @@
 """Exercise the actual launcher and context selection without model credentials."""
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
 from grading import grade
 from history_cases import CASES, prepare_history
-from listings import output
+from listings import output, patterns
+from publish import BASELINE, read
 from report import check, task_metrics
 from run import prepare, run_cli, SHELL, TASKS, VENDORS
 
 
 class Cases(unittest.TestCase):
+    def test_listing_commands_match_published_suite(self):
+        root = Path(__file__).resolve().parents[1]
+        if not (root / ".git").exists() or subprocess.check_output(
+                ["git", "rev-parse", "--is-shallow-repository"], cwd=root, text=True).strip() == "true":
+            self.skipTest("Historical listings require a full clone")
+        rows = list(patterns())
+        expected = read(BASELINE)
+        self.assertEqual([(fixture, command) for fixture, command, _ in rows],
+                         [(row["fixture"], row["command"]) for row in expected])
+        for (_, command, text), row in zip(rows, expected):
+            if command.startswith("git diff --name-only"):
+                self.assertEqual(len(text.encode()), row["stdout_bytes"])
+
     def test_commands_and_rubrics(self):
         for case in [*SHELL, *TASKS]:
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
