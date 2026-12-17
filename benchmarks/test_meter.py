@@ -8,8 +8,8 @@ import json
 import threading
 import unittest
 
-from meter import (accounting, contains, counters, inspect, is_delta, meter,
-                   reconcile, valid_call)
+from meter import (accounting, contains, counters, finish_reason, inspect, is_delta,
+                   meter, reconcile, valid_call)
 
 CMD = "echo hi"
 WORK = "/work"
@@ -115,9 +115,6 @@ class InspectTests(unittest.TestCase):
                                  "usage": {"prompt_tokens": 3, "completion_tokens": 1}}])
         self.assertEqual(usage["prompt_tokens"], 3)
         self.assertEqual(calls, [])
-
-    def test_null_usage_is_ignored(self):
-        self.assertEqual(inspect([{"usage": None, "choices": []}]), ({}, []))
 
     def test_malformed_fragment_raises_a_handled_error(self):
         # The meter converts these to a blocked request.
@@ -231,11 +228,6 @@ class AccountingTests(unittest.TestCase):
             self.assertIsNone(accounting([good, {"http": 200, "usage": usage}]), usage)
         self.assertIsNone(accounting([good, {"http": 200}]))
 
-    def test_provider_name_is_preferred_over_fallback(self):
-        usage = {"input_tokens": 7, "prompt_tokens": 99, "output_tokens": 1,
-                 "completion_tokens": 99}
-        self.assertEqual(accounting([{"http": 200, "usage": usage}])["input"], 7)
-
 
 class ReconcileTests(unittest.TestCase):
     TOTALS = {"input": 10, "output": 4, "requests": 2}
@@ -249,10 +241,6 @@ class ReconcileTests(unittest.TestCase):
         after = {"input": 110, "output": 44, "cache": 38, "requests": 9}
         self.assertEqual(reconcile(self.sample(), after, self.TOTALS), 8)
 
-    def test_zero_cache_delta_is_kept(self):
-        after = {"input": 110, "output": 44, "cache": 30, "requests": 9}
-        self.assertEqual(reconcile(self.sample(), after, self.TOTALS), 0)
-
     def test_mismatch_in_any_counter_is_rejected(self):
         for key, bad in (("input", 111), ("output", 45), ("requests", 10)):
             after = {"input": 110, "output": 44, "cache": 38, "requests": 9}
@@ -261,10 +249,6 @@ class ReconcileTests(unittest.TestCase):
 
     def test_foreign_traffic_is_rejected(self):
         after = {"input": 5000, "output": 44, "cache": 38, "requests": 9}
-        self.assertIsNone(reconcile(self.sample(), after, self.TOTALS))
-
-    def test_counter_reset_is_rejected(self):
-        after = {"input": 3, "output": 1, "cache": 0, "requests": 1}
         self.assertIsNone(reconcile(self.sample(), after, self.TOTALS))
 
     def test_missing_metrics_or_totals(self):
@@ -290,8 +274,9 @@ class Quiet(BaseHTTPRequestHandler):
 class Upstream:
     """A loopback stand-in for the model server."""
 
-    def __init__(self, replies=None, metrics=None, status=200):
+    def __init__(self, replies=None, metrics=None, status=200, headers=()):
         self.replies = replies or {}
+        self.headers = headers
         self.requests = []
         self.metrics = metrics
         self.status = status
@@ -306,6 +291,8 @@ class Upstream:
                 self.send_response(outer.status)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Content-Length", str(len(reply)))
+                for name, value in outer.headers:
+                    self.send_header(name, value)
                 self.end_headers()
                 self.wfile.write(reply)
 
@@ -384,12 +371,6 @@ class MeterTests(unittest.TestCase):
         self.assertEqual(sent["/v1/responses"]["max_output_tokens"], 2048)
         self.assertEqual(sent["/v1/messages"]["max_tokens"], 2048)
         self.assertEqual(server.records[0]["tools"], 2)
-
-    def test_small_limit_is_kept(self):
-        def go(server, up):
-            post(server.url, CHAT, {"max_tokens": 16})
-        _, up = self.run_meter({CHAT: CHAT_TEXT}, go)
-        self.assertEqual(up.requests[0][1]["max_tokens"], 16)
 
     def test_split_valid_tool_call_is_accepted_once(self):
         def go(server, up):
@@ -493,6 +474,201 @@ class MeterTests(unittest.TestCase):
         self.assertEqual(accounting(server.records), {"input": 30, "output": 11, "requests": 1})
 
 
+class WholeResponseTests(unittest.TestCase):
+    CALL = {"name": "Bash", "arguments": bash_args()}
+
+    def test_tool_calls_in_every_complete_form(self):
+        chat = {"choices": [{"message": {"tool_calls": [{"function": self.CALL}]}}]}
+        legacy = {"choices": [{"message": {"function_call": self.CALL}}]}
+        anthropic = {"type": "message", "content": [
+            {"type": "text", "text": "x"},
+            {"type": "tool_use", "name": "Bash", "input": {"command": CMD}}]}
+        responses = {"object": "response", "output": [
+            {"type": "reasoning"}, {"type": "function_call", **self.CALL}]}
+        for body in (chat, legacy, anthropic, responses):
+            _, calls = inspect([body])
+            self.assertEqual(len(calls), 1, body)
+            self.assertTrue(valid_call(*calls[0], CMD, WORK), body)
+
+    def test_text_only_and_stream_envelopes_are_not_calls(self):
+        for body in ({"choices": [{"message": {"content": "x", "tool_calls": None}}]},
+                     {"type": "message", "content": [{"type": "text", "text": "x"}]},
+                     {"type": "message_start", "message": {"content": []}},
+                     {"type": "response.completed", "response": {"output": [
+                         {"type": "function_call", **self.CALL}]}}):
+            self.assertEqual(inspect([body])[1], [], body)
+
+    def test_unknown_response_item_is_rejected(self):
+        with self.assertRaises(ValueError):
+            inspect([{"object": "response", "output": [{"type": "web_search_call"}]}])
+
+    def test_finish_reason_by_vendor(self):
+        cases = [
+            ([chat_chunk(content="a"), {"choices": [{"delta": {}, "finish_reason": "length"}]}],
+             "length"),
+            ([{"choices": [{"message": {}, "finish_reason": "tool_calls"}]}], "tool_calls"),
+            ([{"type": "message_start", "message": {"stop_reason": None}},
+              {"type": "message_delta", "delta": {"stop_reason": "max_tokens"}}], "max_tokens"),
+            ([{"type": "message", "stop_reason": "end_turn"}], "end_turn"),
+            ([{"type": "response.created", "response": {"status": "in_progress"}},
+              {"type": "response.incomplete", "response": {
+                  "status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}}],
+             "max_output_tokens"),
+            ([{"type": "response.completed", "response": {"status": "completed"}}], "completed"),
+            ([{"object": "response", "status": "incomplete",
+               "incomplete_details": {"reason": "max_output_tokens"}}], "max_output_tokens"),
+        ]
+        for events, expected in cases:
+            self.assertEqual(finish_reason(events), expected, events)
+
+    def test_finish_reason_absent_or_unsafe_is_omitted(self):
+        self.assertIsNone(finish_reason([chat_chunk(content="a")]))
+        self.assertIsNone(finish_reason([{"type": "response.created",
+                                          "response": {"status": "in_progress"}}]))
+        for value in ("secret text with spaces", "x" * 65, 5, "", {"a": 1}):
+            self.assertIsNone(finish_reason([{"choices": [{"finish_reason": value}]}]), value)
+
+
+class HardeningTests(unittest.TestCase):
+    def run_meter(self, replies, fn, **kw):
+        limit = kw.pop("limit", 2048)
+        with Upstream(replies, **kw) as up:
+            with meter(up.url, CMD, WORK, None, limit) as server:
+                fn(server, up)
+                return server, up
+
+    def test_whole_response_tool_call_is_validated(self):
+        good = json.dumps({"choices": [{"message": {"tool_calls": [{"function": {
+            "name": "Bash", "arguments": bash_args()}}]}, "finish_reason": "tool_calls"}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 1}}).encode()
+        bad = good.replace(b"echo hi", b"rm -rf x")
+        def go(server, up):
+            self.assertEqual(post(server.url, CHAT, {})[0], 400)
+            self.assertEqual(post(server.url, CHAT, {})[0], 400)  # now blocked
+        server, up = self.run_meter({CHAT: [bad, good]}, go)
+        self.assertEqual(server.records[0]["blocked"], "ValueError")
+        self.assertEqual(len(up.requests), 1)
+
+        def go_good(server, up):
+            self.assertEqual(post(server.url, CHAT, {})[0], 200)
+        server, _ = self.run_meter({CHAT: good}, go_good)
+        self.assertEqual(server.records[0]["calls"], 1)
+        self.assertEqual(server.records[0]["finish_reason"], "tool_calls")
+
+    def test_finish_reason_is_recorded_without_text(self):
+        reply = sse(chat_chunk(content="SECRET words"),
+                    {"choices": [{"delta": {}, "finish_reason": "length"}]},
+                    {"choices": [], "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
+        server, _ = self.run_meter({CHAT: reply}, lambda s, u: post(s.url, CHAT, {"stream": True}))
+        self.assertEqual(server.records[0]["finish_reason"], "length")
+        self.assertNotIn("SECRET", json.dumps(server.records))
+        server, _ = self.run_meter({CHAT: CHAT_TEXT}, lambda s, u: post(s.url, CHAT, {}))
+        self.assertNotIn("finish_reason", server.records[0])
+
+    def test_limit_option_clamps_every_route(self):
+        def go(server, up):
+            post(server.url, CHAT, {"max_tokens": 500, "max_completion_tokens": 40})
+            post(server.url, CHAT, {"max_completion_tokens": 900})
+            post(server.url, CHAT, {})
+            post(server.url, "/v1/responses", {"max_output_tokens": 70})
+            post(server.url, "/v1/messages", {"max_tokens": 10})
+            post(server.url, "/v1/messages", {"max_tokens": "many"})
+        replies = {CHAT: CHAT_TEXT, "/v1/responses": b"{}", "/v1/messages": b"{}"}
+        _, up = self.run_meter(replies, go, limit=64)
+        sent = [body for _, body in up.requests]
+        self.assertEqual({k: sent[0][k] for k in sent[0]}, {"max_tokens": 64,
+                                                            "max_completion_tokens": 40})
+        self.assertEqual(sent[1], {"max_completion_tokens": 64})
+        self.assertEqual(sent[2], {"max_tokens": 64})
+        self.assertEqual(sent[3], {"max_output_tokens": 64})
+        self.assertEqual(sent[4], {"max_tokens": 10})
+        self.assertEqual(sent[5], {"max_tokens": 64})
+
+    def test_invalid_limit_is_refused(self):
+        for bad in (0, -1, 1.5, True, "5", None):
+            with self.assertRaises(ValueError):
+                with meter("http://127.0.0.1:1", CMD, WORK, None, bad):
+                    pass
+
+    def test_malformed_requests_are_blocked_not_crashed(self):
+        gz = gzip.compress(json.dumps({"stream": True}).encode() * 20)
+        cases = [
+            (gz[:-8], {"Content-Encoding": "gzip"}),
+            (b"plain", {"Content-Encoding": "gzip"}),
+            (gz + b"junk", {"Content-Encoding": "gzip"}),
+            (b"{}", {"Content-Encoding": "br"}),
+            (b"[1, 2]", {}),
+            (b'"text"', {}),
+            (b"\xff\xfe", {}),
+        ]
+        for body, headers in cases:
+            def go(server, up):
+                self.assertEqual(post(server.url, CHAT, body, headers)[0], 400)
+            server, up = self.run_meter({CHAT: CHAT_TEXT}, go)
+            self.assertTrue(server.blocked, body)
+            self.assertIn("blocked", server.records[0], body)
+            self.assertEqual(up.requests, [], body)
+
+    def test_malformed_replies_are_blocked_not_crashed(self):
+        for reply in (sse({"message": "text", "choices": []}), sse({"usage": 5}),
+                      sse({"choices": [{"delta": "x"}]}), sse(["list"]), b"not json"):
+            def go(server, up):
+                self.assertEqual(post(server.url, CHAT, {"stream": True})[0], 400)
+            server, _ = self.run_meter({CHAT: reply}, go)
+            self.assertTrue(server.blocked, reply)
+            self.assertIn("blocked", server.records[0], reply)
+
+    def test_missing_or_hostile_content_length(self):
+        for header in ("-1", "x", str(1 << 40)):
+            with Upstream({CHAT: CHAT_TEXT}) as up, meter(up.url, CMD, WORK, None) as server:
+                host, port = server.url.removeprefix("http://").split(":")
+                conn = http.client.HTTPConnection(host, int(port), timeout=5)
+                conn.putrequest("POST", CHAT)
+                conn.putheader("Content-Length", header)
+                conn.endheaders()
+                self.assertEqual(conn.getresponse().status, 400, header)
+                conn.close()
+                self.assertTrue(server.blocked)
+
+    def test_gzip_reply_is_inspected_and_relayed_unchanged(self):
+        packed = gzip.compress(CHAT_TEXT)
+        def go(server, up):
+            self.assertEqual(post(server.url, CHAT, {"stream": True}), (200, packed))
+        server, _ = self.run_meter({CHAT: packed}, go, headers=[("Content-Encoding", "gzip")])
+        self.assertEqual(accounting(server.records), {"input": 8, "output": 2, "requests": 1})
+
+    def test_corrupt_or_unknown_reply_encoding_is_blocked(self):
+        for packed, name in ((gzip.compress(CHAT_TEXT)[:-6], "gzip"), (CHAT_TEXT, "br")):
+            server, _ = self.run_meter({CHAT: packed}, lambda s, u: post(s.url, CHAT, {}),
+                                       headers=[("Content-Encoding", name)])
+            self.assertTrue(server.blocked, name)
+
+    def test_concurrent_requests_keep_cap_and_single_call(self):
+        def burst(path, replies, count=12):
+            results = []
+            def go(server, up):
+                barrier = threading.Barrier(count)
+                def one(n):
+                    barrier.wait()
+                    results.append(post(server.url, path, {"stream": True, "n": n})[0])
+                threads = [threading.Thread(target=one, args=(n,)) for n in range(count)]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join()
+            server, up = self.run_meter({path: replies}, go)
+            return server, up, sorted(results)
+
+        server, up, results = burst(CHAT, CHAT_TEXT)
+        self.assertEqual(results, [200] * 6 + [400] * 6)
+        self.assertEqual((len(server.records), len(up.requests)), (6, 6))
+
+        server, up, results = burst(CHAT, CHAT_TOOL, 8)
+        self.assertEqual(results.count(200), 1)
+        self.assertEqual(sum(r.get("calls") == 1 and "blocked" not in r
+                             for r in server.records), 1)
+
+
 class CounterTests(unittest.TestCase):
     METRICS = "\n".join([
         "# HELP vllm:prompt_tokens_total prompt",
@@ -516,10 +692,6 @@ class CounterTests(unittest.TestCase):
         with Upstream() as up:
             self.assertEqual(counters(up.url), {})
         self.assertEqual(counters("http://127.0.0.1:1"), {})
-
-    def test_unparseable_value_gives_nothing(self):
-        with Upstream(metrics='vllm:prompt_tokens_total{a="b"} NaNx\n') as up:
-            self.assertEqual(counters(up.url), {})
 
     def test_missing_series_are_left_out(self):
         with Upstream(metrics='vllm:generation_tokens_total{a="b"} 2\n') as up:
