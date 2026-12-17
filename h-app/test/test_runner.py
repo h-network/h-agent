@@ -251,6 +251,21 @@ class RunTests(unittest.TestCase):
         self.assertIn("unsupported effort", proc.stderr)
         self.assertNotIn("native diagnostic", proc.stderr)
 
+    def test_local_inference_rejects_bad_requests_before_launch(self):
+        self.options["env"]["AGENT_PROVIDER_URL"] = "http://localhost:8000"
+        for vendor, model, args, code in (
+            ("agy", "local", [], "invalid_request"),
+            ("claude", "", [], "invalid_configuration"),
+            ("claude", "local", ["--model", "hosted"], "invalid_request"),
+        ):
+            with self.subTest(vendor=vendor, model=model):
+                self.options["env"]["AGENT_PROVIDER_MODEL"] = model
+                proc = subprocess.run([LAUNCHER, "run", vendor, "--json", *args, "hello"],
+                                      timeout=10, **self.options)
+                self.assertEqual(proc.returncode, 1)
+                self.assertEqual(json.loads(proc.stdout)["error"]["code"], code)
+                self.assertNotIn("native diagnostic", proc.stderr)
+
     def test_local_output_limit_preserves_overrides_and_hosted_defaults(self):
         self.assertEqual(self.stream("check budget")[-1]["response"], "unset")
         self.options["env"].update(AGENT_PROVIDER_URL="http://127.0.0.1:8000/v1",

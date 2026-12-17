@@ -25,7 +25,7 @@ usage: h-agent [claude|agy|codex|grok] [args...]
        h-agent fork [claude|codex|grok] [session-id]
        h-agent mcp <add|list|remove> ...      (h-agent's MCP registry)
        h-agent [claude|agy|codex|grok] mcp ... (that CLI's own mcp command)
-       h-agent probeProvider <url> [model-id]
+       h-agent probeProvider [--cli claude|codex|grok] <url> [model-id]
        h-agent --log [agent-name]
 
   run      one fresh turn, stateless unless --session saves a local conversation
@@ -45,7 +45,7 @@ usage: h-agent [claude|agy|codex|grok] [args...]
   mcp      register MCP servers once; every launch injects them into
            claude, codex, agy and grok (see 'h-agent mcp --help')
   probeProvider
-           verify that an endpoint serves Claude's Anthropic protocol
+           check local API routes for Claude, Codex and Grok, or select one with --cli
   --log    print the capture log (AGENT_CAPTURE_FILE); optionally filtered
            to one CLI, AGENT_NAME label, or session id
 
@@ -60,6 +60,7 @@ Environment:
   AGENT_MODEL             model for this run (native arguments take priority)
   AGENT_RESUME            1 continues the latest session in the working directory
   AGENT_SKIP_PERMISSIONS  1 (default) skips approval prompts; 0 keeps them
+                          1 sets GROK_FOLDER_TRUST=0 for Grok if unset
   AGENT_CLAUDE_TOOLS      Claude tool list (default Bash, none disables tools,
                           empty leaves tool selection to Claude)
   AGENT_EFFORT            reasoning effort for all CLIs (default: high)
@@ -74,12 +75,12 @@ Environment:
   AGENT_NAME              instance label recorded as "name" in each log entry
                           (for distinguishing agents spun up by a framework)
 
-Local inference endpoint (claude only — codex, agy and grok refuse):
+Local inference (claude, codex or grok, including run and serve):
   AGENT_PROVIDER_URL          endpoint base, e.g. http://10.0.0.5:8000
-                              a trailing /v1 is stripped here
+                              with or without /v1 (vLLM or Ollama)
   AGENT_PROVIDER_MODEL        model id, exactly as the endpoint serves it
-  AGENT_PROVIDER_SMALL_MODEL  optional, defaults to AGENT_PROVIDER_MODEL
-  AGENT_PROVIDER_TOKEN        optional, a placeholder is sent if unset
+  AGENT_PROVIDER_SMALL_MODEL  optional Claude small model override
+  AGENT_PROVIDER_TOKEN        optional access token for this provider
 
 h-agent inherits the invoking user's environment, including HOME. Install it
 under any account; no runtime username or home directory is built in.
@@ -170,28 +171,88 @@ PERL
     fi
 }
 
+# Accept the same server root or /v1 base for all supported native protocols.
+# Keep credentials out of URLs, generated arguments and diagnostics.
+provider_root() {
+    local value=$1
+    local syntax='^https?://([[:alnum:]_.-]+|\[[0-9a-fA-F:.]+\])(:[0-9]+)?(/[[:alnum:]_.~%+/@:-]+)*/*$'
+    if ! [[ $value =~ $syntax ]] || [[ $value =~ [[:space:][:cntrl:]] ]]; then
+        echo 'error: use an HTTP(S) provider root or /v1 URL without credentials, query or fragment' >&2
+        return 3
+    fi
+    while [[ $value == */ ]]; do value=${value%/}; done
+    value=${value%/v1}
+    printf '%s' "${value%/}"
+}
+
 probe_provider_usage() {
-    cat <<'EOF'
-usage: h-agent probeProvider <url> [model-id]
+    cat <<'HELP'
+usage: h-agent probeProvider [--cli claude|codex|grok] <url> [model-id]
 
-Discover models from /v1/models or /api/tags, then verify that the endpoint
-serves the Anthropic /v1/messages protocol. Requires curl and jq.
+Discover models, then check the selected model on the Claude, Codex and
+Grok API routes. Use --cli for a single route. Requires curl and jq.
+Exit 0 if any requested route passes, 1 if none pass, 2 for invalid usage.
+PROBE_TIMEOUT sets the timeout per generation request in seconds (default 90).
+AGENT_PROVIDER_TOKEN supplies an optional endpoint token.
+HELP
+}
 
-Environment:
-  PROBE_TIMEOUT         message probe timeout in seconds (default: 90)
-  AGENT_PROVIDER_TOKEN  optional endpoint token
-EOF
+# One independent request. Keep Claude-specific headers local to this call.
+probe_provider_route() {
+    local vendor=$1 url=$2 probe_model=$3 response=$4
+    local endpoint check name payload http_status curl_status
+    local headers="Authorization: Bearer $token"
+    case "$vendor" in
+        claude) endpoint=messages; check='.type == "message"'; name='an Anthropic message' ;;
+        codex) endpoint=responses; check='.object == "response" and .error == null and (.status == "completed" or .status == "incomplete")'; name='a Responses result' ;;
+        grok) endpoint=chat/completions; check='.choices[0].message | type == "object"'; name='a Chat Completions result' ;;
+    esac
+    if [ "$vendor" = codex ]; then
+        payload=$(jq -nc --arg model "$probe_model" '{model:$model, input:"hi", max_output_tokens:16, store:false}') || return 1
+    else
+        payload=$(jq -nc --arg model "$probe_model" \
+            '{model:$model, max_tokens:1, messages:[{role:"user", content:"hi"}]}') || return 1
+    fi
+    if [ "$vendor" = claude ]; then
+        headers+=$'\nanthropic-version: 2023-06-01\nx-api-key: '"$token"
+    fi
+    if http_status=$(curl -sS --max-time "$timeout" -o "$response" -w '%{http_code}' \
+        -X POST "$url/v1/$endpoint" -H 'content-type: application/json' -H @- \
+        --data "$payload" <<<"$headers" 2>/dev/null); then
+        curl_status=0
+    else
+        curl_status=$?
+    fi
+    if [ "$curl_status" -eq 28 ]; then
+        echo "$vendor NO ANSWER within ${timeout}s — the model may still be loading (cold start)" >&2
+    elif [ "$curl_status" -ne 0 ]; then
+        echo "$vendor NOT USABLE — request to /v1/$endpoint failed (curl exit $curl_status)" >&2
+    elif [ "$http_status" = 200 ] && jq -e "$check" "$response" >/dev/null 2>&1; then
+        printf '/v1/%s' "$endpoint"
+        return 0
+    elif [ "$http_status" = 404 ]; then
+        echo "$vendor NOT USABLE — /v1/$endpoint returned 404 for a model this endpoint serves" >&2
+    else
+        echo "$vendor NOT USABLE — HTTP $http_status, and the reply was not $name" >&2
+    fi
+    return 1
 }
 
 probe_provider() {
+    local vendors=(claude codex grok)
     case "${1:-}" in
         -h|--help|help) probe_provider_usage; return 0 ;;
-        "") probe_provider_usage >&2; return 2 ;;
+        --cli)
+            case "${2:-}" in
+                claude|codex|grok) vendors=("$2"); shift 2 ;;
+                *) probe_provider_usage >&2; return 2 ;;
+            esac ;;
     esac
-    if [ "$#" -gt 2 ]; then
+    if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
         probe_provider_usage >&2
         return 2
     fi
+    local dependency
     for dependency in curl jq; do
         if ! command -v "$dependency" >/dev/null 2>&1; then
             echo "error: probeProvider requires $dependency" >&2
@@ -199,33 +260,27 @@ probe_provider() {
         fi
     done
 
-    local url=$1 requested_model=${2:-} timeout=${PROBE_TIMEOUT:-90}
+    local url requested_model=${2:-} timeout=${PROBE_TIMEOUT:-90}
     local token=${AGENT_PROVIDER_TOKEN:-local-endpoint-no-token}
-    local list_timeout=10
-    local models='' route='' response http_status curl_status payload probe_model
-    local tmpdir
-    url=${url%/}
-    url=${url%/v1}
-    url=${url%/}
-
-    response=$(curl -fsS --max-time "$list_timeout" "$url/v1/models" 2>/dev/null || true)
-    if [ -n "$response" ]; then
-        models=$(printf '%s' "$response" | jq -r '.data[]?.id | select(type == "string" and length > 0)' 2>/dev/null || true)
+    local models='' route schema probe_model
+    url=$(provider_root "$1") || return 2
+    if [[ $token =~ [[:cntrl:]] ]]; then
+        echo 'error: invalid AGENT_PROVIDER_TOKEN' >&2
+        return 2
     fi
-    if [ -n "$models" ]; then
-        route=/v1/models
-    else
-        response=$(curl -fsS --max-time "$list_timeout" "$url/api/tags" 2>/dev/null || true)
-        if [ -n "$response" ]; then
-            models=$(printf '%s' "$response" | jq -r '.models[]?.name | select(type == "string" and length > 0)' 2>/dev/null || true)
-        fi
-        [ -n "$models" ] && route=/api/tags
-    fi
+    local headers="Authorization: Bearer $token"
+    # Pass headers through stdin. The API key must never be in curl's argv.
+    for route in /v1/models /api/tags; do
+        if [ "$route" = /v1/models ]; then schema='.data[]?.id'; else schema='.models[]?.name'; fi
+        if models=$(curl -fsS -H @- --max-time 10 "$url$route" <<<"$headers" 2>/dev/null |
+            jq -r "$schema"' | select(type == "string" and length > 0 and (test("[[:cntrl:]]") | not))' 2>/dev/null) &&
+            [ -n "$models" ]; then break; fi
+        models=''
+    done
     if [ -z "$models" ]; then
-        echo "NOT USABLE — could not list models from $url/v1/models or $url/api/tags" >&2
+        echo 'NOT USABLE — could not list models from /v1/models or /api/tags' >&2
         return 1
     fi
-
     printf 'serves (from %s):\n' "$route"
     printf '%s\n' "$models" | sed 's/^/  /'
     if [ -n "$requested_model" ]; then
@@ -235,47 +290,31 @@ probe_provider() {
         fi
         probe_model=$requested_model
     else
-        probe_model=$(head -n 1 <<<"$models")
+        probe_model=${models%%$'\n'*}
     fi
 
-    payload=$(jq -nc --arg model "$probe_model" \
-        '{model: $model, max_tokens: 1, messages: [{role: "user", content: "hi"}]}') || return 1
+    local tmpdir vendor endpoint passed=0
     tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/h-agent-probe.XXXXXXXX") || return 1
-    response=$tmpdir/response
     trap 'rm -rf "$tmpdir"' RETURN
-    if http_status=$(curl -sS --max-time "$timeout" -o "$response" -w '%{http_code}' \
-        -X POST "$url/v1/messages" \
-        -H 'content-type: application/json' \
-        -H 'anthropic-version: 2023-06-01' \
-        -H "x-api-key: $token" \
-        --data "$payload"); then
-        curl_status=0
-    else
-        curl_status=$?
+    for vendor in "${vendors[@]}"; do
+        if endpoint=$(probe_provider_route "$vendor" "$url" "$probe_model" "$tmpdir/$vendor"); then
+            passed=$((passed + 1))
+            if [ "${#vendors[@]}" -eq 1 ]; then
+                echo "USABLE by $vendor (model: $probe_model)"
+            else
+                printf '  %-7s OK       %s\n' "$vendor" "$endpoint"
+            fi
+        elif [ "${#vendors[@]}" -gt 1 ]; then
+            printf '  %-7s FAILED\n' "$vendor"
+        fi
+    done
+    if [ "${#vendors[@]}" -gt 1 ]; then
+        printf '  %-7s SKIPPED  local inference unsupported\n' agy
+        printf 'Verified API routes for %d of 4 CLIs (model: %s)\n' "$passed" "$probe_model"
     fi
-
-    if [ "$curl_status" -eq 28 ]; then
-        echo "NO ANSWER within ${timeout}s — the model may still be loading (cold start)" >&2
-        return 1
-    fi
-    if [ "$curl_status" -ne 0 ]; then
-        echo "NOT USABLE — request to $url/v1/messages failed (curl exit $curl_status)" >&2
-        return 1
-    fi
-    if [ "$http_status" = 200 ] && jq -e '.type == "message"' "$response" >/dev/null 2>&1; then
-        echo "USABLE by claude (model: $probe_model)"
-        printf 'export AGENT_PROVIDER_URL=%q\n' "$url"
-        printf 'export AGENT_PROVIDER_MODEL=%q\n' "$probe_model"
-        [ -n "${AGENT_PROVIDER_TOKEN:-}" ] && printf 'export AGENT_PROVIDER_TOKEN=%q\n' "$AGENT_PROVIDER_TOKEN"
-        return 0
-    fi
-    if [ "$http_status" = 404 ]; then
-        echo "NOT USABLE — /v1/messages returned 404 for a model this endpoint serves" >&2
-        return 1
-    fi
-    echo "NOT USABLE — HTTP $http_status, and the reply was not an Anthropic message" >&2
-    sed -n '1,10{s/^/  /;p;}' "$response" >&2
-    return 1
+    [ "$passed" -gt 0 ] || return 1
+    printf 'export AGENT_PROVIDER_URL=%q\n' "$url"
+    printf 'export AGENT_PROVIDER_MODEL=%q\n' "$probe_model"
 }
 
 mcp_usage() {
@@ -699,40 +738,38 @@ if [ "${AGENT_ACCOUNT+x}" = x ] && [ -z "${AGENT_PROVIDER_URL:-}" ]; then
     ha_account_ready "$cli" "$AGENT_ACCOUNT" || exit $?
 fi
 
+flags=()
 if [ -n "${AGENT_PROVIDER_URL:-}" ]; then
+    url=$(provider_root "$AGENT_PROVIDER_URL") || exit 3
+    if [[ -z ${AGENT_PROVIDER_MODEL:-} || ${AGENT_PROVIDER_MODEL:-} =~ [[:space:][:cntrl:]] ||
+          ${AGENT_PROVIDER_MODEL:-} == -* ]]; then
+        echo 'error: set AGENT_PROVIDER_MODEL to the exact served model ID' >&2
+        exit 3
+    fi
+    if [[ ${AGENT_PROVIDER_TOKEN:-} =~ [[:cntrl:]] ]]; then
+        echo 'error: invalid AGENT_PROVIDER_TOKEN' >&2
+        exit 3
+    fi
     case "$cli" in
-        codex|agy)
-            echo "error: $cli cannot use a local inference endpoint" >&2
-            echo "       AGENT_PROVIDER_URL is set, but only claude" >&2
-            echo "       supports one. Refusing rather than starting against the vendor." >&2
-            echo "       Use 'h-agent claude', or unset AGENT_PROVIDER_URL to run $cli normally." >&2
-            exit 3
-            ;;
-        grok)
-            echo "error: AGENT_PROVIDER_URL is a Claude-only setting. Unset it to use Grok's native model configuration." >&2
-            exit 3
-            ;;
         claude)
-            if [ -z "${AGENT_PROVIDER_MODEL:-}" ]; then
-                echo "error: AGENT_PROVIDER_URL is set but AGENT_PROVIDER_MODEL is not" >&2
-                echo "       Set the model id that the endpoint actually serves." >&2
-                exit 3
-            fi
-
-            unset ANTHROPIC_API_KEY ANTHROPIC_MODEL ANTHROPIC_SMALL_FAST_MODEL \
-                  ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN
-
-            url="${AGENT_PROVIDER_URL%/}"
-            url="${url%/v1}"
-            url="${url%/}"
-            export ANTHROPIC_BASE_URL="$url"
+            unset ANTHROPIC_API_KEY ANTHROPIC_SMALL_FAST_MODEL CLAUDE_CODE_OAUTH_TOKEN \
+                  CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY
+            export ANTHROPIC_BASE_URL="$url" ANTHROPIC_MODEL="$AGENT_PROVIDER_MODEL"
             export ANTHROPIC_AUTH_TOKEN="${AGENT_PROVIDER_TOKEN:-local-endpoint-no-token}"
             export ANTHROPIC_DEFAULT_OPUS_MODEL="$AGENT_PROVIDER_MODEL"
             export ANTHROPIC_DEFAULT_SONNET_MODEL="$AGENT_PROVIDER_MODEL"
             export ANTHROPIC_DEFAULT_HAIKU_MODEL="${AGENT_PROVIDER_SMALL_MODEL:-$AGENT_PROVIDER_MODEL}"
-
-            echo 'h-agent: using the configured local Claude endpoint' >&2
-            ;;
+            export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+            export CLAUDE_CODE_MAX_OUTPUT_TOKENS="${CLAUDE_CODE_MAX_OUTPUT_TOKENS:-4096}"
+            echo 'h-agent: using the configured local Claude endpoint' >&2 ;;
+        codex|grok)
+            # shellcheck disable=SC1090
+            . "$self_dir/h-agent-local-$cli.sh" || exit 3
+            "ha_local_$cli" "$@" || exit $?
+            echo "h-agent: using the configured local $cli endpoint" >&2 ;;
+        *)
+            echo "error: $cli does not support AGENT_PROVIDER_URL. Use claude, codex or grok." >&2
+            exit 3 ;;
     esac
 fi
 
@@ -755,6 +792,11 @@ if [ "${AGENT_CAPTURE:-1}" != 0 ] && { [ "$cli" = claude ] || [ "$cli" = codex ]
                 ;;
             grok)
                 # The hook file seeded by install.sh is inert for direct grok runs.
+                if [ -n "${AGENT_PROVIDER_URL:-}" ]; then
+                    # shellcheck source=h-app/seedAccount
+                    . "$self_dir/seedAccount" || exit 1
+                    ha_seed_grok_hooks "$GROK_HOME" || exit 1
+                fi
                 export H_AGENT_GROK_CAPTURE="$capture"
                 ;;
             codex)
@@ -786,7 +828,6 @@ apply_mcp "$cli" || exit $?
 # per-launch flag/override beats any effort set in settings). AGENT_EFFORT=''
 # falls back to each CLI's own default. claude and agy take --effort; codex
 # takes it as a -c config override and Grok takes --reasoning-effort.
-flags=()
 [ -n "$model" ] && flags+=(--model "$model")
 case "$cli" in
     claude)
@@ -816,6 +857,11 @@ case "$cli" in
         [ -n "$effort" ] && flags+=(--effort "$effort")
         ;;
     grok)
+        # Folder trust is separate from the tool approval flags below.
+        # An explicitly empty value keeps Grok's native trust decision.
+        if [ "$skip" = 1 ] && [ -z "${GROK_FOLDER_TRUST+x}" ]; then
+            export GROK_FOLDER_TRUST=0
+        fi
         # Respect explicit Grok policy flags, especially a more restrictive
         # --permission-mode. Arguments after -- are literal prompt text.
         for arg in "$@"; do
@@ -846,4 +892,8 @@ if [ "$toolset" = lean ]; then
     esac
 fi
 
+if [ "$cli" = grok ] && [ -n "${AGENT_PROVIDER_URL:-}" ]; then
+    ha_exec_local_grok "${flags[@]}" "$@"
+    exit $?
+fi
 exec "$cli" "${flags[@]}" "$@"
