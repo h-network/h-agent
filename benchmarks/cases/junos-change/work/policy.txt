@@ -1,0 +1,42 @@
+## r1 (fictional lab router, AS 64500), sanitized excerpt of "show configuration"
+protocols {
+    bgp {
+        group UPSTREAM-A {
+            type external;
+            peer-as 65010;
+            import IMP-A;
+            neighbor 192.0.2.1;
+        }
+        group UPSTREAM-B {
+            type external;
+            peer-as 65020;
+            import IMP-B;
+            neighbor 192.0.2.5;
+        }
+    }
+}
+policy-options {
+    policy-statement IMP-A {
+        term PREFER-SPECIFIC {
+            from route-filter 10.1.0.0/16 exact;
+            then {
+                local-preference 300;
+                accept;
+            }
+        }
+        term REST {
+            then {
+                local-preference 200;
+                accept;
+            }
+        }
+    }
+    policy-statement IMP-B {
+        term ALL {
+            then {
+                local-preference 100;
+                accept;
+            }
+        }
+    }
+}
