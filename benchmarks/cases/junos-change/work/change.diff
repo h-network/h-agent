@@ -1,0 +1,11 @@
+## r1# show | compare   (uncommitted candidate)
+
+[edit policy-options policy-statement IMP-A]
++    term DEMOTE-10 {
++        from route-filter 10.0.0.0/8 orlonger;
++        then {
++            local-preference 50;
++            accept;
++        }
++    }
+     term PREFER-SPECIFIC {

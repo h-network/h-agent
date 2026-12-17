@@ -1,0 +1,49 @@
+## r1 (fictional lab router), sanitized excerpt of "show configuration"
+routing-options {
+    autonomous-system 64500;
+    static {
+        route 198.51.100.0/24 next-hop 10.0.0.2;
+        route 198.51.101.0/24 {
+            next-hop 10.0.0.2;
+            tag 666;
+        }
+        route 198.51.102.0/24 next-hop 10.0.0.3;
+    }
+}
+protocols {
+    bgp {
+        group TRANSIT {
+            type external;
+            peer-as 64501;
+            export EXPORT-PEER;
+            neighbor 192.0.2.2;
+        }
+    }
+}
+policy-options {
+    policy-statement EXPORT-PEER {
+        term SKIP-TAGGED {
+            from {
+                protocol static;
+                tag 666;
+            }
+            then reject;
+        }
+        term OWN-STATICS {
+            from {
+                protocol static;
+                route-filter 198.51.100.0/22 upto /24;
+            }
+            then accept;
+        }
+        term DEFAULT {
+            then reject;
+        }
+    }
+    policy-statement EXPORT-PEER-OLD {
+        term ALL-STATICS {
+            from protocol static;
+            then accept;
+        }
+    }
+}
