@@ -28,8 +28,8 @@ Login, hooks, user and project instructions and approval choices are untouched.
 No Claude flag disables all plugins. The plugin step reads `enabledPlugins` from
 the files Claude reads for them with `jq` (see below), and merges
 `{name: false}` for each into the launcher's single `--settings` JSON, next to the
-capture hooks. It takes a few `jq` calls and starts no Claude process. Missing files,
-invalid JSON or a missing `jq` leave the settings untouched and never stop a launch.
+capture hooks. It takes a few `jq` calls and starts no Claude process. Missing or malformed files are ignored. If a settings file mentions
+`enabledPlugins` and `jq` is missing, a lean launch stops with exit 2.
 
 #### Which settings files count
 
@@ -38,7 +38,7 @@ and in the interactive TUI, with `demo` enabled in one file at a time:
 
 | File | From the repository root | From a subdirectory |
 |---|---|---|
-| `$CLAUDE_CONFIG_DIR` or `~/.claude/settings.json` | loaded | loaded |
+| `$CLAUDE_CONFIG_DIR/settings.json` or `~/.claude/settings.json` | loaded | loaded |
 | `<cwd>/.claude/settings.json` and `settings.local.json` | loaded | loaded |
 | `<repo root>/.claude/settings.local.json` | loaded | **loaded** |
 | `<repo root>/.claude/settings.json` | loaded | not loaded |
@@ -57,7 +57,7 @@ fails if Claude starts reading the root's `settings.json` from a subdirectory.
 Claude Code 2.1.311, a private `HOME` with a local marketplace holding a plugin
 that contributes a skill, command, agent, hook and MCP server, a project skill,
 project agent and `CLAUDE.md`, and a loopback endpoint that recorded the first
-request. No account or model was used. ``h-app/test/test_claude.py` (`RealCliTest`)` repeats this through
+request. No account or model was used. `h-app/test/test_claude.py` (`RealCliTest`) repeats this through
 the real launcher when `claude` and `jq` are installed.
 
 | Launch | Plugin | Skills | Plugin hook | Plugin MCP | Agent tool | Instructions | Capture hook |
@@ -88,8 +88,6 @@ default`) to about 4 KB with the lean default (Bash and a placeholder).
   MCP configuration active; `--strict-mcp-config` removes only the MCP part.
 - The built-in `cc-plugin-*` plugins and anything enabled by managed (policy)
   settings or `--plugin-dir` cannot be turned off this way and stay loaded.
-- Plugins enabled in a project settings file above the current directory are not
-  seen; only the working directory's `.claude/` is read.
 - With `--tools Bash`, skills, agents and plugin MCP never reach the prompt, so
   the controls above mainly stop plugin hooks and startup work. With a wider tool
   list they also remove skill and agent listings.

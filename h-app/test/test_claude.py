@@ -410,9 +410,15 @@ class ShellTest(unittest.TestCase):
             found = shutil.which(tool)
             if found:
                 (bare / tool).symlink_to(found)
-        script = f'source "{SHELL}"; flags=(); ha_lean_claude; printf "%s\\n" "${{flags[@]}}"'
+        script = f'source "{SHELL}"; flags=(); ha_lean_claude || exit $?; printf "%s\\n" "${{flags[@]}}"'
         proc = subprocess.run([str(bare / "bash"), "-c", script], capture_output=True, text=True,
                               cwd=self.work, env={"PATH": str(bare), "HOME": str(self.home)})
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("install jq", proc.stderr)
+        self.settings("user", {"theme": "dark"})
+        proc = subprocess.run([str(bare / "bash"), "-c", script], capture_output=True, text=True,
+                              cwd=self.work, env={"PATH": str(bare), "HOME": str(self.home)})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout.split(), LEAN, proc.stderr)
 
 

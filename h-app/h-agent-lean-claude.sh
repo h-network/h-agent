@@ -61,15 +61,15 @@ ha_lean_claude_tools_allow_agent() {
 # only the working directory counts.
 ha_lean_claude_settings_files() {
     local dir=$PWD root='' config=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
-    printf '%s\n' "$config/settings.json"
+    printf '%s\0' "$config/settings.json"
     while :; do
         if [ -e "$dir/.git" ]; then root=$dir; break; fi
         [ -n "$dir" ] || break
         dir=${dir%/*}
     done
-    printf '%s\n' "$PWD/.claude/settings.json" "$PWD/.claude/settings.local.json"
+    printf '%s\0' "$PWD/.claude/settings.json" "$PWD/.claude/settings.local.json"
     if [ -n "$root" ] && [ "$root" != "$PWD" ]; then
-        printf '%s\n' "$root/.claude/settings.local.json"
+        printf '%s\0' "$root/.claude/settings.local.json"
     fi
 }
 
@@ -79,10 +79,14 @@ ha_lean_claude_settings_files() {
 # single --settings. Files that do not mention enabledPlugins cost no process.
 ha_lean_claude_plugins_off() {
     local file text off='{}' part
-    while IFS= read -r file; do
+    while IFS= read -r -d '' file; do
         if [ ! -f "$file" ] || [ ! -r "$file" ]; then continue; fi
         text=$(<"$file")
         case $text in *'"enabledPlugins"'*) ;; *) continue ;; esac
+        if ! command -v jq >/dev/null 2>&1; then
+            echo 'error: install jq to filter Claude plugin settings or choose a profile with toolset=full.' >&2
+            return 2
+        fi
         part=$(jq -c '(.enabledPlugins // {}) | if type == "object" then
                       with_entries(select(.value != false) | .value = false) else {} end' \
                    "$file" 2>/dev/null) || continue
@@ -98,8 +102,7 @@ ha_lean_claude_plugins() {
         [ "$arg" = -- ] && break
         case "$arg" in --settings|--settings=*) return 0 ;; esac
     done
-    command -v jq >/dev/null 2>&1 || return 0
-    off=$(ha_lean_claude_plugins_off)
+    off=$(ha_lean_claude_plugins_off) || return $?
     [ "$off" != '{}' ] || return 0
     for ((i = ${#flags[@]} - 2; i >= 0; i--)); do
         if [ "${flags[i]}" = --settings ]; then
@@ -126,7 +129,7 @@ ha_lean_claude() {
     ha_lean_claude_has --strict-mcp-config "$@" ||
         flags+=(--strict-mcp-config)
     # Installed plugins (their skills, agents, hooks and MCP servers) stay off.
-    ha_lean_claude_plugins "$@"
+    ha_lean_claude_plugins "$@" || return $?
     # Vendor subagents stay off unless --tools asked for them. The = form is
     # required: a separate value makes the option swallow the prompt argument.
     ha_lean_claude_tools_allow_agent "$@" || ha_lean_claude_denies "$@" ||
