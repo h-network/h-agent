@@ -60,7 +60,7 @@ Environment:
   AGENT_MODEL             model for this run (native arguments take priority)
   AGENT_RESUME            1 continues the latest session in the working directory
   AGENT_SKIP_PERMISSIONS  1 (default) skips approval prompts; 0 keeps them
-                          Grok also sets GROK_FOLDER_TRUST=0 unless you set it
+                          1 sets GROK_FOLDER_TRUST=0 for Grok if unset
   AGENT_CLAUDE_TOOLS      Claude tool list (default Bash, none disables tools,
                           empty leaves tool selection to Claude)
   AGENT_EFFORT            reasoning effort for all CLIs (default: high)
@@ -857,11 +857,9 @@ case "$cli" in
         [ -n "$effort" ] && flags+=(--effort "$effort")
         ;;
     grok)
-        # Folder trust is separate from tool approval. Skip Grok's directory
-        # prompt for unattended launches unless the caller chose a value. This
-        # follows AGENT_SKIP_PERMISSIONS, not the native flags below, and
-        # writes no trust grant.
-        if [ "$skip" = 1 ] && [ -z "${GROK_FOLDER_TRUST:-}" ]; then
+        # Folder trust is separate from the tool approval flags below.
+        # An explicitly empty value keeps Grok's native trust decision.
+        if [ "$skip" = 1 ] && [ -z "${GROK_FOLDER_TRUST+x}" ]; then
             export GROK_FOLDER_TRUST=0
         fi
         # Respect explicit Grok policy flags, especially a more restrictive

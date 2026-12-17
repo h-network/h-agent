@@ -239,15 +239,17 @@ An explicit `--permission-mode`, `--effort` or
 Grok's sandbox settings alone. Use `AGENT_EFFORT=''` for a model that
 doesn't support effort levels.
 
-With `AGENT_SKIP_PERMISSIONS=1` (the default) the launcher also sets
-`GROK_FOLDER_TRUST=0` for Grok when you haven't, so an unattended launch
-doesn't stop at "Do you trust the contents of this directory?". This applies
-to local inference too, whose temporary home would otherwise ask on every
-start. It writes no trust grant and doesn't depend on native flags such as
-`--permission-mode`. Set `GROK_FOLDER_TRUST=1` (or `AGENT_SKIP_PERMISSIONS=0`)
-to get the prompt back. Any value you set, `0` or `1`, is kept. With the
-gate off, Grok loads project-controlled configuration without asking, so
-use this only in workspaces you trust.
+**Use unattended Grok only in trusted workspaces.** With
+`AGENT_SKIP_PERMISSIONS=1` (the default), h-agent sets `GROK_FOLDER_TRUST=0`
+if the variable is unset. Grok can then load project configuration without
+the directory prompt, even on repeated launches with a temporary local
+home. h-agent writes no persistent trust grant.
+
+Use `GROK_FOLDER_TRUST=1 h-agent grok` to restore the directory check while
+keeping your tool approval settings. Use `AGENT_SKIP_PERMISSIONS=0` to leave
+both decisions to Grok. Explicit `GROK_FOLDER_TRUST` values, including an
+empty value, pass through unchanged. Native `--permission-mode` controls
+tool approvals independently of folder trust.
 
 `h-agent fork grok` uses `--continue --fork-session`. Supplying an ID
 uses `--resume ID --fork-session`. Grok keeps its own session files.
@@ -400,13 +402,16 @@ Verified API routes for 3 of 4 CLIs (model: qwen3:8b)
 ```
 
 Only verified routes count. A Chat Completions-only server can score 1 of 4.
+The probe checks response formats. Streaming and tool use require a separate
+test with the actual CLI and model.
 Use `--cli claude`, `--cli codex` or `--cli grok` to check just one route.
 The second command above requires Codex's Responses route to pass.
 
 The probe prints the URL and model exports once and exits 0 if at least
 one requested route passes. It exits 1 if none pass and 2 for invalid usage.
-The token stays out of the output and curl arguments. This requires `curl`
-and `jq`. Discovery allows 10 seconds per route. Set `PROBE_TIMEOUT` to
+The token stays out of the output and curl arguments. Use HTTPS when sending
+a token over a network. The probe requires `curl` and `jq`.
+Discovery allows 10 seconds per route. Set `PROBE_TIMEOUT` to
 change the 90-second timeout for each generation request.
 
 To test the actual CLIs, run `python3 benchmarks/local_smoke.py` from a
