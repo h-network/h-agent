@@ -1,5 +1,9 @@
 # One incident. Three assistants.
 
+This network operations example shows how to share a session between CLIs
+and control the history each one sees. The same commands work for code
+reviews, troubleshooting and writing.
+
 [Download the film](../../assets/demo/poc.mp4?raw=true) · [Full GIF](../../assets/demo/walkthrough.gif) · [English captions](../../assets/demo/poc.vtt) · [Terminal replay](../../assets/demo/poc.gif) · [Original recording](../../assets/demo/poc.cast)
 
 After maintenance, a branch office loses access to its ERP application.
@@ -50,8 +54,6 @@ h-agent session list
 ```
 
 Choose an unused name and substitute it throughout if `erp` already exists.
-If you just ran the first three turns in the [README](../../README.md),
-keep that session, set `question` below and continue at **turn 4**.
 
 ### Turns 1 and 2 · Give Claude the report once
 
@@ -79,7 +81,7 @@ question="From this chat only, give the missing IPv4 prefix
 ```
 
 **Turn 3** gives Codex only the last exchange with Claude. The recorded
-answer was `10.255.0.7/32 UNKNOWN`. Skip this command if you ran it in the README.
+answer was `10.255.0.7/32 UNKNOWN`.
 
 ```sh
 h-agent run codex --session erp --history-turns 1 "$question"
