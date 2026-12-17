@@ -6,6 +6,7 @@ import json
 import threading
 import uuid
 from collections import deque
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 
 WORKERS = 4
@@ -24,7 +25,8 @@ class Problem(Exception):
 
 
 class Run:
-    def __init__(self, owner, key, digest, provider):
+    def __init__(self, owner, key, digest, provider, chat):
+        self.chat = chat
         self.id = uuid.uuid4().hex
         self.owner = owner
         self.key = key
@@ -43,8 +45,11 @@ class Run:
         return data
 
     def finish(self, status):
-        self.append({"run_id": self.id, "sequence": self.sequence + 1,
-                     "type": "run." + status, "status": status, "provider": self.provider})
+        event = {"run_id": self.id, "sequence": self.sequence + 1,
+                 "type": "run." + status, "status": status, "provider": self.provider}
+        if status == "failed":
+            event["error"] = {"code": "internal_error", "message": "The worker did not return a result."}
+        self.append(event)
 
     def append(self, event):
         if self.result:
@@ -70,7 +75,9 @@ class Run:
 
 
 class Jobs:
-    def __init__(self, cwd):
+    def __init__(self, cwd, policy):
+        self.policy = policy
+        self.deleting = set()
         self.cwd = cwd
         self.changed = threading.Condition()
         self.runs = {}
@@ -79,7 +86,24 @@ class Jobs:
         self.pool = ThreadPoolExecutor(WORKERS)
         self.closed = False
 
-    def submit(self, owner, scope, key, params):
+    @contextmanager
+    def deleting_session(self, scope, name):
+        # Exclude submissions for this conversation without holding the
+        # shared event lock over filesystem operations.
+        chat = (scope, name)
+        with self.changed:
+            if chat in self.deleting or any(r.chat == chat and not r.result for r in self.runs.values()):
+                raise Problem(409, "session_busy")
+            self.deleting.add(chat)
+        try:
+            yield
+        finally:
+            with self.changed:
+                self.deleting.remove(chat)
+
+    def submit(self, owner, scope, key, params, *, legacy=False):
+        self.policy.authorize(scope, params, legacy=legacy)
+        chat = (scope, params["conversation_id"])
         digest = hashlib.sha256(json.dumps(params, sort_keys=True).encode()).digest()
         with self.changed:
             if self.closed:
@@ -90,14 +114,16 @@ class Jobs:
                         if run.digest != digest:
                             raise Problem(409, "key_conflict")
                         return run.snapshot()
+            if chat in self.deleting:
+                raise Problem(409, "session_busy")
             if len(self.pending) + len(self.busy) >= MAX_ACTIVE:
                 raise Problem(429, "busy")
             if len(self.runs) >= MAX_RUNS:
                 oldest = next(k for k, r in self.runs.items() if r.result)
                 del self.runs[oldest]
-            run = Run(owner, key, digest, params["provider"])
+            run = Run(owner, key, digest, params["provider"], chat)
             self.runs[run.id] = run
-            self.pending[run.id] = (scope, params)
+            self.pending[run.id] = params
             self._dispatch()
             return run.snapshot()
 
@@ -114,18 +140,17 @@ class Jobs:
 
     def _dispatch(self):
         # Keep same-chat waiters out of the pool so unrelated chats can run.
-        for rid, (scope, params) in list(self.pending.items()):
+        for rid, params in list(self.pending.items()):
             if len(self.busy) >= WORKERS:
                 break
-            chat = (scope, params["conversation_id"])
-            if chat not in self.busy:
-                self.busy.add(chat)
+            run = self.runs[rid]
+            if run.chat not in self.busy:
+                self.busy.add(run.chat)
                 del self.pending[rid]
-                run = self.runs[rid]
                 run.status = "running"
-                self.pool.submit(self._work, run, chat, params)
+                self.pool.submit(self._work, run, params)
 
-    def _work(self, run, chat, params):
+    def _work(self, run, params):
         def emit(event):
             with self.changed:
                 run.append(event)
@@ -137,7 +162,7 @@ class Jobs:
                 with self.changed:
                     run.finish("cancelled")
             else:
-                execute(run_id=run.id, scope=chat[0], **params,
+                execute(run_id=run.id, scope=run.chat[0], policy=self.policy, **params,
                         cwd=self.cwd, emit=emit, cancel=run.cancel)
         except Exception:
             pass  # Never publish exception text or subprocess diagnostics.
@@ -146,7 +171,7 @@ class Jobs:
                 if not run.result:
                     run.finish("failed")
                 self._trim(run)
-                self.busy.remove(chat)
+                self.busy.remove(run.chat)
                 self._dispatch()
                 self.changed.notify_all()
 
