@@ -10,6 +10,7 @@ let name = "";
 let caps = { providers: [] };
 let live = null; // the run being followed
 let before = null; // cursor for older history
+let gen = 0; // bumps on every conversation change; stale replies are dropped
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -72,7 +73,9 @@ function addExchange(item, prepend) {
 }
 
 async function loadHistory(older) {
+  const mine = gen;
   const page = await session.history({ limit: 10, ...(older ? { before } : {}) });
+  if (mine !== gen) return;
   if (!older) $("log").replaceChildren();
   // Pages are oldest first. Older pages go above, so prepend from the newest.
   for (const item of older ? [...page.exchanges].reverse() : page.exchanges) addExchange(item, older);
@@ -87,19 +90,38 @@ async function refreshList() {
   for (const n of names) {
     const li = el("li");
     const button = el("button", "", n);
-    button.addEventListener("click", () => open(n).catch(showError));
+    button.disabled = live !== null;
+    button.addEventListener("click", () => open(n, false).catch(showError));
     li.append(button);
     list.append(li);
   }
 }
 
-async function open(n) {
+// A conversation that was never committed has no history yet: for New that is
+// an empty page, not an error.
+async function open(n, isNew) {
   showError(null);
+  gen += 1;
   name = n;
   session = client.session(n);
+  before = null;
+  $("older").hidden = true;
+  $("log").replaceChildren();
   $("title").textContent = n;
   $("chat").hidden = false;
-  await loadHistory(false);
+  try {
+    await loadHistory(false);
+  } catch (error) {
+    if (!(isNew && error instanceof HAgentError && error.status === 404)) throw error;
+  }
+}
+
+// While a run is active the page stays on its conversation, so Stop and the
+// live stream can never belong to a different one.
+function setBusy(busy) {
+  for (const control of document.querySelectorAll("#session-list button, #new-form input, #new-form button, #older")) {
+    control.disabled = busy;
+  }
 }
 
 function terminalOf(event) {
@@ -137,6 +159,7 @@ async function send(event) {
   if ($("model").value && !$("model").disabled) body.model = $("model").value;
   if ($("effort").value) body.effort = $("effort").value;
   $("send").disabled = true;
+  setBusy(true);
   const sent = turn("you", prompt);
   const box = turn("draft", "");
   const tools = el("div", "tools");
@@ -166,6 +189,7 @@ async function send(event) {
     showError(error);
   } finally {
     live = null;
+    setBusy(false);
     $("stop").disabled = true;
     $("send").disabled = false;
     refreshList().catch(() => {});
@@ -199,7 +223,7 @@ $("connect-form").addEventListener("submit", async (event) => {
 $("provider").addEventListener("change", applyProvider);
 $("new-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  open($("new-name").value.trim()).catch(showError);
+  open($("new-name").value.trim(), true).catch(showError);
   $("new-name").value = "";
 });
 $("older").addEventListener("click", () => loadHistory(true).catch(showError));
