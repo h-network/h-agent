@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>h-agent SDK demo</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header><h1>h-agent SDK demo</h1><span id="state">not connected</span></header>
+<div id="error" role="alert" hidden></div>
+<main>
+  <section id="connect">
+    <form id="connect-form" autocomplete="off">
+      <label>Bearer token <input id="token" type="password" autocomplete="off" required></label>
+      <button>Connect</button>
+    </form>
+    <p class="note">The token stays in this page's memory. Reloading forgets it.</p>
+  </section>
+  <aside id="sessions" hidden>
+    <h2>Conversations</h2>
+    <form id="new-form"><input id="new-name" placeholder="new conversation" maxlength="64" required><button>New</button></form>
+    <ul id="session-list"></ul>
+  </aside>
+  <section id="chat" hidden>
+    <h2 id="title"></h2>
+    <button id="older" hidden>Older</button>
+    <div id="log" aria-live="polite"></div>
+    <form id="send-form">
+      <div class="row">
+        <label>Provider <select id="provider"></select></label>
+        <label>Model <select id="model"></select></label>
+        <label>Effort <select id="effort"></select></label>
+        <span id="mode" class="note"></span>
+      </div>
+      <textarea id="prompt" rows="3" required></textarea>
+      <div class="row"><button id="send">Send</button><button id="stop" type="button" disabled>Stop</button></div>
+    </form>
+  </section>
+</main>
+<script type="module" src="/app.js"></script>
+</body>
+</html>
