@@ -1,0 +1,11 @@
+{
+  "prompt": "Review this Python 3.10 diff for functional regressions on documented inputs. Ignore style and performance. Return only a JSON object with one key, \"findings\", an array of strings. For each regression give \"function_name:line\" using the added statement that causes it and its 1-based line number in the resulting Python file. Count context and added lines, including blank lines, from the new hunk start. Skip deletions and diff headers. Report each faulty statement once. Use an empty array if none.",
+  "command": "cat change.diff",
+  "expected": {
+    "findings": [
+      "pick_list:14",
+      "shipping:19",
+      "carton_count:25"
+    ]
+  }
+}
