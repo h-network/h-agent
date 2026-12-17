@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -16,8 +17,28 @@ class CodexTest(unittest.TestCase):
     def test_command(self):
         prompt = "--help ' $(exit 1)\n" + "🍀" * 10000
         argv, stdin = command(prompt)
-        self.assertEqual(argv, ["exec", "--json", "--ephemeral", "-"])
+        self.assertEqual(argv, ["exec", "--json", "--ephemeral", "-c", "allow_login_shell=false", "-"])
         self.assertEqual(stdin, prompt)
+
+    def test_only_managed_turns_disable_login_shells(self):
+        with tempfile.TemporaryDirectory() as home:
+            vendor = Path(home) / "codex"
+            vendor.write_text("""#!/bin/sh
+printf '%s\\n' "$@" >args
+cat >/dev/null
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}'
+echo '{"type":"turn.completed"}'
+""")
+            vendor.chmod(0o700)
+            env = {"HOME": home, "AGENT_MCP": "0", "AGENT_CAPTURE": "0",
+                   "PATH": f"{home}:{Path(sys.executable).parent}:{os.defpath}"}
+            for args, count in ((["codex"], 0), (["codex", "exec", "-"], 0),
+                                (["run", "codex", "--json", "-"], 1)):
+                with self.subTest(args=args):
+                    subprocess.run([HERE.parent / "h-agent", *args], env=env, cwd=home,
+                                   input=b"hello", stdout=subprocess.PIPE, check=True, timeout=5)
+                    flags = (Path(home) / "args").read_text().splitlines()
+                    self.assertEqual(flags.count("allow_login_shell=false"), count)
 
     def replay(self, filename):
         adapter = Adapter()
