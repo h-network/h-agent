@@ -1,0 +1,2 @@
+# A blank line terminates the final event on the wire.
+*.sse text eol=lf whitespace=-blank-at-eof

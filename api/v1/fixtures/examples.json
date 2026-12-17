@@ -1,0 +1,58 @@
+{
+  "RunRequest": {
+    "provider": "claude",
+    "conversation_id": "research",
+    "prompt": "Read the example sign."
+  },
+  "Job": {
+    "run_id": "11111111111111111111111111111111",
+    "status": "completed",
+    "result": {
+      "run_id": "11111111111111111111111111111111",
+      "sequence": 7,
+      "provider": "claude",
+      "type": "run.completed",
+      "status": "completed",
+      "response": "Café is open.",
+      "model": "example-model",
+      "duration_ms": 10433,
+      "history_turns_included": 0,
+      "history_truncated": false,
+      "usage": {
+        "input_tokens": 38,
+        "output_tokens": 7,
+        "cache_read_input_tokens": 12
+      }
+    }
+  },
+  "HistoryPage": {
+    "conversation_id": "research",
+    "exchanges": [
+      {
+        "run_id": "11111111111111111111111111111111",
+        "prompt": "Read the example sign.",
+        "response": "Café is open.",
+        "completed_at": "2026-12-17T05:00:00Z"
+      },
+      {
+        "run_id": "22222222222222222222222222222222",
+        "prompt": "Which place?",
+        "response": "Café",
+        "completed_at": "2026-12-17T05:00:03.123Z"
+      }
+    ],
+    "has_more": false,
+    "next_cursor": null
+  },
+  "SessionList": {
+    "sessions": [
+      "research"
+    ]
+  },
+  "Forgotten": {
+    "forgotten": "research"
+  },
+  "RequestError": {
+    "error": "key_conflict"
+  }
+}
