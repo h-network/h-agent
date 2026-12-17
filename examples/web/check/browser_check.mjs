@@ -14,7 +14,7 @@ export async function checkDemo(browser, origin, token) {
   const create = async name => {
     await page.fill("#new-name", name);
     await page.click("#new-form button");
-    await page.waitForFunction(n => document.querySelector("#title").textContent === n, name);
+    await page.getByRole("heading", { name, exact: true }).waitFor();
     await page.waitForSelector("#send:enabled");
     assert.ok(await page.isHidden("#error"));
     assert.equal((await page.innerText("#log")).trim(), "");
@@ -40,14 +40,14 @@ export async function checkDemo(browser, origin, token) {
     await page.waitForSelector("#stop:enabled");
     assert.ok(await page.isDisabled("#new-name"));
     assert.ok(await page.getByRole("button", { name: "research" }).isDisabled());
-    await page.waitForFunction(() => document.querySelector(".draft .text")?.textContent);
+    await page.locator(".draft .text", { hasText: /./ }).waitFor();
     await page.click("#stop");
-    await page.waitForFunction(() => document.querySelector("#log").innerText.includes("status: cancelled"));
+    await page.locator("#log", { hasText: "status: cancelled" }).waitFor();
     await page.reload();
     await connect();
     assert.equal(await page.getByRole("button", { name: "fresh" }).count(), 0);
     await page.getByRole("button", { name: "research" }).click();
-    await page.waitForFunction(() => document.querySelector("#log").innerText.includes("first <img"));
+    await page.locator("#log", { hasText: "first <img" }).waitFor();
     assert.equal(await page.locator("#log img").count(), 0);
     assert.equal(await page.locator("#log .turn").count(), 2);
     assert.equal(await page.locator("input,select,textarea").evaluateAll(nodes =>
