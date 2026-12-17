@@ -8,11 +8,11 @@ import re
 import shutil
 import signal
 import subprocess
-import sys
 import tempfile
 import time
 
 from grading import grade
+from history_cases import CASES as HISTORY, prepare_history
 from listings import output, populate, request
 from meter import accounting, counters, elapsed, meter, reconcile
 
@@ -78,15 +78,24 @@ def run_cli(vendor, work, env, prompt, args):
     try:
         out, err = proc.communicate(prompt, timeout=75)
     except subprocess.TimeoutExpired:
-        proc.send_signal(signal.SIGTERM)
-        out, err = proc.communicate(timeout=10)
+        os.killpg(proc.pid, signal.SIGTERM)
+        try:
+            proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
         return {"status": "timeout"}, 0
     events = [json.loads(line) for line in out.splitlines()]
-    result = events[-1] if events else {"status": "no_result"}
+    terminal = [e for e in events if e.get("type") in ("run.completed", "run.failed", "run.cancelled")]
+    result = terminal[0] if len(terminal) == 1 else {"status": "no_result"}
+    if proc.returncode and result["status"] == "completed":
+        result["status"] = "exit_mismatch"
     return result, sum(e["type"] == "tool.started" for e in events)
 
 
 def prepare(work, case):
+    if case in HISTORY:
+        return None, *prepare_history(work.parent / "home", case)
     if case in SHELL:
         populate(work, 10)
         answer = "report-010.txt"
@@ -101,7 +110,7 @@ def prepare(work, case):
     return task["command"], task["prompt"], task["expected"], []
 
 
-def trial(endpoint, model, window, vendor, case, rep):
+def trial(endpoint, model, window, vendor, case, rep, *, inline=False):
     with tempfile.TemporaryDirectory() as tmp:
         home, work = Path(tmp) / "home", Path(tmp) / "work"
         home.mkdir()
@@ -109,11 +118,17 @@ def trial(endpoint, model, window, vendor, case, rep):
         subprocess.run(["git", "init", "-q", work], check=True)
         command, prompt, expected, args = prepare(work, case)
         evidence = None
-        if command:
+        if inline:
+            if not command:
+                raise ValueError("inline mode requires a command fixture")
+            text = output(work, command)
+            prompt = f"Use no tools. The command `{command}` returned:\n\n{text}\n{prompt}"
+            command = None
+        elif command:
             prompt = (f"Use the shell exactly once. Run this exact command in the current directory: "
                       f"`{command}`. Use no other tools or commands. " + prompt)
             evidence = max(output(work, command).splitlines(), key=len).strip()
-        else:
+        elif case not in HISTORY:
             prompt = "Use no tools. " + prompt
         before = counters(endpoint)
         with meter(endpoint, command, work, evidence) as server:
@@ -125,9 +140,18 @@ def trial(endpoint, model, window, vendor, case, rep):
         cached = reconcile(before, counters(endpoint), totals)
         answer = result.get("response", "")
         verdict = grade(answer, expected)
-        observed = any(r.get("evidence") for r in server.records)
+        observed = any(r.get("evidence") and r.get("tools") and r.get("http") == 200
+                       for r in server.records[1:])
         verified = (server.called and observed and tools == 1) if command else not server.called and not tools
-        return dict(model=model, vendor=vendor, case=case, rep=rep, ms=duration,
+        if case in HISTORY:
+            turns = int(case.split("-")[1])
+            verified = (verified and result.get("history_turns_included") == turns
+                        and result.get("history_truncated") is (turns < 6))
+            if case.startswith("session-"):
+                transcript = (home / ".h-agent/sessions/handoff.jsonl").read_text().splitlines()
+                verified = (verified and len(transcript) == 7
+                            and json.loads(transcript[-1])["response"] == answer)
+        return dict(model=model, vendor=vendor, case=case, rep=rep, ms=duration, inline=inline,
                     totals=totals, cached=cached, status=result["status"], error=result.get("error", {}).get("code"),
                     usage=result.get("usage"), requests=server.records, tools=tools,
                     history=result.get("history_turns_included"), verified=verified,
@@ -138,16 +162,27 @@ def trial(endpoint, model, window, vendor, case, rep):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("endpoint")
-    parser.add_argument("--cases", nargs="+", choices=[*SHELL, *TASKS], default=[*SHELL, *TASKS])
+    parser.add_argument("--cases", nargs="+", choices=[*SHELL, *TASKS, *HISTORY], default=None)
     parser.add_argument("--vendors", nargs="+", choices=VENDORS, default=VENDORS)
+    parser.add_argument("--inline", action="store_true", help="include the command output in the initial prompt")
     parser.add_argument("--reps", type=int, default=3)
     args = parser.parse_args()
+    if not args.cases:
+        args.cases = (["long", "names"] if args.inline else list(SHELL)) + TASKS
+    if args.reps <= 0 or (args.inline and set(args.cases) & {"control", *HISTORY}):
+        parser.error("use positive reps and command fixtures only for --inline")
     served, = request(args.endpoint, "/v1/models")["data"]
     for rep in range(1, args.reps + 1):
         for i, case in enumerate(args.cases):
             offset = (rep - 1 + i) % len(args.vendors)
             for vendor in args.vendors[offset:] + args.vendors[:offset]:
-                row = trial(args.endpoint, served["id"], served["max_model_len"], vendor, case, rep)
+                try:
+                    row = trial(args.endpoint, served["id"], served["max_model_len"], vendor, case,
+                                rep, inline=args.inline)
+                except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                    row = dict(model=served["id"], vendor=vendor, case=case, rep=rep,
+                               inline=args.inline, status="harness_error", passed=False,
+                               error=type(exc).__name__, totals=None)
                 print(json.dumps(row, separators=(",", ":")), flush=True)
 
 
