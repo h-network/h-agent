@@ -27,7 +27,12 @@ case "$args" in
             if [ "$1" = -o ]; then output=$2; shift 2; else shift; fi
         done
         case "${TEST_PROBE_CASE:-success}" in
-            success|ollama)
+            success|ollama|partial|chatonly)
+                case "${TEST_PROBE_CASE:-success}:$args" in
+                    partial:*'/v1/responses '*) exit 28 ;;
+                    chatonly:*'/v1/messages '*|chatonly:*'/v1/responses '*)
+                        printf '{"error":"unsupported"}' >"$output"; printf 404; exit 0 ;;
+                esac
                 case "$args" in
                     *'/v1/responses '*) printf '{"object":"response","status":"completed"}' ;;
                     *'/v1/chat/completions '*) printf '{"choices":[{"message":{"role":"assistant"}}]}' ;;
@@ -51,26 +56,51 @@ assert_has() { grep -Fq -- "$2" <<<"$1" || fail "missing: $2"; }
 
 output=$(AGENT_PROVIDER_TOKEN=secret "$root/h-agent" probeProvider http://localhost:8000/v1/ served-model)
 assert_has "$output" 'serves (from /v1/models):'
-assert_has "$output" 'USABLE by claude (model: served-model)'
+assert_has "$output" 'Verified API routes for 3 of 4 CLIs (model: served-model)'
+for vendor in claude codex grok; do
+    grep -Eq "^  $vendor +OK +/v1/" <<<"$output" || fail "missing successful $vendor"
+done
+grep -Eq '^  agy +SKIPPED' <<<"$output" || fail 'missing unsupported agy'
+test "$(grep -c '/v1/models$' "$TEST_PROBE_LOG")" = 1 || fail 'unexpected model discovery count'
+test "$(grep -c -- '-X POST ' "$TEST_PROBE_LOG")" = 3 || fail 'unexpected request count'
+test "$(grep -c '^export AGENT_PROVIDER_' <<<"$output")" = 2 || fail 'duplicate settings'
 assert_has "$output" 'export AGENT_PROVIDER_URL=http://localhost:8000'
 assert_has "$output" 'export AGENT_PROVIDER_MODEL=served-model'
 grep -Fq -- '--max-time 10 http://localhost:8000/v1/models' "$TEST_PROBE_LOG"
 grep -Fq -- 'anthropic-version: 2023-06-01' "$TEST_PROBE_LOG.headers"
-grep -Fq -- 'x-api-key: secret' "$TEST_PROBE_LOG.headers"
+test "$(grep -Fc 'x-api-key: secret' "$TEST_PROBE_LOG.headers")" = 1 || fail 'Claude header reused'
 grep -Fq -- 'Authorization: Bearer secret' "$TEST_PROBE_LOG.headers"
 if grep -Fq secret "$TEST_PROBE_LOG" || [[ $output == *secret* ]]; then fail 'token exposed'; fi
 grep -Fq -- '"model":"served-model"' "$TEST_PROBE_LOG"
 
-for vendor in codex grok; do
-    output=$("$root/h-agent" probeProvider --cli "$vendor" http://localhost:8000/v1)
-    assert_has "$output" "USABLE by $vendor (model: served-model)"
-    if TEST_PROBE_CASE=wrong "$root/h-agent" probeProvider --cli "$vendor" http://localhost:8000 \
-        >/dev/null 2>&1; then fail "accepted the wrong protocol for $vendor"; fi
-done
 grep -Fq -- '/v1/responses ' "$TEST_PROBE_LOG"
 grep -Fq -- '"max_output_tokens":16' "$TEST_PROBE_LOG"
 grep -Fq -- '/v1/chat/completions ' "$TEST_PROBE_LOG"
+
+for vendor in claude codex grok; do
+    : >"$TEST_PROBE_LOG"
+    output=$("$root/h-agent" probeProvider --cli "$vendor" http://localhost:8000/v1)
+    assert_has "$output" "USABLE by $vendor (model: served-model)"
+    test "$(grep -c -- '-X POST ' "$TEST_PROBE_LOG")" = 1 || fail "extra requests for --cli $vendor"
+    if [[ $output == *'of 4 CLIs'* ]]; then fail 'reported untested routes'; fi
+    [ "$vendor" != claude ] || continue
+    if TEST_PROBE_CASE=wrong "$root/h-agent" probeProvider --cli "$vendor" http://localhost:8000 \
+        >/dev/null 2>&1; then fail "accepted the wrong protocol for $vendor"; fi
+done
 if "$root/h-agent" probeProvider --cli agy http://localhost >/dev/null 2>&1; then fail 'accepted agy'; fi
+
+output=$(TEST_PROBE_CASE=partial "$root/h-agent" probeProvider http://localhost second-model 2>"$tmp/error")
+assert_has "$output" 'Verified API routes for 2 of 4 CLIs (model: second-model)'
+grep -Eq '^  codex +FAILED' <<<"$output"
+grep -Eq '^  grok +OK' <<<"$output"
+grep -Fq 'codex NO ANSWER' "$tmp/error"
+assert_has "$output" 'export AGENT_PROVIDER_MODEL=second-model'
+
+output=$(TEST_PROBE_CASE=chatonly "$root/h-agent" probe-provider http://localhost 2>"$tmp/error")
+assert_has "$output" 'Verified API routes for 1 of 4 CLIs'
+grep -Eq '^  grok +OK' <<<"$output"
+if TEST_PROBE_CASE=chatonly "$root/h-agent" probeProvider --cli claude http://localhost \
+    >/dev/null 2>&1; then fail 'accepted chat-only endpoint for Claude'; fi
 
 output=$(TEST_PROBE_CASE=ollama "$root/h-agent" probe-provider http://localhost:8000)
 assert_has "$output" 'serves (from /api/tags):'
@@ -88,9 +118,13 @@ fi
 grep -Fq 'NO ANSWER within 3s' "$tmp/error"
 
 if TEST_PROBE_CASE=missing "$root/h-agent" probeProvider http://localhost:8000 \
-    >/dev/null 2>"$tmp/error"; then
+    >"$tmp/output" 2>"$tmp/error"; then
     fail 'accepted a missing Anthropic route'
+else
+    test "$?" -eq 1 || fail 'all routes missing did not exit 1'
 fi
+grep -Fq 'Verified API routes for 0 of 4 CLIs' "$tmp/output"
+if grep -q '^export ' "$tmp/output"; then fail 'offered settings with no verified routes'; fi
 grep -Fq '/v1/messages returned 404 for a model this endpoint serves' "$tmp/error"
 
 if TEST_PROBE_CASE=invalid "$root/h-agent" probeProvider http://localhost:8000 \

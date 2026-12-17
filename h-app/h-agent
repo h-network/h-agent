@@ -45,7 +45,7 @@ usage: h-agent [claude|agy|codex|grok] [args...]
   mcp      register MCP servers once; every launch injects them into
            claude, codex, agy and grok (see 'h-agent mcp --help')
   probeProvider
-           check the selected CLI's API route (default: claude)
+           check local API routes for Claude, Codex and Grok, or select one with --cli
   --log    print the capture log (AGENT_CAPTURE_FILE); optionally filtered
            to one CLI, AGENT_NAME label, or session id
 
@@ -188,31 +188,69 @@ probe_provider_usage() {
     cat <<'HELP'
 usage: h-agent probeProvider [--cli claude|codex|grok] <url> [model-id]
 
-List models from /v1/models or /api/tags, then send a small request using
-the chosen CLI's route. Defaults to claude. Requires curl and jq.
-PROBE_TIMEOUT sets the generation timeout in seconds (default 90).
+Discover models, then check the selected model on the Claude, Codex and
+Grok API routes. Use --cli for a single route. Requires curl and jq.
+Exit 0 if any requested route passes, 1 if none pass, 2 for invalid usage.
+PROBE_TIMEOUT sets the timeout per generation request in seconds (default 90).
 AGENT_PROVIDER_TOKEN supplies an optional endpoint token.
 HELP
 }
 
+# One independent request. Keep Claude-specific headers local to this call.
+probe_provider_route() {
+    local vendor=$1 url=$2 probe_model=$3 response=$4
+    local endpoint check name payload http_status curl_status
+    local headers="Authorization: Bearer $token"
+    case "$vendor" in
+        claude) endpoint=messages; check='.type == "message"'; name='an Anthropic message' ;;
+        codex) endpoint=responses; check='.object == "response" and .error == null and (.status == "completed" or .status == "incomplete")'; name='a Responses result' ;;
+        grok) endpoint=chat/completions; check='.choices[0].message | type == "object"'; name='a Chat Completions result' ;;
+    esac
+    if [ "$vendor" = codex ]; then
+        payload=$(jq -nc --arg model "$probe_model" '{model:$model, input:"hi", max_output_tokens:16, store:false}') || return 1
+    else
+        payload=$(jq -nc --arg model "$probe_model" \
+            '{model:$model, max_tokens:1, messages:[{role:"user", content:"hi"}]}') || return 1
+    fi
+    if [ "$vendor" = claude ]; then
+        headers+=$'\nanthropic-version: 2023-06-01\nx-api-key: '"$token"
+    fi
+    if http_status=$(curl -sS --max-time "$timeout" -o "$response" -w '%{http_code}' \
+        -X POST "$url/v1/$endpoint" -H 'content-type: application/json' -H @- \
+        --data "$payload" <<<"$headers" 2>/dev/null); then
+        curl_status=0
+    else
+        curl_status=$?
+    fi
+    if [ "$curl_status" -eq 28 ]; then
+        echo "$vendor NO ANSWER within ${timeout}s — the model may still be loading (cold start)" >&2
+    elif [ "$curl_status" -ne 0 ]; then
+        echo "$vendor NOT USABLE — request to /v1/$endpoint failed (curl exit $curl_status)" >&2
+    elif [ "$http_status" = 200 ] && jq -e "$check" "$response" >/dev/null 2>&1; then
+        printf '/v1/%s' "$endpoint"
+        return 0
+    elif [ "$http_status" = 404 ]; then
+        echo "$vendor NOT USABLE — /v1/$endpoint returned 404 for a model this endpoint serves" >&2
+    else
+        echo "$vendor NOT USABLE — HTTP $http_status, and the reply was not $name" >&2
+    fi
+    return 1
+}
+
 probe_provider() {
-    local vendor=claude
+    local vendors=(claude codex grok)
     case "${1:-}" in
         -h|--help|help) probe_provider_usage; return 0 ;;
-        --cli) [ "$#" -ge 2 ] || { probe_provider_usage >&2; return 2; }
-            vendor=$2; shift 2 ;;
+        --cli)
+            case "${2:-}" in
+                claude|codex|grok) vendors=("$2"); shift 2 ;;
+                *) probe_provider_usage >&2; return 2 ;;
+            esac ;;
     esac
     if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
         probe_provider_usage >&2
         return 2
     fi
-    local endpoint check schema name
-    case "$vendor" in
-        claude) endpoint=messages; check='.type == "message"'; name='an Anthropic message' ;;
-        codex) endpoint=responses; check='.object == "response" and .error == null and (.status == "completed" or .status == "incomplete")'; name='a Responses result' ;;
-        grok) endpoint=chat/completions; check='.choices[0].message | type == "object"'; name='a Chat Completions result' ;;
-        *) probe_provider_usage >&2; return 2 ;;
-    esac
     local dependency
     for dependency in curl jq; do
         if ! command -v "$dependency" >/dev/null 2>&1; then
@@ -223,7 +261,7 @@ probe_provider() {
 
     local url requested_model=${2:-} timeout=${PROBE_TIMEOUT:-90}
     local token=${AGENT_PROVIDER_TOKEN:-local-endpoint-no-token}
-    local models='' route response http_status curl_status payload probe_model
+    local models='' route schema probe_model
     url=$(provider_root "$1") || return 2
     if [[ $token =~ [[:cntrl:]] ]]; then
         echo 'error: invalid AGENT_PROVIDER_TOKEN' >&2
@@ -254,41 +292,28 @@ probe_provider() {
         probe_model=${models%%$'\n'*}
     fi
 
-    if [ "$vendor" = codex ]; then
-        payload=$(jq -nc --arg model "$probe_model" '{model:$model, input:"hi", max_output_tokens:16, store:false}') || return 1
-    else
-        payload=$(jq -nc --arg model "$probe_model" \
-            '{model:$model, max_tokens:1, messages:[{role:"user", content:"hi"}]}') || return 1
-    fi
-    if [ "$vendor" = claude ]; then
-        headers+=$'\nanthropic-version: 2023-06-01\nx-api-key: '"$token"
-    fi
-    local tmpdir
+    local tmpdir vendor endpoint passed=0
     tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/h-agent-probe.XXXXXXXX") || return 1
-    response=$tmpdir/response
     trap 'rm -rf "$tmpdir"' RETURN
-    if http_status=$(curl -sS --max-time "$timeout" -o "$response" -w '%{http_code}' \
-        -X POST "$url/v1/$endpoint" -H 'content-type: application/json' -H @- \
-        --data "$payload" <<<"$headers" 2>/dev/null); then
-        curl_status=0
-    else
-        curl_status=$?
+    for vendor in "${vendors[@]}"; do
+        if endpoint=$(probe_provider_route "$vendor" "$url" "$probe_model" "$tmpdir/$vendor"); then
+            passed=$((passed + 1))
+            if [ "${#vendors[@]}" -eq 1 ]; then
+                echo "USABLE by $vendor (model: $probe_model)"
+            else
+                printf '  %-7s OK       %s\n' "$vendor" "$endpoint"
+            fi
+        elif [ "${#vendors[@]}" -gt 1 ]; then
+            printf '  %-7s FAILED\n' "$vendor"
+        fi
+    done
+    if [ "${#vendors[@]}" -gt 1 ]; then
+        printf '  %-7s SKIPPED  local inference unsupported\n' agy
+        printf 'Verified API routes for %d of 4 CLIs (model: %s)\n' "$passed" "$probe_model"
     fi
-    if [ "$curl_status" -eq 28 ]; then
-        echo "NO ANSWER within ${timeout}s — the model may still be loading (cold start)" >&2
-    elif [ "$curl_status" -ne 0 ]; then
-        echo "NOT USABLE — request to /v1/$endpoint failed (curl exit $curl_status)" >&2
-    elif [ "$http_status" = 200 ] && jq -e "$check" "$response" >/dev/null 2>&1; then
-        echo "USABLE by $vendor (model: $probe_model)"
-        printf 'export AGENT_PROVIDER_URL=%q\n' "$url"
-        printf 'export AGENT_PROVIDER_MODEL=%q\n' "$probe_model"
-        return 0
-    elif [ "$http_status" = 404 ]; then
-        echo "NOT USABLE — /v1/$endpoint returned 404 for a model this endpoint serves" >&2
-    else
-        echo "NOT USABLE — HTTP $http_status, and the reply was not $name" >&2
-    fi
-    return 1
+    [ "$passed" -gt 0 ] || return 1
+    printf 'export AGENT_PROVIDER_URL=%q\n' "$url"
+    printf 'export AGENT_PROVIDER_MODEL=%q\n' "$probe_model"
 }
 
 mcp_usage() {
