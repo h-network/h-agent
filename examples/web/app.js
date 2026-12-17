@@ -27,28 +27,35 @@ function showError(error) {
   box.hidden = false;
 }
 
-// The capability payload shape is read here only (pending the contract revision).
+// Choices come from client.capabilities(). A fixed (local) model is shown and
+// never sent. Unavailable providers stay visible but cannot be selected.
 function providersOf(c) {
-  const list = Array.isArray(c?.providers) ? c.providers : Object.entries(c?.providers ?? {})
-    .map(([id, value]) => ({ id, ...value }));
-  return list.map((p) => ({ id: p.id ?? p.name, available: p.available ?? p.allowed ?? true,
-    models: p.models ?? [], efforts: p.efforts ?? p.effort ?? [] }))
-    .filter((p) => p.id);
+  return Object.entries(c?.providers ?? {}).map(([id, p]) => {
+    const prefs = (p.model?.preferences ?? []).map((x) => x.model);
+    return { id, available: Boolean(p.available), reason: p.reason, streaming: p.streaming,
+      fixed: p.model?.fixed ?? null, efforts: p.efforts ?? [],
+      models: p.model?.fixed ? [] : [...new Set(p.model?.allowed ?? prefs)] };
+  });
 }
+
 function fill(select, values, blank) {
   select.replaceChildren();
   if (blank) select.append(new Option(blank, ""));
-  for (const v of values) {
-    const id = typeof v === "string" ? v : v.id ?? v.name;
-    select.append(new Option(id, id));
-  }
-  select.disabled = !values.length && !blank;
+  for (const v of values) select.append(new Option(v, v));
+  select.disabled = !values.length;
 }
 
 function applyProvider() {
   const p = providersOf(caps).find((x) => x.id === $("provider").value);
-  fill($("model"), p?.models ?? [], "default model");
+  if (p?.fixed) {
+    fill($("model"), [p.fixed]);
+  } else {
+    fill($("model"), p?.models ?? [], "default model");
+    $("model").disabled = false;
+  }
   fill($("effort"), p?.efforts ?? [], "default effort");
+  $("effort").disabled = false;
+  $("mode").textContent = p ? `${caps.mode} · streaming: ${p.streaming}` : "";
 }
 
 function turn(kind, text) {
@@ -116,7 +123,7 @@ async function send(event) {
   showError(null);
   const prompt = $("prompt").value;
   const body = { provider: $("provider").value, prompt };
-  if ($("model").value) body.model = $("model").value;
+  if ($("model").value && !$("model").disabled) body.model = $("model").value;
   if ($("effort").value) body.effort = $("effort").value;
   $("send").disabled = true;
   const sent = turn("you", prompt);
@@ -160,7 +167,13 @@ $("connect-form").addEventListener("submit", async (event) => {
     client = new HAgent({ baseUrl: "", token: $("token").value });
     $("token").value = "";
     caps = await client.capabilities();
-    fill($("provider"), providersOf(caps).filter((p) => p.available));
+    $("provider").replaceChildren();
+    for (const p of providersOf(caps)) {
+      const option = new Option(p.available ? p.id : `${p.id} (${p.reason ?? "unavailable"})`, p.id);
+      option.disabled = !p.available;
+      $("provider").append(option);
+    }
+    $("provider").value = providersOf(caps).find((p) => p.available)?.id ?? "";
     applyProvider();
     await refreshList();
     $("sessions").hidden = false;
@@ -169,7 +182,6 @@ $("connect-form").addEventListener("submit", async (event) => {
   } catch (error) {
     client = null;
     showError(error);
-    $("chat").hidden = false;
   }
 });
 $("provider").addEventListener("change", applyProvider);

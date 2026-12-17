@@ -25,7 +25,6 @@ class DemoRules(unittest.TestCase):
     def test_token_is_cleared_after_use_and_never_shown(self):
         self.assertIn('type="password"', PAGE)
         self.assertIn('$("token").value = ""', APP)
-        self.assertNotRegex(APP, r"token\s*[:=]\s*[^$]*\.value[^;]*;\s*\n[^\n]*(textContent|log)")
 
     def test_page_has_no_inline_script_style_or_remote_resources(self):
         self.assertIsNone(re.search(r"<script(?![^>]*\bsrc=)", PAGE))

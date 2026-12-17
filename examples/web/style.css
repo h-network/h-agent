@@ -16,3 +16,4 @@ textarea { width: 100%; box-sizing: border-box; font: inherit; }
 .usage { white-space: pre-wrap; font-family: ui-monospace, monospace; }
 #error { color: #8b1a10; background: #fdecea; padding: .5rem; margin-top: .5rem; }
 #error { margin: 0 1rem; }
+#error { margin: 0 1rem; }
