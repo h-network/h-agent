@@ -52,14 +52,15 @@ def per_pass(n, wins):
     return f"{n / wins:,.0f}" if wins else "—"
 
 
-def table(headers, lines):
+def table(headers, lines, *, last=False):
     def line(items):
         print("| " + " | ".join(map(str, items)) + " |")
     line(headers)
     line(["---"] * len(headers))
     for items in lines:
         line(items)
-    print()
+    if not last:
+        print()
 
 
 def task_metrics(records):
@@ -144,7 +145,7 @@ def render(rows, reps):
         print("### History\n")
         print("Median server input tokens with exact answer counts in parentheses. "
               "A missing fact must be reported as UNKNOWN.\n")
-        table(["CLI", *HISTORY], history)
+        table(["CLI", *HISTORY], history, last=model == models[-1])
 
 
 if __name__ == "__main__":
