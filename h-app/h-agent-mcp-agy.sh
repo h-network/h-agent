@@ -32,7 +32,8 @@ _ha_mcp_agy_token_var() {
         mcp_token_var "$1" agy
         return 0
     fi
-    local n=${1//-/_}
+    local n=${1//_/__}
+    n=${n//-/_h}
     printf 'HAGENT_MCP_TOKEN_%s' "$n"
 }
 
@@ -62,6 +63,70 @@ _ha_mcp_agy_has_native_enabled() {
             fi
         done
     fi
+    return 1
+}
+
+_ha_mcp_agy_dir_has_workspace_mcp() {
+    local base=$1 cdir plugin_cfg pjson rc
+    for cdir in .agents .agent _agents _agent; do
+        [ -d "$base/$cdir" ] || continue
+        if _ha_mcp_agy_file_has_enabled_server "$base/$cdir/mcp_config.json"; then
+            return 0
+        fi
+        if [ -d "$base/$cdir/plugins" ]; then
+            for plugin_cfg in "$base/$cdir/plugins"/*/mcp_config.json; do
+                [ -e "$plugin_cfg" ] || continue
+                if _ha_mcp_agy_file_has_enabled_server "$plugin_cfg"; then
+                    return 0
+                fi
+            done
+        fi
+        pjson="$base/$cdir/plugins.json"
+        if [ -s "$pjson" ]; then
+            rc=0
+            jq -e '
+                if type == "array" then length > 0
+                elif type == "object" then length > 0
+                else true end
+            ' "$pjson" >/dev/null 2>&1 || rc=$?
+            if [ "$rc" -ne 1 ]; then
+                return 0
+            fi
+        fi
+    done
+    return 1
+}
+
+_ha_mcp_agy_has_workspace_mcp() {
+    local cur parent git_root=""
+    cur=$(pwd -P 2>/dev/null) || return 0
+    # Find nearest .git root so we scan from cwd up to the repository root
+    # (or only cwd if outside a Git repository).
+    local probe=$cur
+    while :; do
+        if [ -e "$probe/.git" ]; then
+            git_root=$probe
+            break
+        fi
+        parent=${probe%/*}
+        [ -n "$parent" ] || parent=/
+        [ "$parent" != "$probe" ] || break
+        probe=$parent
+    done
+
+    probe=$cur
+    while :; do
+        if _ha_mcp_agy_dir_has_workspace_mcp "$probe"; then
+            return 0
+        fi
+        if [ -z "$git_root" ] || [ "$probe" = "$git_root" ]; then
+            break
+        fi
+        parent=${probe%/*}
+        [ -n "$parent" ] || parent=/
+        [ "$parent" != "$probe" ] || break
+        probe=$parent
+    done
     return 1
 }
 
@@ -179,6 +244,11 @@ ha_mcp_agy() {
     fi
 
     ha_mcp_agy_cleanup
+
+    if _ha_mcp_agy_has_workspace_mcp; then
+        echo 'error: workspace MCP configuration would run outside h-agent isolation. Disable or remove workspace MCP servers before launching agy.' >&2
+        return 2
+    fi
 
     local orig_home=${HOME:-}
     local selected_count

@@ -117,13 +117,14 @@ registrations:
   symlinks, while `~/.gitconfig`, `~/.ssh`, and other top-level dotfiles are
   intentionally not symlinked. Clean launches (`selected == "{}"` with no
   enabled native/global-plugin MCP servers) keep the real `HOME` unchanged.
-- **Workspace MCP files**: `agy 1.5.32` also loads
-  `<workspace>/.agents/mcp_config.json` and
-  `<workspace>/.agents/plugins/*/mcp_config.json` from the repository directory.
-  Because those live in the workspace rather than `$HOME`, private-`HOME`
-  isolation suppresses global `~/.gemini/config/mcp_config.json` and global
-  `~/.gemini/config/plugins/*/mcp_config.json` only; workspace `.agents/` MCP
-  definitions remain under workspace control.
+- **Workspace MCP files**: `agy 1.5.32` also loads MCP configs from workspace
+  customization directories (`.agents/`, `.agent/`, `_agents/`, `_agent/` —
+  including `mcp_config.json`, `plugins/*/mcp_config.json`, and `plugins.json`)
+  walking from `cwd` up to the Git repository root. Because those live in the
+  workspace rather than `$HOME`, `ha_mcp_agy` scans from `cwd` up to the
+  repository root and **fails closed (exit `2`) before launching `agy`** with a
+  generic error (never printing config contents) whenever an enabled workspace
+  MCP server or workspace `plugins.json` would run outside `h-agent` isolation.
 
 ## Verified lean scope (`agy 1.5.32`, headless and interactive PTY)
 
