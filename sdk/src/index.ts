@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 import { aborted, check, HAgentError, transport } from "./errors.js";
-import { frames, parseJSON, validateEvent } from "./sse.js";
+import { frames, parseJSON, terminal, validateEvent } from "./sse.js";
 import type { Capabilities, HistoryOptions, HistoryPage, Options, Result, Snapshot,
   StreamEvent, StreamOptions, Submission, Turn } from "./types.js";
 
@@ -28,6 +28,13 @@ function wait(signal?: AbortSignal, retry = 0) {
   });
 }
 
+interface RequestOptions extends Options {
+  method?: "GET" | "POST" | "DELETE";
+  data?: object;
+  key?: string;
+  stream?: boolean;
+}
+
 class API {
   #root: string;
   #token: string;
@@ -42,8 +49,7 @@ class API {
     this.#token = token;
   }
 
-  async request(path: string, signal?: AbortSignal, method = "GET", data?: object, key?: string,
-                stream = false): Promise<Response> {
+  async request(path: string, { signal, method = "GET", data, key, stream }: RequestOptions) {
     aborted(signal);
     const headers: Record<string, string> = {
       Authorization: "Bearer " + this.#token,
@@ -69,8 +75,8 @@ class API {
     } catch (error) { return transport(error, signal); }
   }
 
-  async json(path: string, signal?: AbortSignal, method?: string, data?: object, key?: string) {
-    const response = await this.request(path, signal, method, data, key);
+  async json(path: string, { signal, ...options }: RequestOptions) {
+    const response = await this.request(path, { signal, ...options });
     try { return parseJSON(await response.text()); }
     catch (error) { return transport(error, signal); }
   }
@@ -80,7 +86,7 @@ function snapshot(value: any, id?: string): Snapshot {
   check(typeof value?.run_id === "string" && value.run_id && (!id || id === value.run_id));
   if (value.result) {
     validateEvent(value.result, value.run_id);
-    check("status" in value.result && value.status === value.result.status);
+    check(terminal(value.result) && value.status === value.result.status);
   } else check(["queued", "running", "cancelling"].includes(value.status));
   return value;
 }
@@ -90,13 +96,13 @@ export class HAgent {
   constructor(options: { baseUrl: string; token: string }) { this.#api = new API(options); }
 
   async capabilities({ signal }: Options = {}): Promise<Capabilities> {
-    const info = await this.#api.json("/capabilities", signal);
+    const info = await this.#api.json("/capabilities", { signal });
     check(info?.providers && info.limits && ["local", "hosted"].includes(info.mode));
     return info;
   }
 
   async list({ signal }: Options = {}): Promise<string[]> {
-    const names = (await this.#api.json("/sessions", signal))?.sessions;
+    const names = (await this.#api.json("/sessions", { signal }))?.sessions;
     check(Array.isArray(names) && names.every(name => typeof name === "string"));
     return names;
   }
@@ -105,7 +111,7 @@ export class HAgent {
   run(runId: string) { return new Run(this.#api, runId); }
 
   async submit({ idempotencyKey, ...request }: Submission, { signal }: Options = {}) {
-    const job = snapshot(await this.#api.json("/runs", signal, "POST", request, idempotencyKey));
+    const job = snapshot(await this.#api.json("/runs", { signal, method: "POST", data: request, key: idempotencyKey }));
     return new Run(this.#api, job.run_id, job);
   }
 }
@@ -128,14 +134,14 @@ export class Session {
     const query = new URLSearchParams();
     if (limit !== undefined) query.set("limit", String(limit));
     if (before !== undefined) query.set("before", before);
-    const page = await this.#api.json(this.#path + "/history" + (query.size ? "?" + query : ""), signal);
+    const page = await this.#api.json(this.#path + "/history" + (query.size ? "?" + query : ""), { signal });
     check(page?.conversation_id === this.id && Array.isArray(page.exchanges)
       && typeof page.has_more === "boolean" && (page.next_cursor === null || typeof page.next_cursor === "string"));
     return page;
   }
 
   async forget({ signal }: Options = {}): Promise<void> {
-    const reply = await this.#api.json(this.#path, signal, "DELETE");
+    const reply = await this.#api.json(this.#path, { signal, method: "DELETE" });
     check(reply?.forgotten === this.id);
   }
 }
@@ -160,8 +166,8 @@ export class Run {
 
   async #snapshot(cancel: boolean, signal?: AbortSignal) {
     try {
-      const value = cancel ? await this.#api.json(this.#path + "/cancel", signal, "POST")
-        : await this.#api.json(this.#path, signal);
+      const value = cancel ? await this.#api.json(this.#path + "/cancel", { signal, method: "POST" })
+        : await this.#api.json(this.#path, { signal });
       const job = snapshot(value, this.runId);
       this.#known = true;
       if (job.result) this.#terminal = job.result;
@@ -196,8 +202,7 @@ export class Run {
     while (true) {
       let gap = false;
       try {
-        const response = await this.#api.request(this.#path + "/events?after=" + after,
-          signal, "GET", undefined, undefined, true);
+        const response = await this.#api.request(this.#path + "/events?after=" + after, { signal, stream: true });
         this.#known = true;
         for await (const event of frames(response, this.runId, signal)) {
           aborted(signal);
@@ -205,9 +210,9 @@ export class Run {
           if (event.sequence !== after + 1) { gap = true; break; }
           after = event.sequence;
           retries = 0;
-          if ("status" in event) this.#terminal = event;
+          if (terminal(event)) this.#terminal = event;
           yield event;
-          if ("status" in event) return;
+          if (terminal(event)) return;
         }
       } catch (error) {
         if (error instanceof HAgentError && error.code === "replay_gap") gap = true;

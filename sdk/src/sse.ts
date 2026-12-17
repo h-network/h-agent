@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 import { check, HAgentError, transport, aborted } from "./errors.js";
-import type { RunEvent } from "./types.js";
+import type { Result, RunEvent } from "./types.js";
 
 export function parseJSON(text: string) {
   try { return JSON.parse(text); }
   catch { throw new HAgentError("invalid_response"); }
+}
+
+export function terminal(event: RunEvent): event is Result {
+  return event.type === "run.completed" || event.type === "run.failed" || event.type === "run.cancelled";
 }
 
 export function validateEvent(event: any, id: string): asserts event is RunEvent {
@@ -35,7 +39,7 @@ async function* lines(body: ReadableStream<Uint8Array>, signal?: AbortSignal) {
       aborted(signal);
       let chunk: string;
       try { chunk = decoder.decode(value, { stream: !done }); }
-      catch { throw new HAgentError("invalid_response"); }
+      catch { throw new HAgentError(done ? "transport" : "invalid_response"); }
       if (chunk) {
         if (cr && chunk.startsWith("\n")) chunk = chunk.slice(1);
         cr = chunk.endsWith("\r");
@@ -47,7 +51,7 @@ async function* lines(body: ReadableStream<Uint8Array>, signal?: AbortSignal) {
       if (done) break;
     }
     if (partial) yield partial;
-    yield "";
+    yield null;
   } catch (error) { transport(error, signal); }
   finally {
     await reader.cancel().catch(() => {});
@@ -61,7 +65,14 @@ export async function* frames(response: Response, runId: string, signal?: AbortS
   for await (const line of lines(response.body, signal)) {
     if (!line) {
       if (data.length) {
-        const event = parseJSON(data.join("\n"));
+        // An EOF can split a JSON object. Replay from the previous complete
+        // frame, but still accept complete final data without a blank line.
+        let event;
+        try { event = parseJSON(data.join("\n")); }
+        catch (error) {
+          if (line === null) throw new HAgentError("transport");
+          throw error;
+        }
         if (kind === "gap" && event?.error === "replay_gap") throw new HAgentError("replay_gap");
         validateEvent(event, runId);
         check(id === String(event.sequence));
