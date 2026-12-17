@@ -32,4 +32,23 @@ direct run must add the endpoint host to `NO_PROXY` (the script does); without i
 attempt hung until killed. Claude is run with `AGENT_CLAUDE_TOOLS=none`
 and a 1024 output cap in the direct check only.
 
-Files: `8b-run.jsonl`, `8b-recall.jsonl`. 35B results are pending.
+## 35B (1M context)
+
+| case | vendor | result | tools | input / output tokens | cached | requests |
+|---|---|---|---|---|---|---|
+| control | claude | pass | 0 | 2929 / 34 | 0 | 1 |
+| control | codex | pass | 0 | 4631 / 8 | 4224 | 1 |
+| long (`ls -l`) | claude | answer matched but **unverified**: no tool call was made | 0 | 2953 / 8 | 0 | 1 |
+| long (`ls -l`) | codex | pass | 1 | 9910 / 266 | 8448 | 2 |
+| linux-service | claude | pass | 1 | 7170 / 644 | 2112 | 2 |
+| linux-service | codex | pass | 1 | 10777 / 413 | 8448 | 2 |
+| junos-export | claude | pass | 1 | 6927 / 353 | 2112 | 2 |
+| junos-export | codex | pass | 1 | 10460 / 231 | 8448 | 2 |
+
+7 of 8 passed. The Claude `long` row is counted as a failure because the task required running
+`ls -l` once; the model wrote the right filename without using the tool (it is guessable from the
+prompt's naming pattern), so the measurement of tool-output cost is missing for that cell.
+Direct recall passed with the same procedure: Claude 1503 in / 24 out, 0 tools; Codex 4674 in /
+18 out, 0 tools, one history turn included, exact marker returned.
+
+Files: `8b-run.jsonl`, `8b-recall.jsonl`, `35b-run.jsonl`, `35b-recall.jsonl`.
