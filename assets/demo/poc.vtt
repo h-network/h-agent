@@ -1,0 +1,81 @@
+WEBVTT
+
+1
+00:00:00.280 --> 00:00:03.809
+Tell Claude once. Switch to Codex without starting over.
+
+2
+00:00:03.980 --> 00:00:05.739
+That’s what h-agent does.
+
+3
+00:00:06.340 --> 00:00:09.549
+We have three lunch quotes and $650.
+
+4
+00:00:12.481 --> 00:00:16.458
+For 30 people, Claude picks Maple Deli at $500.
+
+5
+00:00:18.063 --> 00:00:22.510
+Ten more people are coming. Switch to Codex and change just the headcount.
+
+6
+00:00:24.017 --> 00:00:29.210
+Codex remembers the prices. Now only Olive Kitchen fits, down to the dollar.
+
+7
+00:00:29.840 --> 00:00:31.961
+Let’s ask Grok to draft the order.
+
+8
+00:00:32.110 --> 00:00:35.362
+We never had to repeat the prices or the caterer’s name.
+
+9
+00:00:35.819 --> 00:00:38.538
+There’s the order for 40, including delivery.
+
+10
+00:00:41.062 --> 00:00:43.610
+Save the draft. You decide when to send it.
+
+11
+00:00:44.600 --> 00:00:48.172
+That was an example app. Here’s the same idea in a terminal.
+
+12
+00:00:48.970 --> 00:00:51.027
+Start with the quotes in a text file.
+
+13
+00:00:51.530 --> 00:00:54.121
+Give the conversation a name. We’ll use lunch.
+
+14
+00:00:54.950 --> 00:00:56.687
+Claude gets the file once.
+
+15
+00:00:57.760 --> 00:01:01.972
+Keep that name and switch to Codex. What if 45 people come?
+
+16
+00:01:04.090 --> 00:01:05.934
+How far over budget is that?
+
+17
+00:01:07.000 --> 00:01:09.463
+Grok does the math. $70.
+
+18
+00:01:10.520 --> 00:01:12.769
+The conversation stays on this computer.
+
+19
+00:01:13.440 --> 00:01:15.540
+You can pick it up later or delete it.
+
+20
+00:01:17.570 --> 00:01:19.926
+Try h-agent with your next question.

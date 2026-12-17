@@ -2,7 +2,9 @@
 
 # h-agent
 
-**One command line for Claude Code, Codex, agy and [Grok Build](https://github.com/xai-org/grok-build).**
+**Switch assistants and keep the conversation.**
+
+Ask Claude Code, Codex, agy or [Grok Build](https://github.com/xai-org/grok-build) the next question without repeating the brief.
 
 [![CI](https://github.com/h-network/h-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/h-network/h-agent/actions/workflows/ci.yml)
 [![License: PolyForm Noncommercial 1.0.0](assets/badges/license.svg)](LICENSE)
@@ -11,29 +13,33 @@
 
 [Install](#install) · [Usage](#use) · [Local inference](#local-inference-with-vllm-or-ollama) · [REST API](api/v1/README.md) · [TypeScript SDK](sdk/README.md) · [Web demo](examples/web/README.md)
 
-[![A live h-agent install and a session shared by Claude Code, Codex and Grok Build. The last turn recalls both earlier replies.](assets/demo/poc.gif)](assets/demo/poc.mp4?raw=true)
+[![Lunch for 30 becomes lunch for 40. Claude Code compares the quotes, Codex checks the new headcount and Grok Build drafts the order. Download the narrated video.](assets/demo/preview.gif)](assets/demo/poc.mp4?raw=true)
 
-**31 seconds** · [MP4](assets/demo/poc.mp4?raw=true) · [Original cast](assets/demo/poc.cast) · [Transcript](examples/terminal/README.md#transcript) · [Record your own](examples/terminal/README.md#record-your-own)
+**[Watch the full walkthrough · 1 min 22 sec · MP4](assets/demo/poc.mp4?raw=true)**
+
+[Transcript](examples/terminal/README.md#transcript) · [Terminal replay](assets/demo/poc.gif) · [Try the example app](examples/terminal/README.md#try-the-lunch-planner)
 
 </div>
 
-## One session, three CLIs
+## Tell it once
 
-Claude Code picked `Titan`. Codex turned it into `titan.test`. Grok Build returned
-`https://titan.test/health`. All three used the same 35B model on a
-[local vLLM server](#local-inference-with-vllm-or-ollama).
+You have three lunch quotes and $650. Claude Code picks Maple Deli for 30 people.
+Ten more guests join. Ask Codex **“Now it’s 40. Who still fits our budget?”**
+It uses the original quotes to find the one caterer that still fits. Grok Build
+can draft the order with the right headcount and total.
+
+The video starts in an [example app](examples/terminal/README.md#try-the-lunch-planner) built with h-agent.
+At 0:44 it shows how to do this in a terminal. Give the conversation a name,
+then keep that name when you switch tools.
 
 ```sh
-h-agent run claude --session ops "Pick one moon. Reply with its name only."
-h-agent run codex --session ops "Make it a .test hostname. Hostname only."
-h-agent run grok --session ops --json 'Its HTTPS URL for /health? URL only.' |
-  jq '{provider, history_turns_included, response}'
+h-agent run claude --session lunch 'Lunch is $14 each plus $90 delivery. Total for 40?'
+h-agent run codex --session lunch "And for 45?"
+h-agent run grok --session lunch 'How far over my $650 budget is that?'
 ```
 
-The last prompt never mentions Titan. In the recording, `history_turns_included`
-is `2` because h-agent passed both earlier exchanges to Grok.
-[Named sessions](docs/sessions.md) keep a local record and send only recent
-text within your limits. Omit `--session` for a [standalone turn](docs/run.md).
+[Named sessions](docs/sessions.md) save the conversation locally and pass along
+recent text within your limits. Omit `--session` for a [standalone turn](docs/run.md).
 
 Launch any CLI interactively with `h-agent claude`, `h-agent codex`, `h-agent agy`
 or `h-agent grok`. It runs as you, with your home directory and configuration.

@@ -17,31 +17,17 @@ rule=$'\e[38;2;44;67;91m'
 trap 'printf "\033[0m\033[?25h"' EXIT
 printf '\033[?25l'
 
-# An 86-column terminal with one highlighted chapter at a time.
+cue() { printf '\033]2;lunch/%s\007' "$1"; }
 chapter() {
-    local item
-    printf '\033[H\033[2J\n   %s%s  ' "$white" 'h-agent'
-    for item in '01  Install' '02  Handoff' '03  History'; do
-        if [[ ${item:0:2} == "$1" ]]; then
-            printf '   \033[48;2;111;185;255m\033[38;2;9;19;32m %s %s' "$item" "$reset"
-        else
-            printf '    %s%s %s' "$muted" "$item" "$reset"
-        fi
-    done
-    printf '       %s● %slocal vLLM\n   %s' "$mint" "$white" "$rule"
-    printf '─%.0s' {1..80}
+    cue "$1"
+    printf '\033[H\033[2J\n   %s%s  %s/  %s%-40s%s● %slocal model\n   %s' \
+        "$white" 'h-agent' "$muted" "$white" "$2" "$mint" "$muted" "$rule"
+    printf '─%.0s' {1..76}
     printf '%s\n\n' "$reset"
 }
 
-# Draw the lettering in the terminal itself. The cast contains every frame.
-wordmark() {
-    local lines=() line i
-    while IFS= read -r line; do lines+=("$line"); done
-    for i in "${!lines[@]}"; do
-        printf '\033[38;2;%s;%s;255m%*s%s\n' "$((98-6*i))" "$((225-19*i))" "$1" '' "${lines[i]}"
-    done
-    printf '%s' "$reset"
-}
+# shellcheck source=examples/terminal/art.sh
+source ./art.sh
 
 # Only script literals are commands. Model output goes straight to the display.
 step() {
@@ -57,51 +43,43 @@ step() {
         printf '\n'
     done <<< "$command"
     printf '%s' "$white"
-    bash -eo pipefail -c "$command" 2>>../diagnostics | sed 's/^/     /'
+    bash -eo pipefail -c "$command" 2>>../diagnostics | fold -s -w 71 | sed 's/^/     /'
     printf '%s\n' "$reset"
     sleep 2
 }
 
-chapter 01
-wordmark 14 <<'ART'
-██╗  ██╗       █████╗  ██████╗ ███████╗███╗   ██╗████████╗
-██║  ██║      ██╔══██╗██╔════╝ ██╔════╝████╗  ██║╚══██╔══╝
-███████║█████╗███████║██║  ███╗█████╗  ██╔██╗ ██║   ██║
-██╔══██║╚════╝██╔══██║██║   ██║██╔══╝  ██║╚██╗██║   ██║
-██║  ██║      ██║  ██║╚██████╔╝███████╗██║ ╚████║   ██║
-╚═╝  ╚═╝      ╚═╝  ╚═╝ ╚═════╝ ╚══════╝╚═╝  ╚═══╝   ╚═╝
-ART
-printf '\n                %sClaude Code    %s───▶    %sCodex    %s───▶    %sGrok Build%s\n\n\n' \
-    "$white" "$mint" "$white" "$mint" "$white" "$reset"
-# The displayed shell expands HOME when executing this literal.
+chapter install 'Get started in the terminal'
+agent_logo
+printf '\n\n'
+# The displayed command expands HOME when it runs.
 # shellcheck disable=SC2016
-step 'Install from the checkout. The three vendor CLIs are already here.' \
+step 'Install h-agent from the checkout. The three CLIs are already here.' \
     'make -s install PREFIX="$HOME/.local"'
 [[ $(command -v h-agent) == "$HOME/.local/bin/h-agent" ]]
-step 'Start with an empty session list.' 'h-agent session list --json'
+sleep 1.5
 
-chapter 02
-printf '   %sOne conversation%s   /   %s--session ops%s\n\n' "$white" "$muted" "$mint" "$reset"
-step 'Claude Code picks a name. Save the exchange in ops.' \
-    'h-agent run claude --session ops "Pick one moon. Reply with its name only."'
-step 'Switch to Codex without repeating the name.' \
-    'h-agent run codex --session ops "Make it a .test hostname. Hostname only."'
-step 'Ask Grok for the URL and inspect how many turns it received.' \
-    "h-agent run grok --session ops --json 'Its HTTPS URL for /health? URL only.' |
-       jq -C '{provider, history_turns_included, response}'"
-
-chapter 03
-step 'All three CLIs shared one local conversation.' 'h-agent session list --json'
-step 'Forget it and check the list again.' \
-    'h-agent session forget ops && h-agent session list --json'
-printf '\n'
-wordmark 5 <<'ART'
-██╗  ██╗      ███╗   ██╗███████╗████████╗██╗    ██╗ ██████╗ ██████╗ ██╗  ██╗
-██║  ██║      ████╗  ██║██╔════╝╚══██╔══╝██║    ██║██╔═══██╗██╔══██╗██║ ██╔╝
-███████║█████╗██╔██╗ ██║█████╗     ██║   ██║ █╗ ██║██║   ██║██████╔╝█████╔╝
-██╔══██║╚════╝██║╚██╗██║██╔══╝     ██║   ██║███╗██║██║   ██║██╔══██╗██╔═██╗
-██║  ██║      ██║ ╚████║███████╗   ██║   ╚███╔███╔╝╚██████╔╝██║  ██║██║  ██╗
-╚═╝  ╚═╝      ╚═╝  ╚═══╝╚══════╝   ╚═╝    ╚══╝╚══╝ ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═╝
-ART
-printf '\n                               %sgithub.com/h-network/h-agent%s' "$white" "$reset"
+chapter quotes 'Start with a text file'
+step 'Put the prices and your first question in one file.' 'cat quotes.txt'
+cue claude
+step 'Name this conversation lunch. Give the file to Claude Code.' \
+    'h-agent run claude --session lunch < quotes.txt'
 sleep 2
+
+chapter change 'Switch tools, keep the conversation'
+step 'Codex gets the earlier prices and budget. Only send the change.' \
+    'h-agent run codex --session lunch "And for 45 people?"'
+sleep 1
+cue grok
+step 'Grok Build can follow up without seeing the file again.' \
+    'h-agent run grok --session lunch "How much over budget is that?"'
+sleep 2
+
+chapter forget 'You decide what to keep'
+step 'See your saved conversations.' 'h-agent session list'
+step 'Finished? Remove the local copy of this chat.' 'h-agent session forget lunch'
+[[ -z $(h-agent session list) ]]
+cue endcard
+printf '\n'
+network_logo
+printf '\n                           %sgithub.com/h-network/h-agent%s' "$white" "$reset"
+sleep 5

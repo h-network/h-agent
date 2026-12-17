@@ -25,7 +25,7 @@ jobs:
             h-app/h-agent-tuning.sh h-app/h-agent-lean-*.sh h-app/test/accounts-test h-app/test/tuning-test \
             h-app/h-agent-local-*.sh h-app/test/local-{codex,grok}-test \
             h-app/test/clean-container/{run.sh,clean-container-test,fixtures/fake-cli,vllm-smoke} \
-            examples/terminal/*.sh
+            examples/terminal/*.sh examples/terminal/lunch/*.sh
 
       - name: Run tests
         run: make test
