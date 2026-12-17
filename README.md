@@ -239,6 +239,16 @@ An explicit `--permission-mode`, `--effort` or
 Grok's sandbox settings alone. Use `AGENT_EFFORT=''` for a model that
 doesn't support effort levels.
 
+With `AGENT_SKIP_PERMISSIONS=1` (the default) the launcher also sets
+`GROK_FOLDER_TRUST=0` for Grok when you haven't, so an unattended launch
+doesn't stop at "Do you trust the contents of this directory?". This applies
+to local inference too, whose temporary home would otherwise ask on every
+start. It writes no trust grant and doesn't depend on native flags such as
+`--permission-mode`. Set `GROK_FOLDER_TRUST=1` (or `AGENT_SKIP_PERMISSIONS=0`)
+to get the prompt back. Any value you set, `0` or `1`, is kept. With the
+gate off, Grok loads project-controlled configuration without asking, so
+use this only in workspaces you trust.
+
 `h-agent fork grok` uses `--continue --fork-session`. Supplying an ID
 uses `--resume ID --fork-session`. Grok keeps its own session files.
 Local inference uses a temporary Grok home that is removed on exit.
