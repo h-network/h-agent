@@ -62,12 +62,7 @@ ha_local_grok() {
             echo 'error: AGENT_PROVIDER_URL must not contain credentials, a query or a fragment' >&2
             return 3 ;;
     esac
-    ha_local_grok_cleanup
-    ha_local_grok_home=$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/h-agent-grok.XXXXXX") || return 1
-    trap ha_local_grok_cleanup EXIT
-    trap 'exit 143' TERM
-    trap 'exit 129' HUP
-    trap 'exit 130' INT
+    ha_grok_create_home || return 1
     if ! (umask 077 && cat >"$ha_local_grok_home/config.toml" <<TOML
 [features]
 telemetry = false
@@ -127,9 +122,11 @@ ha_exec_local_grok() {
     # and stays in the terminal's foreground group. <&0 keeps its stdin.
     (
         trap - EXIT TERM HUP INT QUIT
-        H_AGENT_LOCAL_GROK_KEY=${AGENT_PROVIDER_TOKEN:-local-endpoint-no-token}
-        export H_AGENT_LOCAL_GROK_KEY
-        unset AGENT_PROVIDER_TOKEN
+        if [ -n "${AGENT_PROVIDER_URL:-}" ]; then
+            H_AGENT_LOCAL_GROK_KEY=${AGENT_PROVIDER_TOKEN:-local-endpoint-no-token}
+            export H_AGENT_LOCAL_GROK_KEY
+            unset AGENT_PROVIDER_TOKEN
+        fi
         exec grok "$@"
     ) <&0 &
     ha_local_grok_pid=$!
@@ -142,4 +139,13 @@ ha_exec_local_grok() {
     ha_local_grok_cleanup
     trap - EXIT TERM HUP INT
     return "$status"
+}
+
+ha_grok_create_home() {
+    ha_local_grok_cleanup
+    ha_local_grok_home=$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/h-agent-grok.XXXXXX") || return 1
+    trap ha_local_grok_cleanup EXIT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
 }

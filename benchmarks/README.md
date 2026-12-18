@@ -2,6 +2,11 @@
 
 Use the [latest comparison](results/README.md) to choose a CLI for your model and workload. The [December 2026 measurements](results/2026-12-17/README.md) include individual server counters and original CLI usage. [Publish a dated refresh](refresh.md) when changing the CLI versions, launcher, model or inference server. The comparison is maintained from real runs on operator-controlled endpoints.
 
+The [paired launcher comparison](historical/README.md) asks a different question.
+How much does the default toolset change token use and task accuracy for the
+same CLI and model? It includes the three native local routes and a separate
+agy experiment.
+
 ## Check a live endpoint
 
 Set [the same URL and model](../README.md#local-inference-with-vllm-or-ollama) used for normal launches. Install the selected CLIs and Git, then run one of these commands from the repository root.
@@ -42,7 +47,7 @@ Run `python3 -m unittest discover -s benchmarks` for deterministic checks of the
 
 ## What is measured
 
-- **Raw strings.** `listings.py` tokenizes the command and captured stdout separately without special tokens. It uses deterministic filenames and timestamps for 0, 1, 10 and 100 files, an archive of `afec06a`, diff summaries against `9200a58` and the synthetic service journal. Filenames, owner names, timestamps, output formatting and tokenizers affect results.
+- **Raw strings.** `listings.py` tokenizes the command and captured stdout separately without special tokens. It uses deterministic filenames and timestamps for 0, 1, 10 and 100 files, a fixed h-agent source snapshot, diff summaries and the synthetic service journal. Git reads the original trees by content ID. The sample commands keep the historical labels `9200a58` and `afec06a` so the tokenizer sees the same text after the Git attribution correction. Filenames, owner names, timestamps, output formatting and tokenizers affect results.
 - **Whole turns.** A control asks for the literal filename. The other cases require exactly one `ls -l` or `ls -1` and ask for the last filename. The meter checks the tool command, the launcher must emit a tool start and the next inference must contain evidence from stdout. A CLI may already supply a Git status with filenames. An answer without the shell call cannot pass that test.
 - **Task quality.** The same six review, Linux and Junos cases are evaluated with one prescribed read-only `cat` command and with its exact output supplied in the first prompt using `--inline`. Only `work/` is copied into the trial directory. Strict grading requires an exact JSON object, typed values and order-independent lists without extra items. Review findings need both the correct function and the new-file line number. An unparseable review receives no clean-review credit. Tool deviations, wrong formats and missing evidence matter for unattended use. This measures a constrained workflow, not open-ended investigation.
 - **History.** Six fixed exchanges contain an older work-order identifier and a recent lab identifier. External JSON input is limited to 0, 1, 3 or 6 exchanges. A separately seeded named session uses h-agent's default three and must append the seventh exchange. The score checks exact identifiers and explicit `UNKNOWN` for omitted information. There are no vendor resume calls.

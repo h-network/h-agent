@@ -33,7 +33,7 @@ case "$url" in
         body='echo installed-test-agent' ;;
     https://example.invalid/seedAccount|https://example.invalid/h-agent-tuning.sh)
         cp "$TEST_ROOT/h-app/${url##*/}" "$output"; exit 0 ;;
-    https://example.invalid/h-agent-lean-*.sh|https://example.invalid/h-agent-local-*.sh|https://example.invalid/h_agent/*.py)
+    https://example.invalid/h-agent-lean-*.sh|https://example.invalid/h-agent-lean-grok-*.md|https://example.invalid/h-agent-local-*.sh|https://example.invalid/h-agent-mcp-*.sh|https://example.invalid/h_agent/*.py)
         cp "$TEST_ROOT/h-app/${url#https://example.invalid/}" "$output"; exit 0 ;;
     https://example.invalid/seedProfile)
         body='echo installed-test-seedProfile' ;;
@@ -75,7 +75,7 @@ test -x "$tmp/home/.local/bin/h-agent"
 test "$("$tmp/home/.local/bin/h-agent")" = installed-test-agent
 test -x "$tmp/home/.local/bin/seedAccount"
 test -x "$tmp/home/.local/bin/h-agent-tuning.sh"
-for file in "$root"/h-app/h_agent/*.py "$root"/h-app/h-agent-lean-*.sh "$root"/h-app/h-agent-local-*.sh; do
+for file in "$root"/h-app/h_agent/*.py "$root"/h-app/h-agent-lean-*.sh "$root"/h-app/h-agent-lean-grok-*.md "$root"/h-app/h-agent-local-*.sh "$root"/h-app/h-agent-mcp-*.sh; do
     cmp "$file" "$tmp/home/.local/bin/${file#"$root"/h-app/}"
 done
 HOME="$tmp/home" "$tmp/home/.local/bin/seedAccount" grok demo >/dev/null

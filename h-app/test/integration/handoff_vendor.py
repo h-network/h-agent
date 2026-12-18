@@ -10,6 +10,12 @@ import sys
 import time
 
 vendor = Path(sys.argv[0]).name
+if vendor == "codex" and sys.argv[-3:] == ["mcp", "list", "--json"]:
+    print("[]")
+    sys.exit(0)
+if vendor == "grok" and sys.argv[1:] == ["inspect", "--json"]:
+    print('{"plugins":[],"mcpServers":[]}')
+    sys.exit(0)
 assert not {"H_AGENT_SERVE_TOKENS", "H_AGENT_REDIS_URL", "REDIS_URL"} & os.environ.keys()
 assert os.environ["AGENT_SKIP_PERMISSIONS"] == "0"
 assert "--continue" not in sys.argv and "resume" not in sys.argv

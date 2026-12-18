@@ -68,14 +68,100 @@ When the launcher runs `agy` with the default lean toolset, it sources
   read-only test server returned a fresh marker through this bridge.
   The agent file contains no server definitions or credentials.
 
+## Per-run MCP isolation (`h-app/h-agent-mcp-agy.sh`)
+
+`agy 1.5.32` has no `--settings` key, environment variable, or custom-agent
+frontmatter flag that suppresses `~/.gemini/config/mcp_config.json` (or global
+plugin `mcp_config.json` files) while keeping `HOME` unchanged, and its HTTP
+`mcp_config.json` headers do not expand `${VAR}` placeholders.
+
+To provide per-run MCP selection without mutating or deleting user
+registrations:
+
+- **`ha_mcp_agy "$selected" "$@"`** is called once after MCP selection (and
+  after `_ha_agy_ensure_lean_agent` when lean). `$selected` is a JSON object
+  mapping server names to h-agent entries (`{}` means none).
+- **Clean launches**: when `$selected` is `{}` and neither
+  `~/.gemini/config/mcp_config.json` nor `~/.gemini/config/plugins/*/mcp_config.json`
+  contains an enabled server (`disabled != true`), `ha_mcp_agy` leaves `HOME`
+  completely unchanged (`ha_mcp_agy_active=0`) and creates no temporary files.
+- **Isolated launches**: when `$selected` is non-empty or an enabled native or
+  global-plugin MCP server exists, `ha_mcp_agy` creates a private `0700`
+  temporary directory (`$TMPDIR/h-agent-agy.XXXXXX`) and writes an ephemeral
+  `0600` `.gemini/config/mcp_config.json`.
+  - Existing entries under `~/.gemini/` (such as `antigravity-cli/`, preserving
+    login, `settings.json`, approvals, and conversations) except `config` are
+    symlinked into the private `.gemini/`.
+  - Existing entries under `~/.gemini/config/` (such as `agents/`, `hooks.json`,
+    `config.json`, `projects/`) except `mcp_config.json`, `plugins`, and
+    `plugins.json` are symlinked into the private `.gemini/config/`.
+  - h-agent leaves native MCP files intact. Existing hooks and login state
+    remain live, and agy can still update its own shared state.
+  - HTTP bearer tokens are read from the exported `mcp_token_var "$name" agy`
+    environment variable via `jq`'s `env` (never in argv), written only to the
+    ephemeral `0600` `mcp_config.json`, and unset in the `agy` child
+    environment.
+- **`ha_exec_mcp_agy "${flags[@]}" "$@"`** runs in place of `exec agy`. On
+  clean launches it calls `exec agy "$@"` directly. On isolated launches it
+  supervises `agy` with `HOME` set to the private directory, forwards `TERM`
+  and `HUP`, preserves foreground `INT`, and removes the private directory on
+  normal exit, launch failure, or signals. Concurrent `agy` runs in the same
+  `HOME` each get their own isolated directory.
+
+### `HOME` tradeoff and alternate MCP sources (`agy 1.5.32`)
+
+- **Tool shells inside isolated runs**: while an isolated `agy` process runs,
+  `HOME` inside `agy` and its `run_command` child shells points at the private
+  temporary directory (not the user's real `$HOME`). Existing `agy` state
+  (`antigravity-cli`, `hooks.json`, `agents`) remains shared through targeted
+  symlinks, while `~/.gitconfig`, `~/.ssh`, and other top-level dotfiles are
+  intentionally not symlinked. Clean launches (`selected == "{}"` with no
+  enabled native/global-plugin MCP servers) keep the real `HOME` unchanged.
+- **Workspace MCP files**: `agy 1.5.32` also loads MCP configs from workspace
+  customization directories (`.agents/`, `.agent/`, `_agents/`, `_agent/` —
+  including `mcp_config.json`, `plugins/*/mcp_config.json`, and `plugins.json`)
+  walking from `cwd` up to the Git repository root. Because those live in the
+  workspace rather than `$HOME`, `ha_mcp_agy` scans from `cwd` up to the
+  repository root and **fails closed (exit `2`) before launching `agy`** with a
+  generic error (never printing config contents) whenever an enabled workspace
+  MCP server or workspace `plugins.json` would run outside `h-agent` isolation.
+
+## Verified lean scope (`agy 1.5.32`, headless and interactive PTY)
+
+Verified against an isolated loopback gateway (`AGY_LLM_GATEWAY_URL`) in a
+disposable `HOME` and Git repository planted with inert markers for global and
+project skills, global and project plugins (skills, `always_on` rules, and
+agents), global and project custom subagents, `AGENTS.md` / `GEMINI.md`, and a
+`SessionStart` hook in `~/.gemini/config/hooks.json`:
+
+| Mode | Tools | Tool bytes | `systemInstruction` bytes | Skills / plugins / vendor subagents | `SessionStart` hook |
+| --- | --- | ---: | ---: | --- | --- |
+| Native baseline (headless) | 15 | 23,698 | 15,460 | Present (global, project, bundled, plugin) | Fired |
+| Native baseline (interactive PTY `-i`, main request) | 15 | 23,698 | 15,139 | Present (global, project, bundled, plugin) | Fired |
+| Lean `h-agent run agy` (headless) | 2 (`run_command`, `manage_task`) | 2,852 | 179 | Excluded (0 markers) | Fired |
+| Lean `h-agent agy -i` (interactive PTY, main request) | 2 (`run_command`, `manage_task`) | 2,852 | 179 | Excluded (0 markers) | Fired |
+
+Native `--agent <name>` overrides bypass `h-lean` generation and run the
+selected custom agent intact. Interactive PTY also emits an auxiliary
+zero-tool title request (`gemini-3.1-flash-lite`) before the main request.
+
 ## Known limits (`agy 1.5.32`)
 
 - `agy` automatically pairs `manage_task` with `run_command` even when only
   `run_command` is listed in `h-lean.md`.
-- `agy` persists registrations in `~/.gemini/config/mcp_config.json`.
-  A saved entry can still be called with `AGENT_MCP=0` or after
-  `h-agent mcp remove NAME`. Check `h-agent agy mcp list` and use
-  `h-agent agy mcp remove NAME` to remove the saved copy.
+- `excludeDefaultComponents: true` is required on `agy 1.5.32` to keep global,
+  project, bundled, and plugin skills/rules out of the model request. As a
+  trade-off in `agy 1.5.32`, it also omits automatic workspace `AGENTS.md` /
+  `GEMINI.md` rule injection (verified even when `rules: [//AGENTS.md, //GEMINI.md]`
+  is listed in frontmatter). Setting `excludeDefaultComponents: false` restores
+  `AGENTS.md` / `GEMINI.md` while keeping tools at 2 (`run_command`,
+  `manage_task`) and subagents off, but re-exposes discovered skills and plugin
+  rules (`systemInstruction` grows from 179 to 8,158 bytes). Callers that need
+  automatic `AGENTS.md` / `GEMINI.md` loading can pass `--agent` explicitly or
+  use a wider profile.
+- Native agy saves registrations in `~/.gemini/config/mcp_config.json`.
+  h-agent prepares a separate selection for a run and leaves that file intact.
+
 - `agy` reports `model` in `init` only when overridden via `--model`; when
   absent, `adapter.result` omits `model` rather than guessing.
 - `agy` `step_update` tool events identify calls by `step_index` rather than a

@@ -18,7 +18,9 @@ ha_read_profiles() {
         echo 'error: profiles.json requires jq' >&2
         return 2
     fi
-    jq -cse '
+    # A parsed jq object has already lost duplicate keys. Each stream value
+    # closes one path, with nonempty containers closed by a one-element event.
+    jq --stream -cse '
         def only($allowed): type == "object" and ((keys - $allowed) | length == 0);
         def scalar_id: type == "string" and test("^[A-Za-z0-9_][A-Za-z0-9._:/+@~-]*\\z");
         def level($cli):
@@ -51,7 +53,9 @@ ha_read_profiles() {
                 type == "array" and length == (unique | length) and
                 all(.[]; type == "string" and test("^[A-Za-z0-9_-]+\\z"))
              else true end);
-        select(length == 1) | .[0] |
+        map(if length == 1 then .[0][:-1] else .[0] end) as $paths |
+        select(($paths | unique | length) == length) |
+        fromstream(.[]) |
         select(only(["vendors","profiles"]) and
             (if has("vendors") then .vendors | vendors else true end) and
             (if has("profiles") then .profiles | type == "object" and all(to_entries[];
@@ -86,7 +90,7 @@ ha_profile_command() {
 # actual argv. Only the local function's positional parameters are shifted.
 ha_resolve_tuning() {
     local vendor=$1 file profile=${AGENT_PROFILE:-} config selected arg setting
-    local native_model="" native_effort=0 native_tools=0 native_mcp=0
+    local native_model="" native_effort=0 native_tools=0 native_mcp=0 key
     model=""
     effort=high
     toolset=lean
@@ -110,20 +114,34 @@ ha_resolve_tuning() {
             # Changing the directory or native profile could change the set
             # enumerated by codex mcp list before the launch.
             codex:--cd|codex:--cd=*|codex:-C*|codex:--profile|codex:--profile=*|codex:-p*) native_mcp=1 ;;
+            codex:--remote|codex:--remote=*|grok:--cwd|grok:--cwd=*|grok:-C*|grok:--worktree|grok:--worktree=*)
+                echo 'error: cannot isolate native MCP servers across workspaces. Start h-agent in the target directory.' >&2
+                return 2 ;;
             codex:-c|codex:--config|codex:--config=*|codex:-c?*)
                 case "$arg" in
                     -c|--config) setting=${1:-}; [ "$#" = 0 ] || shift ;;
                     --config=*) setting=${arg#--config=} ;;
-                    *) setting=${arg#-c} ;;
+                    *) setting=${arg#-c}; setting=${setting#=} ;;
+                esac
+                key=${setting%%=*}
+                key=${key//[[:space:]\"\']/}
+                case "$key" in
+                    mcp_servers|mcp_servers.*|project_root_markers|projects|projects.*|profile|profiles|profiles.*)
+                        echo 'error: native MCP or project config conflicts with per-launch filtering. Use h-agent mcp add or a native profile.' >&2
+                        return 2 ;;
                 esac
                 case "$setting" in
                     model=*) native_model=${setting#model=}; native_model=${native_model%\"}; native_model=${native_model#\"} ;;
                     model_reasoning_effort=*) native_effort=1 ;;
-                    mcp_servers=*|mcp_servers.*) native_mcp=1 ;;
                 esac ;;
             *:--effort|*:--effort=*|grok:--reasoning-effort|grok:--reasoning-effort=*) native_effort=1 ;;
             claude:--tools|claude:--tools=*) native_tools=1 ;;
-            claude:--mcp-config|claude:--mcp-config=*) native_mcp=1 ;;
+            claude:--mcp-config|claude:--mcp-config=*)
+                if [ "${AGENT_MCP:-1}" = 0 ]; then
+                    echo 'error: native MCP configuration conflicts with AGENT_MCP=0' >&2
+                    return 2
+                fi
+                native_mcp=1 ;;
         esac
     done
     file=$(ha_profiles_file)

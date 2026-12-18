@@ -15,6 +15,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # Exercise the historical listing fixtures in make test.
 
       - name: Run ShellCheck
         run: |
@@ -23,11 +25,52 @@ jobs:
             h-app/test/grok-test h-app/test/h-agent-capture-test h-app/test/install-test \
             h-app/test/profile-test h-app/test/probe-provider-test h-app/seedAccount \
             h-app/h-agent-tuning.sh h-app/h-agent-lean-*.sh h-app/test/accounts-test h-app/test/tuning-test \
-            h-app/h-agent-local-*.sh h-app/test/local-{codex,grok}-test \
-            h-app/test/clean-container/{run.sh,clean-container-test,fixtures/fake-cli,vllm-smoke}
+            h-app/h-agent-mcp-*.sh h-app/test/*-mcp-test h-app/h-agent-local-*.sh h-app/test/local-{codex,grok}-test \
+            h-app/test/clean-container/{run.sh,clean-container-test,fixtures/fake-cli,vllm-smoke} \
+            examples/terminal/*.sh examples/terminal/lunch/*.sh
 
       - name: Run tests
         run: make test
 
       - name: Verify clean installation without vendor CLIs or Redis
         run: ./h-app/test/clean-container/run.sh --docker
+
+  headless:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Exercise both HTTP APIs through a temporary installation
+        run: REST_V1_REQUIRED=1 python3 -B -m unittest discover -s h-app/test/rest-v1
+      - name: Validate OpenAPI, event examples and installed responses
+        run: |
+          python3 -m venv "$RUNNER_TEMP/contract"
+          "$RUNNER_TEMP/contract/bin/pip" install openapi-spec-validator==0.9.0
+          "$RUNNER_TEMP/contract/bin/python" -B api/v1/test_contract.py
+      - name: Test the optional loopback demo host
+        run: python3 -B -m unittest discover -s examples/web
+
+  sdk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: sdk
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Build and verify a clean TypeScript consumer
+        run: |
+          npm ci
+          npm test
+      - name: Exercise Chromium, Node and the example against an installed service
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright-core@1.55.0
+          export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
+          CHROMIUM_PATH=$(command -v google-chrome)
+          export CHROMIUM_PATH
+          npm run test:browser
+          npm run test:installed

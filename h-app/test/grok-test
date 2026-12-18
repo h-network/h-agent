@@ -6,7 +6,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home" AGENT_MCP_FILE="$tmp/mcp.json"
 unset AGENT_CLI AGENT_EFFORT AGENT_SKIP_PERMISSIONS AGENT_PROVIDER_URL AGENT_MCP \
-    AGENT_CAPTURE H_AGENT_GROK_CAPTURE HAGENT_MCP_TOKEN_docs GROK_FOLDER_TRUST
+    AGENT_CAPTURE H_AGENT_GROK_CAPTURE HAGENT_MCP_TOKEN_docs GROK_FOLDER_TRUST GROK_AGENT
 mkdir -p "$HOME" "$tmp/bin" "$tmp/work dir"
 cd "$tmp/work dir"
 fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
@@ -22,6 +22,11 @@ grep -Fq "'grok' is not installed" "$tmp/error" || fail 'missing Grok diagnostic
 cat >"$tmp/bin/grok" <<'EOF'
 #!/usr/bin/env bash
 set -eu
+if [ "$*" = "inspect --json" ]; then
+    if [ -e "$HOME/inspect" ]; then cat "$HOME/inspect"; else echo '{"plugins":[],"mcpServers":[]}'; fi
+    exit "${INSPECT_RC:-0}"
+fi
+printf '%s\n' "${GROK_AGENT:-}" >"$HOME/agent"
 jq -cn --args '$ARGS.positional' -- "$@" >>"$HOME/argv"
 if [ "$*" = "mcp list --json" ]; then
     if [ -e "$HOME/servers" ]; then cat "$HOME/servers"; else echo '[]'; fi
@@ -59,6 +64,39 @@ agent grok
 expect_argv --always-approve --reasoning-effort high "${lean[@]}"
 grep -Fqx "$PWD" "$HOME/session" || fail 'working directory changed'
 grep -Fqx "$root/h-agent-capture" "$HOME/session" || fail 'capture hook missing'
+
+definition() {
+    local file="$root/h-agent-lean-grok-$1.md"
+    test "$(cat "$HOME/agent")" = "$file" || fail "expected $1 agent"
+    grep -Fxq 'discoverSkills: false' "$file" || fail 'skill discovery still enabled'
+}
+definition shell
+grep -Fxq 'tools: [run_terminal_cmd]' "$(<"$HOME/agent")"
+grep -Fxq 'disallowedTools: [search_tool, use_tool]' "$(<"$HOME/agent")"
+agent grok -- --agent sample
+definition shell
+agent grok -p --agent
+definition shell
+agent grok --tools read_file
+definition native
+if grep -q '^tools:' "$(<"$HOME/agent")"; then fail 'overrode native tools'; fi
+agent grok --agent sample
+test ! -s "$HOME/agent" || grep -qx '' "$HOME/agent"
+agent grok --agent=sample
+grep -qx '' "$HOME/agent"
+GROK_AGENT=explicit agent grok
+grep -qx explicit "$HOME/agent"
+echo '{"plugins":[{"enabled":false}],"mcpServers":[]}' >"$HOME/inspect"
+agent grok
+for state in '{"plugins":[{"enabled":true,"name":"private-plugin"}]}' '{}' 'broken'; do
+    echo "$state" >"$HOME/inspect"
+    if agent grok 2>"$tmp/error"; then fail 'unsafe plugins permitted'; fi
+    test ! -s "$HOME/argv" || fail 'launched before plugin check'
+    if grep -Fq private-plugin "$tmp/error"; then fail 'disclosed plugin metadata'; fi
+done
+echo '{"plugins":[],"mcpServers":[]}' >"$HOME/inspect"
+if INSPECT_RC=1 agent grok 2>"$tmp/error"; then fail 'ignored failed inspection'; fi
+if agent grok --plugin-dir custom 2>"$tmp/error"; then fail 'enabled a plugin in lean mode'; fi
 
 AGENT_CAPTURE=0 AGENT_SKIP_PERMISSIONS=0 AGENT_EFFORT='' agent grok -p "a single prompt"
 expect_argv "${headless[@]}" -p "a single prompt"
@@ -117,16 +155,17 @@ jq -se '.[0] == ["mcp","list","--json"] and
 cat >"$HOME/servers" <<'EOF'
 [{"name":"docs","url":"https://other.invalid"},{"name":"local","command":"example","args":["--flag","two words"],"env":{"K":"a=b"}}]
 EOF
-agent grok 2>"$tmp/error"
-test "$(wc -l <"$HOME/argv")" = 2 || fail 'overwrote a native server'
+if agent grok 2>"$tmp/error"; then fail 'accepted conflicting MCP server'; fi
+test "$(wc -l <"$HOME/argv")" = 1 || fail 'launched with conflicting native server'
 grep -Fq "'docs' differs" "$tmp/error"
-if grep -Fqx present "$HOME/session"; then fail 'token exported for another server'; fi
 
 # Matching persistent registrations reuse the current token on every run.
 cat >"$HOME/servers" <<'EOF'
 [{"name":"docs","url":"https://example.invalid/mcp","headers":{"Authorization":"Bearer ${HAGENT_MCP_TOKEN_docs}"}},{"name":"local","command":"example","args":["--flag","two words"],"env":{"K":"a=b"}}]
 EOF
 agent grok 2>"$tmp/error"
+definition mcp
+if grep -q '^disallowedTools:' "$(<"$HOME/agent")"; then fail 'MCP meta-tools disabled'; fi
 test ! -s "$tmp/error" || fail 'warned about a matching native server'
 test "$(wc -l <"$HOME/argv")" = 2 || fail 'rewrote a matching native server'
 grep -Fqx present "$HOME/session" || fail 'missing token on repeat launch'
@@ -167,10 +206,11 @@ trust unset
 for vendor in claude codex agy; do
     cat >"$tmp/bin/$vendor" <<VENDOR
 #!/usr/bin/env bash
+if [ "\$*" = "mcp list --json" ]; then echo '[]'; exit; fi
 printf 'trust=%s\n' "\${GROK_FOLDER_TRUST-unset}" >"\$HOME/$vendor-trust"
 VENDOR
     chmod +x "$tmp/bin/$vendor"
-    "$root/h-agent" "$vendor" >/dev/null 2>&1 || fail "$vendor launch failed"
+    AGENT_MCP=0 "$root/h-agent" "$vendor" >/dev/null 2>&1 || fail "$vendor launch failed"
     grep -Fqx trust=unset "$HOME/$vendor-trust" || fail "$vendor inherited folder trust"
 done
 

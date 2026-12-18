@@ -25,6 +25,8 @@ case "$cli" in
     grok)   dir=${GROK_HOME:-$HOME/.grok} ;;
     agy)    dir=$HOME/.gemini/antigravity-cli ;;
 esac
+if [[ ${0##*/} == codex && $* == *'mcp list --json' ]]; then echo '[]'; exit; fi
+if [ "${0##*/}:$*" = 'grok:inspect --json' ]; then echo '{"plugins":[], "mcpServers":[]}'; exit; fi
 case "$cli:$*" in
     'claude:auth status --json'|'codex:login status'|'agy:login --status')
         echo 'fixture-private-status'

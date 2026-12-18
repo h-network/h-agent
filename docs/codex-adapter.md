@@ -8,13 +8,55 @@ permissions, model, effort and MCP registrations alone. Explicit native
 `-c`, `--config`, `--enable`, `--disable` and `--search` options before
 `--` take precedence. An inline table reserves the entire named subtree.
 
-The defaults turn off subagents, apps, plugins, memories, image tools,
+The defaults turn off both subagent switches (`multi_agent` and
+`multi_agent_v2`), apps, plugins, memories, image tools,
 goals, sleep, tool suggestions, web search, planning and user input tools.
 They also disable bundled and cloud skills, host skill discovery, skill
 search and automatic skill instructions. Codex 0.166.0 marks
 `skip_host_skill_discovery` under development and emits a warning. Other
 versions may ignore or reject settings. Project instructions and files
 remain accessible under the user's normal permissions.
+
+## Registry MCP selection
+
+The launcher supplies the selected registry names as a JSON array to
+`ha_mcp_codex "$names" "$@"` before injecting registry entries. The helper
+runs `codex mcp list --json` once. It appends per-process exclusions to
+`mcp_codex_flags` for every native name, including disabled entries. An
+empty selection therefore excludes native entries even after a registry
+server is removed. A native name matching a selected registry name stops
+the launch because Codex can merge settings from both definitions.
+Unreadable inventory, duplicate names and names outside ASCII letters,
+digits, underscores and hyphens also stop the launch. An empty native
+inventory (`[]`) needs no jq.
+
+When permitted by the launcher, native `-p`/`--profile` and `-C`/`--cd`
+select the inventory profile and working directory. Codex 0.166.0 accepts
+`-C` on `mcp list` but ignores it, so discovery changes directory in a
+subshell. Empty or repeated context options and `--worktree` are refused
+because the launch directory or profile is ambiguous. Explicit h-agent
+profile server lists retain the launcher's stricter override checks.
+
+Codex 0.166.0 has no documented offline switch for this command. Listing
+servers alone contacted an HTTP MCP endpoint and probed OAuth metadata.
+Discovery sets both cases of HTTP, HTTPS and ALL proxy variables to an
+unreachable loopback port and clears both cases of NO_PROXY. The launched
+client retains its original environment. This depends on Codex honoring
+proxy settings. It is not a network sandbox. Disabled stdio and HTTP
+entries also get inert transports so plugin-only names remain valid when
+the plugin is absent or `exec --ignore-user-config` omits a config layer.
+The helper writes no configuration files.
+
+Run `h-app/test/codex-mcp-test` for the offline Bash and jq regression
+checks. A separate Codex 0.166.0 loopback check used disposable homes, a
+trusted project, a native profile and a local plugin. All four stdio
+markers started in unfiltered PTY and exec controls. None started with an
+empty selection. In exec, injecting one selected registry entry started
+only its marker. Native HTTP and HTTPS listeners observed discovery traffic
+in the control and no connections with filtering. User, profile and project
+TOML files remained byte-identical in the filtered HTTP check. This covers
+the inventory at launch time. Later changes to configuration or interactive
+session context were outside the check.
 
 ## One turn
 
@@ -68,6 +110,31 @@ With a local stdio MCP server, gpt-5.5 retained tool search and gpt-5.4
 exposed the server namespace. On the latter, a scripted function call to
 a tool with `readOnlyHint=true` returned a fresh marker, which the stub
 echoed exactly. Without the hint, the same call required approval.
-These checks cover headless request construction and scripted responses.
-Interactive parity, authenticated configurations, other versions, task
-quality and actual token savings remain unmeasured.
+
+### Interactive and headless checks on 0.166.0
+
+A separate loopback comparison used fresh homes and trusted Git repositories
+for each launch. A custom Responses provider read a dummy key from its
+configured environment variable. The stub checked the bearer header and
+returned a scripted answer. Capture and h-agent MCP injection were off.
+The checks inspected the first main prompt request, excluding title requests.
+
+With the full profile, both `h-agent codex` in a PTY and `h-agent codex exec`
+sent distinct skill descriptions from `$CODEX_HOME/skills`, the project's
+`.agents/skills` and a skill installed via a local Codex plugin marketplace.
+User and project roles in `$CODEX_HOME/agents` and `.codex/agents` appeared
+in `multi_agent_v1` with gpt-5.4 and in `collaboration` with gpt-5.5 and
+`features.multi_agent_v2=true`. Disabling only `multi_agent` left the latter
+tool and both role descriptions visible in both modes.
+
+Lean omitted all five markers and both agent tools. The gpt-5.5 v2 case
+also passed through `h-agent run codex` with full and lean profiles.
+In both PTY and exec, `--enable multi_agent_v2` restored the role descriptions.
+`--disable skip_host_skill_discovery -c skills.include_instructions=true`
+restored user and project skills. Adding `--enable plugins` restored the
+plugin skill too.
+
+The lean PTY retained native MCP resource tools and either `tool_search`
+(gpt-5.5) or `mcp__codex_worktrees` (gpt-5.4). These observations concern
+request contents only. They do not establish filesystem isolation, plugin
+execution behavior, hosted authentication, task quality or token savings.

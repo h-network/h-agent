@@ -1,5 +1,28 @@
 # Verification for issue 3
 
+## Interactive and one-shot defaults
+
+On 17 December 2026 we launched the four Linux clients in disposable homes
+and workspaces. We inspected requests sent to loopback servers, including
+interactive sessions driven through a pseudo-terminal. The servers supplied
+scripted responses. These tests measure what each client sends and which
+hooks run. Live task accuracy is a separate measurement.
+
+| Client | Result in both modes | Important limit |
+| --- | --- | --- |
+| [Claude Code 2.1.311](claude-adapter.md) | Bash and a deferred-tool placeholder. User and project instructions survived. An installed plugin's startup hook stopped while the capture hook still ran. | Enterprise policy, built-in plugins and deliberate native overrides can still apply. |
+| [Codex 0.166.0](codex-adapter.md) | Neither skill markers nor task delegation appeared, including with `multi_agent_v2` configured. | The TUI can add built-in resource and worktree tools. Tool names alone do not prove a server connection. |
+| [agy 1.5.32](agy-adapter.md) | Two declarations in place of 15, with no global, project or plugin skill markers. The session hook still ran. | agy pairs `manage_task` with `run_command` and also omits automatic project instructions in its lean agent. |
+| [Grok Build 1.0.112](grok-adapter.md) | One terminal tool, no user or project skill markers, project instructions retained. The earlier interactive launch offered 21 tools. | The plugin hook also ran with a shell-only definition until the inventory check blocked that launch. |
+
+## Live comparison with the earlier launcher
+
+The [December 18 comparison](../benchmarks/historical/README.md) pairs
+`9200a58` with `b1feec4` on the same code review, Linux and Junos cases.
+It reports measured input and output tokens, request repeats, verified tool
+calls and exact answers for each client and model. The agy rows use a
+benchmark-only translator. No translator ships with the launcher.
+
 ## Native request sizes
 
 On 2026-12-16 we ran the four official Linux binaries against scripted model
@@ -34,9 +57,8 @@ vendor terminal fields and one elapsed wall time per invocation. The mock
 supplied fixed input and output counts. Grok's plain JSON baseline includes
 aliases absent from its native streaming terminal. The adapter preserves
 that difference. These single observations demonstrate protocol handling
-and smaller schemas. Actual billed tokens, model quality, interactive tool
-sets and the number of shell calls needed for real editing tasks remain
-unmeasured.
+and smaller schemas. These counts alone cannot determine token use, model quality or the
+number of shell calls needed for a real editing task.
 
 ## Grok folder trust and provider discovery
 
@@ -121,23 +143,31 @@ new random marker. The scripted endpoint requested the tool and returned
 the marker only after seeing the tool result in a follow-up request.
 All four servers observed `tools/call` and the final text matched exactly.
 
-| CLI | What worked | After skipping injection or removing the registry entry |
-| --- | --- | --- |
-| Claude | `mcp__test__read_marker` alongside Bash | No connection |
-| Codex | The `gpt-5.4` fallback metadata exposed the server namespace. `gpt-5.5` exposed tool search. | No connection in the isolated test home |
-| agy | `h-lean` kept the shell and task tools. agy added its three MCP bridge tools. | The saved native server remained callable |
-| Grok | `search_tool` found the tool and `use_tool` called it | Grok still connected to the saved server. The headless tool filter hid both discovery tools. |
+On 18 December 2026 we repeated the test with all four real CLIs, disposable
+homes and Git projects. We observed each server's initialization separately
+from its tool calls. The first 20 launches covered a clean start, registration,
+disable and removal on all four clients, plus native-only controls for Claude
+and Codex. Another 20 covered a second saved server alongside the registry.
 
-Check native settings before deploying. Remove an obsolete registration
-from h-agent and any saved copies you intend to remove.
+| Selection with a separate native server present | CLI runs | Registry marker returned | Unselected native server started |
+| --- | ---: | ---: | ---: |
+| `mcp_servers: ["test"]` | 4 | 4 | 0 |
+| Full toolset, ordinary registry | 4 | 4 | 0 |
+| `mcp_servers: []` | 4 | 0 | 0 |
+| `AGENT_MCP=0` | 4 | 0 | 0 |
+| After removing the registry entry | 4 | 0 | 0 |
 
-```sh
-h-agent mcp remove NAME
-h-agent agy mcp list
-h-agent agy mcp remove NAME
-h-agent grok mcp list
-h-agent grok mcp remove --scope user NAME
-```
+All 40 launches completed. Each selected server received exactly one
+`tools/call`. No excluded server received an initialization. The saved
+registrations remained unchanged. Claude and Codex can update unrelated
+state in their configuration files, so we compared their server maps
+separately. agy and Grok kept the original files byte-for-byte intact.
+
+Codex discovery itself can probe HTTP services. Separate loopback checks
+verified discovery-only proxy settings on 0.166.0. Grok tests covered
+a user entry, project TOML and `.mcp.json`. agy refuses unfilterable
+workspace registrations before startup. See [server selection and limits](accounts-and-profiles.md#select-mcp-servers).
+These are startup and protocol checks using scripted model responses.
 
 ## Reproducible checks
 
@@ -161,3 +191,54 @@ h-agent grok mcp remove --scope user NAME
 - The optional [vLLM smoke test](clean-container.md#optional-vllm-check)
   also passed against a local Anthropic protocol stub with Claude Code
   sending the selected model ID and zero tools.
+
+## Headless REST v1 and TypeScript SDK
+
+On 17 December 2026 the [installed service](../api/v1/README.md) at
+`3ee0c5b` ran Claude Code 2.1.311, Codex 0.166.0 and Grok Build 1.0.112
+against both local vLLM servers. Each pair used a new home, workspace and
+conversation. A fresh code appeared only in a test file. The
+[benchmark meter](../benchmarks/meter.py) allowed one exact read command
+and verified that its contents returned to the model. We removed the file,
+restarted the service with the same home and asked a different CLI to
+recall the code without tools.
+
+| Endpoint | Verified tool calls | Exact first answers | Exact handoffs after restart |
+| --- | ---: | ---: | ---: |
+| 8B | 3/3 | 3/3 | 3/3 |
+| 35B | 3/3 | 2/3 | 3/3 including the repeat described below |
+
+Grok on 35B read the file and generated a different answer on its first
+trial. We retained that miss in the first-answer column. A separate fresh
+trial returned the exact code and supplied the Grok to Claude handoff.
+The other handoffs were Claude to Codex and Codex to Grok. Every successful
+follow-up used one prior exchange, started no tools and returned the exact
+code. All 13 completed jobs reported usage, emitted a terminal event equal
+to the status result and saved one exchange each. These are smoke checks.
+The small sample does not establish a provider ranking. Local agy remains
+unsupported.
+
+The combined checkout at `1a101ec` passed the following local checks using
+real Make, Python 3.12, Node.js 22.16.0 and Chromium 140. The HTTP and
+browser suites used disposable vendor fixtures. No hosted account was used.
+
+| Check | Result |
+| --- | --- |
+| `REST_V1_REQUIRED=1 python3 -B -m unittest discover -s h-app/test/rest-v1` | 22 legacy and 50 v1 passed, zero skipped |
+| `python3 -B api/v1/test_contract.py` | 4 passed, including installed packets and example validation |
+| `python3 -B -m unittest discover -s examples/web` | 19 passed |
+| `cd sdk && npm ci && npm test` | 19 passed, including an offline packed consumer |
+| `npm run test:browser` and `npm run test:installed` from `sdk/` | Authenticated streaming, browser outage, demo navigation, cancellation, history and restart passed |
+
+The [CI workflow](../.github/workflows/ci.yml) runs these checks alongside
+the CLI, benchmark and clean-container suites. Browser coverage is limited
+to Chromium. Service restart intentionally discards live job records.
+
+The follow-up at `9c305e2` added four SDK cases for progress extensions,
+including cursor recovery without exposing unknown event payloads.
+All 23 SDK tests and both Chromium commands passed with zero skips.
+The remaining local checks passed with the same service code. `make test`
+ran ten shell suites, 196 application tests, 85 benchmark tests and 43
+temporary-install checks. All passed with zero skips. The 72 HTTP, 4
+schema and 19 demo-host tests also passed. The browser test uses the
+installed HTTP service and disposable CLIs for the actual demo page.

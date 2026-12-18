@@ -19,7 +19,7 @@ import report
 RESULTS = Path(__file__).resolve().parent / "results"
 BASELINE = RESULTS / "2026-12-17" / "outputs-8b.jsonl"
 USAGE_KEYS = set("""
-cache_creation cache_creation_input_tokens cache_read_input_tokens cache_write_input_tokens
+cache_creation cache_creation_input_tokens cache_read_tokens cache_read_input_tokens cache_write_input_tokens
 cache_write_tokens cached_input_tokens cached_tokens cached_tokens_per_turn completion_tokens
 completion_tokens_details ephemeral_1h_input_tokens ephemeral_5m_input_tokens fallback_credit
 inference_geo input_tokens input_tokens_details input_tokens_per_turn iterations output_tokens

@@ -2,6 +2,8 @@
 # Copyright 2026 h-network
 import json
 import os
+import re
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -24,6 +26,7 @@ class CodexTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home:
             vendor = Path(home) / "codex"
             vendor.write_text("""#!/bin/sh
+if [ "$*" = "mcp list --json" ]; then echo '[]'; exit; fi
 printf '%s\\n' "$@" >args
 cat >/dev/null
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}'
@@ -39,6 +42,28 @@ echo '{"type":"turn.completed"}'
                                    input=b"hello", stdout=subprocess.PIPE, check=True, timeout=5)
                     flags = (Path(home) / "args").read_text().splitlines()
                     self.assertEqual(flags.count("allow_login_shell=false"), count)
+
+    def test_capture_command_survives_install_path_quoting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            bindir = home / """agent's "test" $dir"""
+            bindir.mkdir()
+            for filename in ("h-agent", "h-agent-tuning.sh", "h-agent-lean-codex.sh", "h-agent-mcp-codex.sh"):
+                shutil.copy2(HERE.parent / filename, bindir)
+            hook = bindir / "h-agent-capture"
+            hook.write_text('#!/bin/sh\nprintf "%s" "$1" > captured\n')
+            hook.chmod(0o700)
+            vendor = home / "codex"
+            vendor.write_text('#!/bin/sh\nif [ "$*" = "mcp list --json" ]; then echo "[]"; else printf "%s\\n" "$@"; fi\n')
+            vendor.chmod(0o700)
+            env = {"HOME": tmp, "PATH": f"{tmp}:{os.defpath}"}
+            output = subprocess.check_output([bindir / "h-agent", "codex"], cwd=home, env=env, text=True)
+            # The generated TOML basic strings use JSON-compatible escapes.
+            commands = re.findall(r'command=("(?:[^"\\]|\\.)*")', output)
+            self.assertEqual(len(commands), 3)
+            self.assertEqual(len(set(commands)), 1)
+            subprocess.run(["/bin/sh", "-c", json.loads(commands[0])], cwd=home, env=env, check=True)
+            self.assertEqual((home / "captured").read_text(), "codex")
 
     def replay(self, filename):
         adapter = Adapter()
@@ -132,7 +157,8 @@ class LeanTest(unittest.TestCase):
         flags = self.flags()
         self.assertEqual(flags, self.flags("exec", "--json", "-", active=1))
         self.assertCountEqual(flags, [
-            "features.multi_agent=false", "features.apps=false", "features.plugins=false",
+            "features.multi_agent=false", "features.multi_agent_v2=false",
+            "features.apps=false", "features.plugins=false",
             "features.memories=false", "features.view_image=false", "features.image_generation=false",
             "features.goals=false", "features.sleep_tool=false", "features.tool_suggest=false",
             "features.skip_host_skill_discovery=true", "features.skill_search=false",
@@ -153,3 +179,22 @@ class LeanTest(unittest.TestCase):
             "features.view_image=false",
         })
         self.assertIn("features.multi_agent=false", flags)
+
+    def test_subagent_switches_are_independent(self):
+        for args, version, other in (
+            (("--enable", "multi_agent"), "multi_agent", "multi_agent_v2"),
+            (("--enable=multi_agent_v2",), "multi_agent_v2", "multi_agent"),
+            (("exec", "-c", "features.multi_agent_v2=true"), "multi_agent_v2", "multi_agent"),
+        ):
+            with self.subTest(args=args):
+                flags = self.flags(*args)
+                self.assertNotIn(f"features.{version}=false", flags)
+                self.assertIn(f"features.{other}=false", flags)
+        self.assertEqual(self.flags("--", "--enable", "multi_agent_v2"), self.flags())
+
+    def test_local_skill_opt_in_keeps_plugin_default(self):
+        args = ("--disable", "skip_host_skill_discovery", "-c", "skills.include_instructions=true")
+        self.assertEqual(set(self.flags()) - set(self.flags(*args)), {
+            "features.skip_host_skill_discovery=true", "skills.include_instructions=false",
+        })
+        self.assertNotIn("features.plugins=false", self.flags(*args, "--enable", "plugins"))

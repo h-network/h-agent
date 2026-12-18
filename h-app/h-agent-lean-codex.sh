@@ -6,7 +6,8 @@
 ha_lean_codex() {
     local arg key setting supplied
     local -a overrides=() defaults=(
-        features.multi_agent=false features.apps=false features.plugins=false
+        features.multi_agent=false features.multi_agent_v2=false
+        features.apps=false features.plugins=false
         features.memories=false features.view_image=false features.image_generation=false
         features.goals=false features.sleep_tool=false features.tool_suggest=false
         features.skip_host_skill_discovery=true features.skill_search=false

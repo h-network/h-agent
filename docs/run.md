@@ -88,16 +88,16 @@ under `profiles` and use `AGENT_PROFILE=full` to opt into the earlier tool set.
 
 | CLI | What the default changes | Important limits |
 | --- | --- | --- |
-| [Claude](claude-adapter.md) | Bash, slash commands off, only explicitly supplied MCP configuration | Claude can include a deferred-tool placeholder. Installed plugin hooks and project instructions can still run. |
+| [Claude](claude-adapter.md) | Bash and explicitly configured MCP servers. Lean print mode disables slash commands. The interactive terminal keeps them. | With `jq`, h-agent disables plugins enabled in ordinary settings. Managed plugins and native settings overrides can still apply. |
 | [Codex](codex-adapter.md) | Disables optional features, skill discovery, delegation, web and image tools | Shell continuation, patching and MCP discovery depend on the model. Some overrides are experimental. |
 | [agy](agy-adapter.md) | Selects a managed `h-lean` agent that declares `run_command` | agy adds `manage_task` and any enabled MCP bridge. An unmanaged file or symlink blocks generation. |
-| [Grok Build](grok-adapter.md) | Disables subagents, memory, web search and planning. Headless tool selection keeps the terminal and MCP discovery when configured. | Grok's TUI does not support the headless allowlist. |
+| [Grok Build](grok-adapter.md) | Keeps the terminal and optional MCP discovery in both modes. Suppresses skill listings, subagents, memory, web search and planning. | Requires `jq`. An enabled plugin blocks a lean launch because its hooks can run independently. |
 
-Keep vendor homes clean in automated environments. Native Codex configuration
-can add servers unless a [profile MCP list](accounts-and-profiles.md#select-mcp-servers)
-restricts them. agy and Grok can persist registrations. Removing a registry
-entry or setting `AGENT_MCP=0` skips injection. Review and remove unwanted
-persistent entries with the native `h-agent <cli> mcp` commands.
+The [registry and profile](accounts-and-profiles.md#select-mcp-servers)
+select MCP servers independently of the toolset. `AGENT_MCP=0` excludes
+all servers, including those in saved vendor settings. agy uses a private
+home for isolated runs and refuses unfilterable workspace servers. Grok
+uses a private configuration when it needs to add or exclude servers.
 
 Every `run` starts fresh even if `AGENT_RESUME=1` is inherited. Claude uses
 `--no-session-persistence` and Codex uses `--ephemeral`. Other CLIs may keep
