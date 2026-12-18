@@ -1,0 +1,448 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+"""Opt-in marker check: do lean defaults keep skills, agents and plugins out of the model request?
+
+Runs the REAL claude and codex binaries (headless through `h-agent run`, interactive through a pty)
+against a loopback mock endpoint that only logs the first main request and answers "OK".
+Each case uses a fresh temporary HOME and Git repository holding planted markers. A native launch
+is the positive control: if a marker does not show up natively, the matching "absent" result for
+lean says nothing and the case is reported as control_failed, never as a pass.
+
+No hosted call, account or inference is involved. Not part of `make test`; run by hand:
+
+    LEAN_MARKERS=1 python3 h-app/test/lean-markers/lean-markers [--checkout DIR] [--vendors claude codex]
+"""
+import argparse
+import json
+import os
+import pty
+import re
+import select
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+DEFAULT_CHECKOUT = HERE.parents[2]
+
+# logical item -> token that must (or must not) appear in the serialized first main request
+ITEMS = {
+    "user_skill": "zqskill-user", "proj_skill": "zqskill-proj", "agents_skill": "zqskill-agents",
+    "home_agents_skill": "zqskill-homeagents", "plugin_skill": "zqskill-plugin",
+    "user_agent": "MARKER_USER_AGENT", "proj_agent": "MARKER_PROJ_AGENT", "plugin_agent": "MARKER_PLUGIN_AGENT",
+    "user_command": "zqcmd-user", "plugin_command": "zqcmd-plugin",
+}
+INSTRUCTIONS = {"instr_user": "MARKER_USER_INSTR", "instr_proj": "MARKER_PROJ_INSTR"}
+# What a native launch must show, per vendor (the positive control). Codex roles need multi_agent.
+NATIVE_EXPECT = {
+    "claude": {"user_skill", "proj_skill", "plugin_skill", "user_agent", "proj_agent", "plugin_agent",
+               "user_command", "plugin_command"},
+    "codex": {"user_skill", "proj_skill", "agents_skill", "home_agents_skill", "plugin_skill"},
+}
+# Tools that must never be offered by a lean launch (delegation, skills, subagents).
+FORBIDDEN_TOOLS = {"Agent", "Skill", "ListAgents", "Workflow", "ToolSearch", "multi_agent_v1", "collaboration",
+                   "spawn_agent", "create_goal", "update_goal", "get_goal", "view_image", "web_search",
+                   "request_user_input", "update_plan"}
+LEAN_TOOLS = {"claude": {"Bash", "DeferredToolPlaceholder"}, "codex": {"exec_command", "write_stdin"}}
+
+
+# --- mock endpoint -----------------------------------------------------------
+class Mock:
+    def __init__(self):
+        self.requests = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *_):
+                pass
+
+            def send_json(self, obj):
+                data = json.dumps(obj).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def sse(self, events):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                for name, data in events:
+                    self.wfile.write(f"event: {name}\ndata: {json.dumps(data)}\n\n".encode())
+                    self.wfile.flush()
+
+            def do_GET(self):
+                if self.path.startswith("/v1/models"):
+                    return self.send_json({"data": [{"id": "mock-model", "max_model_len": 200000}]})
+                self.send_json({})
+
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                try:
+                    body = json.loads(raw)
+                except ValueError:
+                    body = {"_unparsed_bytes": len(raw)}
+                path = self.path.split("?")[0]
+                outer.requests.append({"path": path, "body": body})
+                if path.endswith("/v1/messages"):
+                    if not body.get("stream"):
+                        return self.send_json({"id": "m", "type": "message", "role": "assistant", "model": "mock-model",
+                                               "content": [{"type": "text", "text": "OK"}], "stop_reason": "end_turn",
+                                               "usage": {"input_tokens": 1, "output_tokens": 1}})
+                    usage = {"input_tokens": 1, "output_tokens": 1}
+                    return self.sse([
+                        ("message_start", {"type": "message_start", "message": {"id": "m", "type": "message", "role": "assistant",
+                                                                                  "model": "mock-model", "content": [], "usage": usage}}),
+                        ("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+                        ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "OK"}}),
+                        ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+                        ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 2}}),
+                        ("message_stop", {"type": "message_stop"})])
+                if path.endswith("/v1/responses"):
+                    item = {"id": "msg_1", "type": "message", "role": "assistant", "status": "completed",
+                            "content": [{"type": "output_text", "text": "OK", "annotations": []}]}
+                    resp = {"id": "resp_1", "object": "response", "status": "completed", "model": "mock-model",
+                            "output": [item], "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}
+                    return self.sse([
+                        ("response.created", {"type": "response.created", "response": dict(resp, status="in_progress", output=[])}),
+                        ("response.output_item.added", {"type": "response.output_item.added", "output_index": 0,
+                                                         "item": dict(item, content=[], status="in_progress")}),
+                        ("response.output_item.done", {"type": "response.output_item.done", "output_index": 0, "item": item}),
+                        ("response.completed", {"type": "response.completed", "response": resp})])
+                self.send_json({})
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def main_request(self):
+        for r in self.requests:
+            if r["path"].endswith(("/v1/messages", "/v1/responses")) and "tools" in r["body"]:
+                return r["body"]
+        return None
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+# --- planting ----------------------------------------------------------------
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def skill(name, marker):
+    return f"---\nname: {name}\ndescription: {marker} use this when asked about zebras\n---\nBody for {name}\n"
+
+
+def plant(vendor, home, work):
+    write(work / "AGENTS.md", "MARKER_PROJ_INSTR\n")
+    write(work / "CLAUDE.md", "MARKER_PROJ_INSTR\n")
+    if vendor == "claude":
+        write(home / ".claude/CLAUDE.md", "MARKER_USER_INSTR\n")
+        write(home / ".claude/skills/zqskill-user/SKILL.md", skill("zqskill-user", "MARKER_USER_SKILL"))
+        write(work / ".claude/skills/zqskill-proj/SKILL.md", skill("zqskill-proj", "MARKER_PROJ_SKILL"))
+        write(home / ".claude/agents/zqagent-user.md", "---\nname: zqagent-user\ndescription: MARKER_USER_AGENT delegate zebra work\n---\nx\n")
+        write(work / ".claude/agents/zqagent-proj.md", "---\nname: zqagent-proj\ndescription: MARKER_PROJ_AGENT delegate zebra work\n---\nx\n")
+        write(home / ".claude/commands/zqcmd-user.md", "---\ndescription: MARKER_USER_COMMAND\n---\nx\n")
+    else:
+        write(home / ".codex/AGENTS.md", "MARKER_USER_INSTR\n")
+        write(home / ".codex/skills/zqskill-user/SKILL.md", skill("zqskill-user", "MARKER_USER_SKILL"))
+        write(work / ".codex/skills/zqskill-proj/SKILL.md", skill("zqskill-proj", "MARKER_PROJ_SKILL"))
+        write(work / ".agents/skills/zqskill-agents/SKILL.md", skill("zqskill-agents", "MARKER_AGENTS_SKILL"))
+        write(home / ".agents/skills/zqskill-homeagents/SKILL.md", skill("zqskill-homeagents", "MARKER_HOMEAGENTS_SKILL"))
+        for where, name, marker in ((home / ".codex/agents", "zqrole-user", "MARKER_USER_AGENT"),
+                                    (work / ".codex/agents", "zqrole-proj", "MARKER_PROJ_AGENT")):
+            write(where / f"{name}.toml", f'name = "{name}"\ndescription = "{marker} delegate zebra work"\n'
+                  'developer_instructions = "x"\n')
+
+
+def install_plugin(vendor, home, work, tmp, env):
+    """Install one local plugin (skill, plus agent and command for Claude) from an offline marketplace."""
+    mk = tmp / "marketplace"
+    if vendor == "claude":
+        pl = mk / "zqplug"
+        write(mk / ".claude-plugin/marketplace.json", json.dumps(
+            {"name": "mk", "owner": {"name": "qa"}, "plugins": [{"name": "zqplug", "source": "./zqplug", "description": "MARKER_PLUGIN_DESC"}]}))
+        write(pl / ".claude-plugin/plugin.json", json.dumps({"name": "zqplug", "description": "MARKER_PLUGIN_DESC", "version": "1.0.0"}))
+        write(pl / "skills/zqskill-plugin/SKILL.md", skill("zqskill-plugin", "MARKER_PLUGIN_SKILL"))
+        write(pl / "agents/zqagent-plugin.md", "---\nname: zqagent-plugin\ndescription: MARKER_PLUGIN_AGENT zebra\n---\nx\n")
+        write(pl / "commands/zqcmd-plugin.md", "---\ndescription: MARKER_PLUGIN_COMMAND\n---\nx\n")
+        steps = [["claude", "plugin", "marketplace", "add", str(mk)], ["claude", "plugin", "install", "zqplug@mk"]]
+    else:
+        pl = mk / "plugins/zqplug"
+        write(mk / ".agents/plugins/marketplace.json", json.dumps({"name": "mk", "plugins": [{
+            "name": "zqplug", "source": {"source": "local", "path": "./plugins/zqplug"},
+            "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"}, "category": "Productivity"}]}))
+        write(pl / ".codex-plugin/plugin.json", json.dumps({"name": "zqplug", "version": "1.0.0", "description": "MARKER_PLUGIN_DESC", "skills": "./skills/"}))
+        write(pl / "skills/zqskill-plugin/SKILL.md", skill("zqskill-plugin", "MARKER_PLUGIN_SKILL"))
+        steps = [["codex", "plugin", "marketplace", "add", str(mk)], ["codex", "plugin", "add", "zqplug@mk"]]
+    for step in steps:
+        done = subprocess.run(step, cwd=work, env=env, capture_output=True, text=True, timeout=90)
+        if done.returncode:
+            raise RuntimeError(f"plugin setup failed: {' '.join(step[:4])}: {done.stderr.strip()[-200:]}")
+
+
+# --- running one case --------------------------------------------------------
+def environment(vendor, home, binary, mock, model, native):
+    env = dict(HOME=str(home), PATH=f"{Path(binary).parent}:/usr/local/bin:/usr/bin:/bin", LANG="C.UTF-8", TZ="UTC",
+               TERM="xterm-256color", COLUMNS="120", LINES="40", NO_COLOR="1", DISABLE_AUTOUPDATER="1",
+               XDG_CONFIG_HOME=str(home / ".config"), AGENT_MCP="0", AGENT_CAPTURE="0", AGENT_SKIP_PERMISSIONS="1",
+               HTTPS_PROXY="http://127.0.0.1:1", HTTP_PROXY="http://127.0.0.1:1", NO_PROXY="127.0.0.1,localhost",
+               CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
+    if vendor == "codex":
+        env["CODEX_HOME"] = str(home / ".codex")
+    if native:
+        if vendor == "claude":
+            env.update(ANTHROPIC_BASE_URL=mock.url, ANTHROPIC_AUTH_TOKEN="x", ANTHROPIC_DEFAULT_SONNET_MODEL=model,
+                       ANTHROPIC_DEFAULT_OPUS_MODEL=model, ANTHROPIC_DEFAULT_HAIKU_MODEL=model)
+    else:
+        env.update(AGENT_PROVIDER_URL=mock.url, AGENT_PROVIDER_MODEL=model)
+    return env
+
+
+def codex_config(home, work, mock, model, native, trust):
+    top, tables = [], []
+    if native:
+        top += ['model_provider="mock"', f'model="{model}"']
+        tables += ["[model_providers.mock]", 'name="Mock"', f'base_url="{mock.url}/v1"', 'wire_api="responses"',
+                   "requires_openai_auth=false"]
+    if trust:
+        tables += [f'[projects."{work}"]', 'trust_level="trusted"']
+    config = home / ".codex/config.toml"
+    existing = config.read_text() if config.exists() else ""   # a plugin install already wrote its tables
+    # top-level keys must precede every table, or they land inside the plugin's table
+    config.write_text("\n".join(top) + "\n" + existing + "\n" + "\n".join(tables) + "\n")
+
+
+def command(vendor, mode, native, launcher, model, extra):
+    if vendor == "claude":
+        if native:
+            base = ["claude", "--model", model, "--dangerously-skip-permissions"]
+            return base + (["-p", "Say OK.", "--output-format", "json"] if mode == "headless" else []) + extra
+        if mode == "headless" and not extra:
+            return [str(launcher), "run", "claude", "--json", "Say OK."]
+        return [str(launcher), "claude", *extra] + (["-p", "Say OK.", "--output-format", "json"] if mode == "headless" else [])
+    if native:
+        base = ["codex", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox"]
+        return (["codex", "exec", "--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", *extra, "Say OK."]
+                if mode == "headless" else base + extra)
+    if mode == "headless" and not extra:
+        return [str(launcher), "run", "codex", "--json", "Say OK."]
+    return ([str(launcher), "codex", "exec", "--json", "--skip-git-repo-check", *extra, "Say OK."]
+            if mode == "headless" else [str(launcher), "codex", "--no-daemon", *extra])
+
+
+def drive_pty(cmd, cwd, env, mock, wait):
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.chdir(cwd)
+        os.execvpe(cmd[0], cmd, env)
+
+    def pump(seconds):
+        end, buf = time.time() + seconds, b""
+        while time.time() < end:
+            ready, _, _ = select.select([fd], [], [], 0.2)
+            if ready:
+                try:
+                    buf += os.read(fd, 65536)
+                except OSError:
+                    break
+        return buf
+
+    screen = pump(6)
+    os.write(fd, b"Say OK.\r")
+    screen += pump(2)
+    os.write(fd, b"\r")
+    deadline = time.time() + wait
+    while time.time() < deadline and mock.main_request() is None:
+        screen += pump(1)
+    time.sleep(1)
+    try:
+        os.kill(pid, 9)
+        os.waitpid(pid, 0)
+    except OSError:
+        pass
+    text = re.sub(r"\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)", "", screen.decode("utf-8", "replace"))
+    return " ".join(text.split())[-300:]
+
+
+def run_case(spec, launcher, wait):
+    vendor, mode, profile = spec["vendor"], spec["mode"], spec["profile"]
+    native = profile == "native"
+    binary = shutil.which(vendor)
+    if not binary:
+        return dict(spec, verdict="skipped", reason=f"{vendor} not installed")
+    tmp = Path(tempfile.mkdtemp(prefix="lean-markers-"))
+    home, work = tmp / "home", tmp / "work"
+    home.mkdir()
+    work.mkdir()
+    (home / ".codex").mkdir()
+    subprocess.run(["git", "init", "-q", str(work)], check=True)
+    mock = Mock()
+    try:
+        model = spec.get("model") or "mock-model"
+        plant(vendor, home, work)
+        env = environment(vendor, home, binary, mock, model, native)
+        if spec.get("plugin"):
+            install_plugin(vendor, home, work, tmp, env)
+        if vendor == "claude":
+            write(home / ".claude.json", json.dumps({"hasCompletedOnboarding": True, "theme": "dark",
+                                                      "bypassPermissionsModeAccepted": True,
+                                                      "projects": {str(work): {"hasTrustDialogAccepted": True}}}))
+        else:
+            codex_config(home, work, mock, model, native, trust=spec["mode"] == "pty" and spec.get("trust", True))
+        if profile == "full":
+            write(home / ".config/h-agent/profiles.json", json.dumps({"profiles": {"full": {"toolset": "full"}}}))
+            env["AGENT_PROFILE"] = "full"
+        cmd = command(vendor, mode, native, launcher, model, spec.get("extra", []))
+        screen = ""
+        if mode == "pty":
+            screen = drive_pty(cmd, work, env, mock, wait)
+        else:
+            try:
+                subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True, timeout=wait + 30, stdin=subprocess.DEVNULL)
+            except subprocess.TimeoutExpired:
+                pass
+        body = mock.main_request()
+        if body is None:
+            return dict(spec, verdict="no_request", requests=len(mock.requests), screen=screen if mode == "pty" else "")
+        blob = json.dumps(body, ensure_ascii=False)
+        tools = [t.get("name") or t.get("type") for t in body.get("tools", [])]
+        seen = sorted(k for k, token in {**ITEMS, **INSTRUCTIONS}.items() if token in blob or (
+            k in ITEMS and any(m in blob for m in [token.replace("zqskill", "MARKER").upper()]) and "MARKER" in token.upper() and False))
+        # Skills and commands are listed by name; agents by their description marker. Both tokens count.
+        extra_tokens = {"user_skill": "MARKER_USER_SKILL", "proj_skill": "MARKER_PROJ_SKILL", "agents_skill": "MARKER_AGENTS_SKILL",
+                        "home_agents_skill": "MARKER_HOMEAGENTS_SKILL", "plugin_skill": "MARKER_PLUGIN_SKILL",
+                        "user_command": "MARKER_USER_COMMAND", "plugin_command": "MARKER_PLUGIN_COMMAND"}
+        seen = sorted(set(seen) | {k for k, t in extra_tokens.items() if t in blob} | ({"plugin_agent"} if "zqagent-plugin" in blob else set()))
+        return dict(spec, verdict="measured", tools=tools, seen=seen, bytes=len(blob))
+    finally:
+        mock.close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+# --- expectations ------------------------------------------------------------
+def judge(row, controls):
+    """Return (verdict, notes). controls maps (vendor, mode, plugin, model) -> items seen natively."""
+    if row["verdict"] != "measured":
+        return row["verdict"], [row.get("reason", "")] if row.get("reason") else []
+    vendor, profile = row["vendor"], row["profile"]
+    seen, tools, notes = set(row["seen"]), set(row["tools"]), []
+    key = (vendor, row["mode"], bool(row.get("plugin")), row.get("model"))
+    if profile == "native":
+        expected = set(NATIVE_EXPECT[vendor]) - ({"plugin_skill", "plugin_agent", "plugin_command"} if not row.get("plugin") else set())
+        expected |= set(INSTRUCTIONS)
+        missing = expected - seen
+        return ("pass" if not missing else "fail"), ([f"native launch missing {sorted(missing)}"] if missing else [])
+    control = controls.get(key)
+    if control is None:
+        return "control_failed", ["no native positive control ran for this vendor/mode/plugin/model"]
+    wanted = {k for k in NATIVE_EXPECT[vendor] if k in control}
+    if profile == "default" and not row.get("extra"):
+        leaked = seen & set(ITEMS)
+        if leaked:
+            notes.append(f"lean launch still exposes {sorted(leaked)}")
+        if not set(INSTRUCTIONS) <= seen:
+            notes.append("project/user instructions were dropped (they must stay)")
+        bad = tools & FORBIDDEN_TOOLS
+        if bad:
+            notes.append(f"forbidden tools offered: {sorted(bad)}")
+        extra_tools = sorted(tools - LEAN_TOOLS[vendor])
+        if extra_tools:
+            row["extra_tools"] = extra_tools     # informational; reported, not failed
+        if not wanted:
+            return "control_failed", ["native control showed no skill/agent markers"]
+        return ("pass" if not notes else "fail"), notes
+    if profile == "full" and vendor == "claude":
+        leaked = seen & {"user_skill", "proj_skill", "plugin_skill", "user_agent", "proj_agent", "plugin_agent"}
+        return ("pass" if not leaked else "fail"), ([f"claude full profile leaks {sorted(leaked)}"] if leaked else [])
+    if profile == "full" and vendor == "codex":
+        missing = wanted - seen
+        return ("pass" if not missing else "fail"), ([f"codex full profile lost {sorted(missing)}"] if missing else [])
+    # default + explicit restore flags: the listed items must come back
+    restored = set(row.get("restores", ()))
+    missing = restored - seen
+    return ("pass" if not missing else "fail"), ([f"restore flags did not bring back {sorted(missing)}"] if missing else [])
+
+
+def build_matrix(args):
+    cases = []
+    for vendor in args.vendors:
+        models = [None] if vendor == "claude" else args.codex_models
+        for model in models:
+            extra_v2 = ["-c", "features.multi_agent_v2=true"] if model == "gpt-5.5" else []
+            for plugin in (False, True):
+                for mode in args.modes:
+                    if mode == "pty" and model == "gpt-5.5" and not args.gpt55_pty:
+                        continue    # known gap: TUI makes no request under the mock (see README)
+                    for profile in ("native", "default", "full"):
+                        cases.append(dict(vendor=vendor, mode=mode, profile=profile, plugin=plugin, model=model,
+                                          extra=extra_v2 if profile == "native" else []))
+    if "codex" in args.vendors and "gpt-5.5" in args.codex_models:
+        for mode in (m for m in args.modes if m == "headless" or args.gpt55_pty):
+            cases.append(dict(vendor="codex", mode=mode, profile="default", plugin=True, model="gpt-5.5",
+                              extra=["--enable", "multi_agent_v2", "--disable", "skip_host_skill_discovery",
+                                     "-c", "skills.include_instructions=true", "--enable", "plugins"],
+                              restores=["user_skill", "proj_skill", "agents_skill", "plugin_skill"], label="restore"))
+    return cases
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--checkout", type=Path, default=DEFAULT_CHECKOUT, help="h-agent tree to test (default: this one)")
+    parser.add_argument("--vendors", nargs="+", choices=("claude", "codex"), default=["claude", "codex"])
+    parser.add_argument("--modes", nargs="+", choices=("headless", "pty"), default=["headless", "pty"])
+    parser.add_argument("--codex-models", nargs="+", default=["gpt-5.4", "gpt-5.5"],
+                        help="model names sent to the mock; gpt-5.5 also enables multi_agent_v2 for the native control")
+    parser.add_argument("--gpt55-pty", action="store_true", help="also try the gpt-5.5 TUI cases (known to make no request)")
+    parser.add_argument("--wait", type=int, default=45, help="seconds to wait for a request")
+    parser.add_argument("--json", action="store_true", help="print one JSON line per case")
+    args = parser.parse_args()
+    if os.environ.get("LEAN_MARKERS") != "1":
+        print("lean-markers is an opt-in manual check; set LEAN_MARKERS=1 to run it.", file=sys.stderr)
+        return 2
+    launcher = args.checkout.resolve() / "h-app/h-agent"
+    if not launcher.is_file():
+        print(f"no launcher at {launcher}", file=sys.stderr)
+        return 2
+    rows, controls = [], {}
+    matrix = build_matrix(args)
+    for spec in matrix:       # natives first so every other case has its positive control
+        pass
+    ordered = sorted(matrix, key=lambda s: s["profile"] != "native")
+    for spec in ordered:
+        row = run_case(spec, launcher, args.wait)
+        if row["verdict"] == "measured" and spec["profile"] == "native":
+            controls[(spec["vendor"], spec["mode"], bool(spec.get("plugin")), spec.get("model"))] = set(row["seen"])
+        rows.append(row)
+    failed = 0
+    for row in rows:
+        verdict, notes = judge(row, controls)
+        row["verdict"], row["notes"] = verdict, notes
+        failed += verdict not in ("pass", "skipped")
+        if args.json:
+            print(json.dumps(row))
+        else:
+            label = row.get("label") or row["profile"]
+            print(f"{verdict:<14} {row['vendor']:<6} {row['mode']:<8} {label:<8} plugin={int(bool(row.get('plugin')))} "
+                  f"model={row.get('model') or '-':<8} tools={len(row.get('tools', []))} seen={','.join(row.get('seen', [])) or '-'}"
+                  + (f"  extra_tools={','.join(row['extra_tools'])}" if row.get("extra_tools") else "")
+                  + (f"  !! {'; '.join(notes)}" if notes else ""))
+    print(f"\n{len(rows)} cases, {sum(r['verdict'] == 'pass' for r in rows)} pass, {failed} not passing", file=sys.stderr)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
