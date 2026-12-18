@@ -244,7 +244,50 @@ class ShellTest(unittest.TestCase):
         return json.loads(out[out.index("--settings") + 1])
 
     def test_default_flags(self):
+        # call() captures stdout, so Claude would enter print mode.
         self.assertEqual(self.call(), LEAN)
+
+    def terminal_args(self, *args, **extra):
+        """Run the actual launcher with terminal stdout, recording native argv."""
+        vendor = self.home / "claude"
+        vendor.write_text('#!/bin/bash\nprintf "%s\\0" "$@" >"$HOME/argv"\n')
+        vendor.chmod(0o700)
+        env = dict(PATH=f"{self.home}:{os.environ['PATH']}", HOME=str(self.home),
+                   AGENT_CAPTURE="0", AGENT_SKIP_PERMISSIONS="0", **extra)
+        master, slave = os.openpty()
+        try:
+            subprocess.run([LAUNCHER, *args], env=env, cwd=self.work, stdout=slave,
+                           stdin=subprocess.DEVNULL, check=True, timeout=10)
+        finally:
+            os.close(slave)
+            os.close(master)
+        return (self.home / "argv").read_text().split("\0")[:-1]
+
+    def test_interactive_commands_keep_lean_controls(self):
+        self.settings("user", {"enabledPlugins": {"demo@local": True}})
+        for args in ((), ("claude",), ("claude", "--resume", "id"), ("fork", "claude"),
+                     ("claude", "--", "-p", "--print")):
+            with self.subTest(args=args):
+                out = self.terminal_args(*args)
+                self.assertNotIn("--disable-slash-commands", out)
+                self.assertEqual(out.count("--strict-mcp-config"), 1)
+                self.assertEqual(out[out.index("--tools") + 1], "Bash")
+                self.assertIn("--disallowed-tools=Agent,Skill", out)
+                self.assertEqual(self.merged(out)["enabledPlugins"], {"demo@local": False})
+
+    def test_terminal_print_mode_and_explicit_disable(self):
+        for args in (("-p", "hi"), ("--print", "hi"), ("--disable-slash-commands",),
+                     ("-p", "--disable-slash-commands", "hi")):
+            with self.subTest(args=args):
+                out = self.terminal_args("claude", *args)
+                self.assertEqual(out.count("--disable-slash-commands"), 1)
+                self.assertIn("--disallowed-tools=Agent", out)
+
+    def test_interactive_native_toolset_cannot_reintroduce_skill_or_agent(self):
+        out = self.terminal_args("claude", AGENT_CLAUDE_TOOLS="")
+        self.assertNotIn("--tools", out)
+        self.assertIn("--disallowed-tools=Agent,Skill", out)
+        self.assertNotIn("--disable-slash-commands", out)
 
     def test_appends_after_existing_flags(self):
         out = self.call(flags="--model m --tools Bash")

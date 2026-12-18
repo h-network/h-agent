@@ -23,7 +23,7 @@ fi
 if [[ ${0##*/} == grok && $1 == mcp ]]; then exit 0; fi
 touch "$HOME/launched"
 jq -cn --arg token "${HAGENT_MCP_TOKEN_docs:+present}" --args \
-    '{token:$token, args:$ARGS.positional}' -- "$@"
+    '{token:$token, cloud:env.ENABLE_CLAUDEAI_MCP_SERVERS, args:$ARGS.positional}' -- "$@"
 EOF
 chmod +x "$tmp/bin/vendor"
 for vendor in claude codex agy grok; do ln -s vendor "$tmp/bin/$vendor"; done
@@ -175,6 +175,9 @@ reject 'native MCP' h-agent codex --remote ws://127.0.0.1
 reject 'native MCP' h-agent grok --cwd elsewhere
 echo '[]' >"$HOME/native"
 check '.args | contains(["--","-c","mcp_servers.x.enabled=true"])' h-agent codex -- -c mcp_servers.x.enabled=true
-check '.args | contains(["--strict-mcp-config","positional prompt"]) and any(startswith("--mcp-config="))' \
-    env AGENT_PROFILE=shared h-agent claude 'positional prompt'
+check '.cloud == "false" and (.args | contains(["--strict-mcp-config","positional prompt"]) and any(startswith("--mcp-config=")))' \
+    env ENABLE_CLAUDEAI_MCP_SERVERS=true AGENT_PROFILE=shared h-agent claude 'positional prompt'
+check '.cloud == "false" and (.args | any(startswith("--mcp-config=")))' h-agent claude -p hi
+check '.cloud == null' h-agent claude auth status
+check '.cloud == null' h-agent codex
 echo 'ok - profile validation, tuning precedence, resume and MCP selection'

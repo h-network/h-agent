@@ -122,9 +122,17 @@ ha_lean_claude_plugins() {
 }
 
 ha_lean_claude() {
-    # Skills and slash commands stay off.
-    ha_lean_claude_has --disable-slash-commands "$@" ||
-        flags+=(--disable-slash-commands)
+    local denied=Agent
+    # Claude also enters print mode when stdout is redirected. A slash-prefixed
+    # prompt must not invoke a local skill through run, serve or native print.
+    if ! ha_lean_claude_has --disable-slash-commands "$@"; then
+        if [[ ! -t 1 ]] || ha_lean_claude_has -p "$@" || ha_lean_claude_has --print "$@"; then
+            flags+=(--disable-slash-commands)
+        else
+            # Keep /model and /effort local, even with Claude's wider toolset.
+            denied=Agent,Skill
+        fi
+    fi
     # Only explicitly supplied servers should enter the default context.
     ha_lean_claude_has --strict-mcp-config "$@" ||
         flags+=(--strict-mcp-config)
@@ -133,6 +141,6 @@ ha_lean_claude() {
     # Vendor subagents stay off unless --tools asked for them. The = form is
     # required: a separate value makes the option swallow the prompt argument.
     ha_lean_claude_tools_allow_agent "$@" || ha_lean_claude_denies "$@" ||
-        flags+=(--disallowed-tools=Agent)
+        flags+=("--disallowed-tools=$denied")
     return 0
 }

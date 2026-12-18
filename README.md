@@ -289,7 +289,9 @@ See the [Quickstart](https://github.com/h-network/h-agent/wiki),
 - `AGENT_SKIP_PERMISSIONS`: `1` to add unattended-mode flags (default), `0` not to
 - `AGENT_CLAUDE_TOOLS` selects Claude built-ins. The default is `Bash`.
   Supply a space-separated list, `none` for no built-ins or an empty string
-  for Claude's native defaults.
+  for Claude's native defaults. Use `/model` and `/effort` in the interactive
+  terminal. [Lean print mode](docs/claude-adapter.md) disables slash commands
+  so automated prompts cannot trigger local skills.
 - `AGENT_IDLE_COMPACTION`: `0` (default) turns claude's idle compaction off for the launch, `1` leaves it on; passed via `--settings`, so it beats `settings.json`
 - `AGENT_EFFORT` sets reasoning effort for all four CLIs. It defaults to `high`. An empty value uses the CLI's default. Claude and agy take `--effort`, Codex takes a `-c model_reasoning_effort` override and Grok takes `--reasoning-effort`. Supported values depend on the selected model.
 - `AGENT_PROVIDER_URL`: local endpoint URL for Claude Code, Codex or Grok Build
@@ -392,6 +394,8 @@ By default h-agent uses the shared registry. `AGENT_MCP=0` or a profile
 with `"mcp_servers": []` excludes every server, including native registrations.
 Removing an entry takes effect on the next launch. Native settings are left
 in place. Use `h-agent <cli> mcp list` to see what the CLI itself has saved.
+Claude sessions use strict MCP configuration and disable automatic claude.ai
+connectors. Register the servers you want with `h-agent mcp add`.
 
 See [per-launch selection](docs/accounts-and-profiles.md#select-mcp-servers)
 for profile examples and limits. In particular, agy can need a temporary
