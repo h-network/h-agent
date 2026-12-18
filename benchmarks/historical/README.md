@@ -10,23 +10,36 @@ launcher. The 144 measured runs include wrong answers and failed attempts.
 
 Across Claude Code, Codex and Grok Build, lean used fewer tokens in **53 of
 54 pairs**. Each pair compares one CLI on one task, model and repetition.
-These are the three routes that support local inference in h-agent.
+These three CLIs connect directly to local inference. Their 108 runs
+make up the table below. The other 36 runs used a translator for agy.
 
 | Model | Earlier tokens | Lean tokens | Earlier passes | Lean passes |
 | --- | ---: | ---: | ---: | ---: |
 | 35B | 542,775 | 231,858 | 21/27 | 21/27 |
 | 8B | 601,337 | 188,640 | 9/27 | 8/27 |
 
-On 35B, the three CLIs passed all 18 Linux and Junos attempts per launcher.
-The review task accounted for all six misses on each side. On 8B, every
-pass came from the Junos task. The difference in the 8B pass count came
-from one Codex attempt. The meter blocked three lean Codex runs on 8B.
-A cheaper attempt can still produce no answer.
+On 8B, the two launchers agreed on 26 of 27 pass/fail outcomes. Only the
+third Codex attempt on the Junos task changed from a pass to a failure.
+On 35B, both launchers passed all 18 Linux and Junos attempts. Two code
+review attempts changed from fail to pass and two changed from pass to fail.
+With just three attempts per CLI, task and model, a one-pass gain or loss
+is inconclusive.
 
-In the separate agy experiment, the 35B model passed 5/9 tasks with the
-earlier launcher and 6/9 with lean. The 8B model passed 3/9 with each.
+The meter blocked three lean Codex runs on 8B. A cheaper attempt can still
+produce no answer. All 8B passes came from the Junos task.
 The meter recorded **zero identical POST repeats** across all 144 runs.
 The clients did sometimes issue extra model requests with changed bodies.
+
+## Separate agy experiment
+
+The [test gateway](../agy_lab.md) translated agy's Gemini requests to
+Chat Completions. We excluded these runs from the headline and table above.
+On 35B, agy passed 5/9 attempts with the earlier launcher and 6/9 with lean.
+On 8B, it passed 3/9 with each. The same small-sample caveat applies here.
+
+The [88% reduction in tool definition bytes](../../docs/verification.md#native-request-sizes)
+comes from a separate scripted request. For measured input and output
+tokens, see the agy rows in the [live results](tables.md).
 
 ## How to read the results
 
@@ -87,8 +100,6 @@ No sampling seed was forced and the shared prefix caches were left intact.
 These are small, repeated observations on synthetic cases. The results
 do not establish a general reliability ranking.
 
-We kept agy separate from the three native local routes. Its benchmark
-gateway translates the model input, tool declarations and usage counters.
 The product still rejects `AGENT_PROVIDER_URL` for agy. We repeated all
 18 agy runs on 35B after correcting the gateway's reasoning-token split.
 The 8B responses had no reasoning tokens to split. Smoke checks and

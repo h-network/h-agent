@@ -24,12 +24,14 @@ Switch assistants mid-conversation and choose how much history to share.
 
 ## Lean by default
 
-**Lean defaults used fewer tokens in 53 of 54 paired runs.**
+**Across Claude Code, Codex and Grok Build, lean defaults used fewer tokens in 53 of 54 paired runs.**
 
 [`h-agent run`](docs/run.md#lean-defaults) keeps the shell available and
-trims the tool list the model reads. We compared the earlier launcher
-with lean defaults on two local vLLM models. Claude Code, Codex and Grok
-Build each tried the same code review, Linux and Junos tasks three times.
+trims the tool list the model reads. We ran the same code review, Linux
+and Junos tasks on two local vLLM models. For each CLI, task and model,
+we made three attempts with the earlier launcher and three with lean defaults.
+[We tested agy separately](benchmarks/historical/README.md#separate-agy-experiment)
+because it needed a protocol translator.
 
 | Model | Earlier tokens | Lean tokens | Saved | Exact passes, earlier → lean |
 | --- | ---: | ---: | ---: | ---: |
@@ -37,8 +39,11 @@ Build each tried the same code review, Linux and Junos tasks three times.
 | Qwen 8B | 601,337 | 188,640 | **69%** | 9/27 → 8/27 |
 
 A pass required one verified shell call and an exact answer. Token totals
-include failed attempts. On 8B, all passes came from the Junos task.
-[See the per-CLI results, raw counts and separate agy experiment](benchmarks/historical/README.md).
+include failed attempts. On 8B, one Codex run accounted for the change
+from 9 passes to 8. With this small sample, a one-pass gain or loss
+is inconclusive.
+
+[See results by CLI and task](benchmarks/historical/tables.md) · [Method and raw counts](benchmarks/historical/README.md)
 
 <details>
 <summary>How much smaller were the tool descriptions for each CLI?</summary>
@@ -53,7 +58,9 @@ first request for `Say OK.` using the previous launcher and then `h-agent run`.
 | agy | 15 to 2 | 25,173 to 3,044 | **88%** |
 | Grok Build | 25 to 1 | 38,254 to 918 | **98%** |
 
-These percentages measure only the tool definitions in bytes.
+For agy, the 88% reduction applies only to the bytes used to describe tools
+in the first request. [The separate agy experiment](benchmarks/historical/tables.md)
+reports token use for complete tasks.
 [See CLI versions, request sizes and test conditions](docs/verification.md#native-request-sizes).
 
 </details>
