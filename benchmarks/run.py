@@ -41,8 +41,8 @@ def environment(home, vendor, url, model, limit=2048):
     return env
 
 
-def run_cli(vendor, work, env, prompt, args):
-    proc = subprocess.Popen([LAUNCHER, "run", vendor, "--stream", *args, "-"], cwd=work,
+def run_cli(vendor, work, env, prompt, args, *, prefix=None):
+    proc = subprocess.Popen([*(prefix or [LAUNCHER]), "run", vendor, "--stream", *args, "-"], cwd=work,
                             env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, start_new_session=True)
     try:
@@ -80,7 +80,7 @@ def prepare(work, case):
     return task["command"], task["prompt"], task["expected"], []
 
 
-def trial(endpoint, model, vendor, case, rep, *, inline=False, limit=2048):
+def trial(endpoint, model, vendor, case, rep, *, inline=False, limit=2048, launch=run_cli):
     with tempfile.TemporaryDirectory() as tmp:
         home, work = Path(tmp) / "home", Path(tmp) / "work"
         home.mkdir()
@@ -104,7 +104,7 @@ def trial(endpoint, model, vendor, case, rep, *, inline=False, limit=2048):
         with meter(endpoint, command, work, evidence, limit=limit) as server:
             env = environment(home, vendor, server.url, model, limit)
             server.start = time.monotonic()
-            result, tools = run_cli(vendor, work, env, prompt, args)
+            result, tools = launch(vendor, work, env, prompt, args)
             duration = elapsed(server.start)
         totals = accounting(server.records)
         cached = reconcile(before, counters(endpoint), totals)

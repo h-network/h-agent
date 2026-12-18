@@ -15,6 +15,14 @@ hooks run. Live task accuracy is a separate measurement.
 | [agy 1.5.32](agy-adapter.md) | Two declarations in place of 15, with no global, project or plugin skill markers. The session hook still ran. | agy pairs `manage_task` with `run_command` and also omits automatic project instructions in its lean agent. |
 | [Grok Build 1.0.112](grok-adapter.md) | One terminal tool, no user or project skill markers, project instructions retained. The earlier interactive launch offered 21 tools. | The plugin hook also ran with a shell-only definition until the inventory check blocked that launch. |
 
+## Live comparison with the earlier launcher
+
+The [December 18 comparison](../benchmarks/historical/README.md) pairs
+`9200a58` with `b1feec4` on the same code review, Linux and Junos cases.
+It reports measured input and output tokens, request repeats, verified tool
+calls and exact answers for each client and model. The agy rows use a
+benchmark-only translator. No translator ships with the launcher.
+
 ## Native request sizes
 
 On 2026-12-16 we ran the four official Linux binaries against scripted model

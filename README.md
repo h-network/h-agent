@@ -24,22 +24,21 @@ Switch assistants mid-conversation and choose how much history to share.
 
 ## Lean by default
 
-**Lean mode used fewer tokens than the full toolset in 17 of 18 comparisons.**
+**Lean defaults used fewer tokens in 53 of 54 paired runs.**
 
 [`h-agent run`](docs/run.md#lean-defaults) keeps the shell available and
-trims the tool list the model has to read. We tested Claude Code, Codex
-and Grok Build on two local vLLM models. Each CLI tried three code review
-and troubleshooting tasks once per setting.
+trims the tool list the model reads. We compared the earlier launcher
+with lean defaults on two local vLLM models. Claude Code, Codex and Grok
+Build each tried the same code review, Linux and Junos tasks three times.
 
-| Model | Full tokens | Lean tokens | Saved |
-| --- | ---: | ---: | ---: |
-| Qwen 35B | 171,526 | 93,648 | **45%** |
-| Qwen 8B | 160,797 | 61,967 | **61%** |
+| Model | Earlier tokens | Lean tokens | Saved | Exact passes, earlier → lean |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen 35B | 542,775 | 231,858 | **57%** | 21/27 → 21/27 |
+| Qwen 8B | 601,337 | 188,640 | **69%** | 9/27 → 8/27 |
 
-On 35B, lean passed **7 of 9** tasks, up from 5. On 8B, it passed
-**2 of 9**, down from 3. A pass required the right tool call and an exact
-answer. Totals include input and output tokens from all attempts.
-[See all 36 runs and the test setup](https://github.com/h-network/h-agent/issues/3#issuecomment-7797111946).
+A pass required one verified shell call and an exact answer. Token totals
+include failed attempts. On 8B, all passes came from the Junos task.
+[See the per-CLI results, raw counts and separate agy experiment](benchmarks/historical/README.md).
 
 <details>
 <summary>How much smaller were the tool descriptions for each CLI?</summary>

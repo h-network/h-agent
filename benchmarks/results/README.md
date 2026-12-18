@@ -4,6 +4,8 @@ Compare each CLI on the same endpoint and workload. The dated reports preserve
 the measured CLI versions, request costs, success counts and raw usage counters.
 See the [method](../README.md) and [refresh instructions](../refresh.md).
 
+[Historical versus lean defaults](../historical/README.md) compares launcher revisions on the same tasks.
+
 <!-- latest -->
 ## Latest comparison • [2026-12-17](2026-12-17/tables.md)
 
