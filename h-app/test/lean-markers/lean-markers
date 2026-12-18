@@ -261,19 +261,29 @@ def drive_pty(cmd, cwd, env, mock, wait):
                     break
         return buf
 
-    screen = pump(6)
-    os.write(fd, b"Say OK.\r")
-    screen += pump(2)
-    os.write(fd, b"\r")
-    deadline = time.time() + wait
-    while time.time() < deadline and mock.main_request() is None:
-        screen += pump(1)
-    time.sleep(1)
+    screen = b""
     try:
-        os.kill(pid, 9)
-        os.waitpid(pid, 0)
-    except OSError:
-        pass
+        screen = pump(6)
+        os.write(fd, b"Say OK.\r")
+        screen += pump(2)
+        os.write(fd, b"\r")
+        deadline = time.time() + wait
+        while time.time() < deadline and mock.main_request() is None:
+            screen += pump(1)
+        time.sleep(1)
+    finally:
+        try:
+            os.kill(pid, 9)
+        except OSError:
+            pass
+        try:
+            os.waitpid(pid, 0)
+        except OSError:
+            pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
     text = re.sub(r"\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)", "", screen.decode("utf-8", "replace"))
     return " ".join(text.split())[-300:]
 
@@ -320,8 +330,7 @@ def run_case(spec, launcher, wait):
             return dict(spec, verdict="no_request", requests=len(mock.requests), screen=screen if mode == "pty" else "")
         blob = json.dumps(body, ensure_ascii=False)
         tools = [t.get("name") or t.get("type") for t in body.get("tools", [])]
-        seen = sorted(k for k, token in {**ITEMS, **INSTRUCTIONS}.items() if token in blob or (
-            k in ITEMS and any(m in blob for m in [token.replace("zqskill", "MARKER").upper()]) and "MARKER" in token.upper() and False))
+        seen = sorted(k for k, token in {**ITEMS, **INSTRUCTIONS}.items() if token in blob)
         # Skills and commands are listed by name; agents by their description marker. Both tokens count.
         extra_tokens = {"user_skill": "MARKER_USER_SKILL", "proj_skill": "MARKER_PROJ_SKILL", "agents_skill": "MARKER_AGENTS_SKILL",
                         "home_agents_skill": "MARKER_HOMEAGENTS_SKILL", "plugin_skill": "MARKER_PLUGIN_SKILL",
@@ -419,12 +428,10 @@ def main():
         return 2
     rows, controls = [], {}
     matrix = build_matrix(args)
-    for spec in matrix:       # natives first so every other case has its positive control
-        pass
     ordered = sorted(matrix, key=lambda s: s["profile"] != "native")
     for spec in ordered:
         row = run_case(spec, launcher, args.wait)
-        if row["verdict"] == "measured" and spec["profile"] == "native":
+        if spec["profile"] == "native" and judge(row, controls)[0] == "pass":    # a failed native is no control
             controls[(spec["vendor"], spec["mode"], bool(spec.get("plugin")), spec.get("model"))] = set(row["seen"])
         rows.append(row)
     failed = 0

@@ -11,7 +11,7 @@ Without `LEAN_MARKERS=1` it exits 2. It is not part of `make test` or CI. `--che
 ## What each case does
 Fresh temporary HOME and git repo with markers planted in user/project skills, agents/roles, commands, instructions and, with `plugin=1`, an offline local-marketplace plugin. Then it compares:
 
-- **native** is the positive control. The vendor CLI runs directly, and the markers must show up in the request. If they don't, every lean case for that vendor/mode/plugin/model is reported `control_failed`, never a pass.
+- **native** is the positive control. The vendor CLI runs directly, and the markers must show up in the request. If they don't (the native row fails), no control is recorded and every lean case for that vendor/mode/plugin/model is reported `control_failed`, never a pass.
 - **default** is `h-agent run|<vendor>`. No skill, agent, command or plugin marker may appear. Instructions must still appear. Delegation and skill tools must be absent.
 - **full** is `AGENT_PROFILE=full`. Claude must still not leak markers. Codex must show the native markers again.
 - **restore** is Codex gpt-5.5 only. It runs default plus `--enable multi_agent_v2 --disable skip_host_skill_discovery -c skills.include_instructions=true --enable plugins`, and those markers must return.
@@ -27,5 +27,5 @@ Reference runs (claude 2.1.311, codex-cli 0.166.0): c4ace28 and b1feec4 (MCP iso
 
 ## Known gaps
 - Codex PTY with gpt-5.5 makes no request under the mock. The TUI reports that the session requires `multi_agent_v2` and a background server, and `--no-daemon` did not clear it. Those cases are skipped unless `--gpt55-pty` is given.
-- agy and Grok are not covered (Grok is not installed here and agy has no mock path).
+- This harness covers only Claude and Codex. agy has separate tests, and Grok is not covered.
 - Claude lists skills and commands by name only, so the marker is the name token; agents are matched by their description marker.
