@@ -10,6 +10,9 @@ import sys
 import time
 
 vendor = Path(sys.argv[0]).name
+if vendor == "codex" and sys.argv[-3:] == ["mcp", "list", "--json"]:
+    print("[]")
+    sys.exit(0)
 if vendor == "grok" and sys.argv[1:] == ["inspect", "--json"]:
     print('{"plugins":[],"mcpServers":[]}')
     sys.exit(0)

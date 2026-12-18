@@ -17,6 +17,47 @@ search and automatic skill instructions. Codex 0.166.0 marks
 versions may ignore or reject settings. Project instructions and files
 remain accessible under the user's normal permissions.
 
+## Registry MCP selection
+
+The launcher supplies the selected registry names as a JSON array to
+`ha_mcp_codex "$names" "$@"` before injecting registry entries. The helper
+runs `codex mcp list --json` once. It appends per-process exclusions to
+`mcp_codex_flags` for every native name, including disabled entries. An
+empty selection therefore excludes native entries even after a registry
+server is removed. A native name matching a selected registry name stops
+the launch because Codex can merge settings from both definitions.
+Unreadable inventory, duplicate names and names outside ASCII letters,
+digits, underscores and hyphens also stop the launch. An empty native
+inventory (`[]`) needs no jq.
+
+When permitted by the launcher, native `-p`/`--profile` and `-C`/`--cd`
+select the inventory profile and working directory. Codex 0.166.0 accepts
+`-C` on `mcp list` but ignores it, so discovery changes directory in a
+subshell. Empty or repeated context options and `--worktree` are refused
+because the launch directory or profile is ambiguous. Explicit h-agent
+profile server lists retain the launcher's stricter override checks.
+
+Codex 0.166.0 has no documented offline switch for this command. Listing
+servers alone contacted an HTTP MCP endpoint and probed OAuth metadata.
+Discovery sets both cases of HTTP, HTTPS and ALL proxy variables to an
+unreachable loopback port and clears both cases of NO_PROXY. The launched
+client retains its original environment. This depends on Codex honoring
+proxy settings. It is not a network sandbox. Disabled stdio and HTTP
+entries also get inert transports so plugin-only names remain valid when
+the plugin is absent or `exec --ignore-user-config` omits a config layer.
+The helper writes no configuration files.
+
+Run `h-app/test/codex-mcp-test` for the offline Bash and jq regression
+checks. A separate Codex 0.166.0 loopback check used disposable homes, a
+trusted project, a native profile and a local plugin. All four stdio
+markers started in unfiltered PTY and exec controls. None started with an
+empty selection. In exec, injecting one selected registry entry started
+only its marker. Native HTTP and HTTPS listeners observed discovery traffic
+in the control and no connections with filtering. User, profile and project
+TOML files remained byte-identical in the filtered HTTP check. This covers
+the inventory at launch time. Later changes to configuration or interactive
+session context were outside the check.
+
 ## One turn
 
 `h_agent.codex.command(prompt)` supplies

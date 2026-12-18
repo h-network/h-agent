@@ -11,23 +11,6 @@
 # never inspected. A flag the caller already passed is never repeated or
 # contradicted.
 #
-# Grok loads plugin hooks independently of the tool list and agent definition.
-# Ask the CLI for its effective plugins (including project configuration) before
-# launching. Never copy credentials, modify plugin state or print the inventory.
-ha_grok_check_plugins() {
-    local state
-    if ! state=$(grok inspect --json </dev/null 2>/dev/null |
-        jq -ser 'if length != 1 or (.[0].plugins | type) != "array" then error
-                 elif all(.[0].plugins[]; .enabled == false) then "clear"
-                 else "enabled" end' 2>/dev/null); then
-        echo 'error: cannot check Grok plugins. Lean sessions require grok inspect --json and jq.' >&2
-        return 2
-    fi
-    if [ "$state" != clear ]; then
-        echo 'error: Grok plugins are enabled. Disable them in Grok or choose a profile with toolset=full.' >&2
-        return 2
-    fi
-}
 
 ha_lean_grok() {
     local agent=0 variant=shell arg skip_next=0 headless=0 tools=0 subagents=0 memory=0 web=0 plan=0

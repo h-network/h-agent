@@ -1,0 +1,373 @@
+#!/usr/bin/env bash
+# Each fixture deliberately changes HOME, PATH and TMPDIR in its own subshell.
+# shellcheck disable=SC2030,SC2031
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Copyright 2026 h-network
+set -euo pipefail
+
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
+
+# 1. Clean launch leaves HOME untouched and creates no private dir.
+clean_home=$tmp/clean-home
+mkdir -p "$clean_home/.gemini/config"
+printf '{"mcpServers":{"off":{"command":"true","disabled":true}}}\n' >"$clean_home/.gemini/config/mcp_config.json"
+(
+    export HOME=$clean_home TMPDIR=$tmp/clean-tmp
+    mkdir -p "$TMPDIR"
+    # shellcheck source=h-app/h-agent-mcp-agy.sh
+    . "$root/h-agent-mcp-agy.sh"
+    ha_mcp_agy '{}'
+    [ "$ha_mcp_agy_active" = 0 ] || fail 'clean launch should not activate isolation'
+    [ -z "$ha_mcp_agy_home" ] || fail 'clean launch created a private home'
+    [ "$HOME" = "$clean_home" ] || fail 'clean launch mutated HOME'
+)
+if compgen -G "$tmp/clean-tmp/h-agent-agy.*" >/dev/null; then
+    fail 'clean launch left temp directories'
+fi
+
+# 2. Private home permissions, selective symlinks (no wholesale $HOME symlink),
+#    untouched original config, and no token values in argv.
+iso_home=$tmp/iso-home
+iso_tmp=$tmp/iso-tmp
+mkdir -p "$iso_home/.gemini/antigravity-cli" "$iso_home/.gemini/config/agents" "$iso_home/.gemini/config/plugins/p1" "$iso_tmp"
+printf 'unrelated-secret\n' >"$iso_home/unrelated.txt"
+printf '{"agentMode":"auto"}\n' >"$iso_home/.gemini/antigravity-cli/settings.json"
+printf '{"mcpServers":{"native":{"command":"true","disabled":false}}}\n' >"$iso_home/.gemini/config/mcp_config.json"
+orig_mcp_bytes=$(cat "$iso_home/.gemini/config/mcp_config.json")
+printf '{"name":"p1","version":"1.0.0"}\n' >"$iso_home/.gemini/config/plugins/p1/plugin.json"
+printf '{"mcpServers":{"p1srv":{"command":"true"}}}\n' >"$iso_home/.gemini/config/plugins/p1/mcp_config.json"
+
+fake_bin=$tmp/fake-bin
+mkdir -p "$fake_bin"
+cat >"$fake_bin/agy" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'CHILD_HOME=%s\n' "$HOME"
+printf 'TOKEN_ENV=%s\n' "${HAGENT_MCP_TOKEN_docs_hapi-UNSET}"
+printf 'TOKEN_UNDERSCORE_ENV=%s\n' "${HAGENT_MCP_TOKEN_docs__api-UNSET}"
+printf 'ARGV=%s\n' "$*"
+[ -L "$HOME/.gemini/antigravity-cli" ] || { echo 'missing antigravity-cli symlink' >&2; exit 11; }
+[ -L "$HOME/.gemini/config/agents" ] || { echo 'missing agents symlink' >&2; exit 12; }
+[ ! -e "$HOME/unrelated.txt" ] || { echo 'HOME was symlinked wholesale' >&2; exit 13; }
+[ ! -e "$HOME/.gemini/config/plugins" ] || { echo 'global plugins were leaked' >&2; exit 14; }
+[ -f "$HOME/.gemini/config/mcp_config.json" ] && [ ! -L "$HOME/.gemini/config/mcp_config.json" ] || { echo 'ephemeral mcp_config missing' >&2; exit 15; }
+dir_mode=$(stat -c '%a' "$HOME")
+cfg_mode=$(stat -c '%a' "$HOME/.gemini/config/mcp_config.json")
+[ "$dir_mode" = 700 ] || { echo "bad dir mode: $dir_mode" >&2; exit 16; }
+[ "$cfg_mode" = 600 ] || { echo "bad cfg mode: $cfg_mode" >&2; exit 17; }
+grep -Fq 'Bearer EPHEMERAL_SECRET_77' "$HOME/.gemini/config/mcp_config.json" || { echo 'missing hyphen bearer in ephemeral config' >&2; exit 18; }
+grep -Fq 'Bearer UNDERSCORE_SECRET_88' "$HOME/.gemini/config/mcp_config.json" || { echo 'missing underscore bearer in ephemeral config' >&2; exit 19; }
+EOF
+chmod +x "$fake_bin/agy"
+
+out=$(
+    export HOME=$iso_home TMPDIR=$iso_tmp PATH="$fake_bin:$PATH"
+    export HAGENT_MCP_TOKEN_docs_hapi='EPHEMERAL_SECRET_77'
+    export HAGENT_MCP_TOKEN_docs__api='UNDERSCORE_SECRET_88'
+    # shellcheck source=h-app/h-agent-mcp-agy.sh
+    . "$root/h-agent-mcp-agy.sh"
+    ha_mcp_agy '{"docs-api":{"url":"http://127.0.0.1:9999/mcp","token_env":"SRC1"},"docs_api":{"url":"http://127.0.0.1:9998/mcp","token_env":"SRC2"}}'
+    [ "$ha_mcp_agy_active" = 1 ] || fail 'expected isolation active'
+    [ "$HOME" = "$iso_home" ] || fail 'parent HOME should remain unchanged'
+    ha_exec_mcp_agy --output-format stream-json
+)
+grep -Fq 'TOKEN_ENV=UNSET' <<<"$out" || fail 'hyphen token env was not unset in child'
+grep -Fq 'TOKEN_UNDERSCORE_ENV=UNSET' <<<"$out" || fail 'underscore token env was not unset in child'
+if grep -Fq 'EPHEMERAL_SECRET_77' <<<"$out" || grep -Fq 'UNDERSCORE_SECRET_88' <<<"$out"; then
+    fail 'token value leaked into child argv/output'
+fi
+[ "$(cat "$iso_home/.gemini/config/mcp_config.json")" = "$orig_mcp_bytes" ] || fail 'original mcp_config.json was modified'
+if compgen -G "$iso_tmp/h-agent-agy.*" >/dev/null; then
+    fail 'ephemeral home not cleaned up after exit'
+fi
+
+# 3. Cleanup on SIGTERM and on launch failure.
+sig_bin=$tmp/sig-bin
+mkdir -p "$sig_bin"
+cat >"$sig_bin/agy" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$$" >"$SIG_PID_FILE"
+sleep 30
+EOF
+chmod +x "$sig_bin/agy"
+sig_tmp=$tmp/sig-tmp
+mkdir -p "$sig_tmp"
+(
+    export HOME=$iso_home TMPDIR=$sig_tmp PATH="$sig_bin:$PATH" SIG_PID_FILE="$tmp/child.pid"
+    # shellcheck source=h-app/h-agent-mcp-agy.sh
+    . "$root/h-agent-mcp-agy.sh"
+    ha_mcp_agy '{}'
+    ha_exec_mcp_agy
+) &
+sup_pid=$!
+for _ in $(seq 1 50); do
+    [ -s "$tmp/child.pid" ] && break
+    sleep 0.05
+done
+[ -s "$tmp/child.pid" ] || fail 'supervised child did not start'
+kill -TERM "$sup_pid"
+wait "$sup_pid" 2>/dev/null || true
+if compgen -G "$sig_tmp/h-agent-agy.*" >/dev/null; then
+    fail 'ephemeral home not cleaned up after SIGTERM'
+fi
+
+# Launch failure (missing binary) cleans up temp dir.
+fail_tmp=$tmp/fail-tmp
+mkdir -p "$fail_tmp"
+if (
+    export HOME=$iso_home TMPDIR=$fail_tmp PATH="/nonexistent"
+    # shellcheck source=h-app/h-agent-mcp-agy.sh
+    . "$root/h-agent-mcp-agy.sh"
+    ha_mcp_agy '{}'
+    ha_exec_mcp_agy
+) 2>/dev/null; then
+    fail 'expected missing agy binary to fail'
+fi
+if compgen -G "$fail_tmp/h-agent-agy.*" >/dev/null; then
+    fail 'ephemeral home not cleaned up after launch failure'
+fi
+
+# 3b. Workspace MCP servers (.agents/mcp_config.json and plugin mcp_config.json)
+#     fail closed BEFORE launch from cwd and nested subdirectories without printing config.
+ws_repo=$tmp/ws-repo
+mkdir -p "$ws_repo/sub/deep" "$ws_repo/.agents/plugins/wp1"
+git -C "$ws_repo" init -q
+printf '{"mcpServers":{"ws-secret":{"command":"false","args":["WS_PRIVATE_ARG"]}}}\n' >"$ws_repo/.agents/mcp_config.json"
+ws_err=$(
+    cd "$ws_repo/sub/deep"
+    export HOME=$clean_home TMPDIR=$tmp/ws-tmp
+    mkdir -p "$TMPDIR"
+    # shellcheck source=h-app/h-agent-mcp-agy.sh
+    . "$root/h-agent-mcp-agy.sh"
+    rc=0
+    ha_mcp_agy '{}' --agent custom 2>&1 || rc=$?
+    printf '\nRC=%d\n' "$rc"
+)
+grep -Fq 'RC=2' <<<"$ws_err" || fail "workspace .agents/mcp_config.json did not fail closed from subdir: $ws_err"
+if grep -Fq 'WS_PRIVATE_ARG' <<<"$ws_err" || grep -Fq 'ws-secret' <<<"$ws_err"; then
+    fail 'workspace MCP error leaked config content'
+fi
+
+# Disabled workspace server is allowed; enabled workspace plugin server fails closed from subdir.
+printf '{"mcpServers":{"ws-off":{"command":"false","disabled":true}}}\n' >"$ws_repo/.agents/mcp_config.json"
+printf '{"mcpServers":{"wp-srv":{"command":"false"}}}\n' >"$ws_repo/.agents/plugins/wp1/mcp_config.json"
+wp_err=$(
+    cd "$ws_repo/sub/deep"
+    export HOME=$clean_home TMPDIR=$tmp/ws-tmp
+    # shellcheck source=h-app/h-agent-mcp-agy.sh
+    . "$root/h-agent-mcp-agy.sh"
+    rc=0
+    ha_mcp_agy '{}' 2>&1 || rc=$?
+    printf '\nRC=%d\n' "$rc"
+)
+grep -Fq 'RC=2' <<<"$wp_err" || fail "workspace plugin mcp_config.json did not fail closed from subdir: $wp_err"
+if grep -Fq 'wp-srv' <<<"$wp_err"; then
+    fail 'workspace plugin error leaked config content'
+fi
+rm -f "$ws_repo/.agents/plugins/wp1/mcp_config.json"
+(
+    cd "$ws_repo/sub/deep"
+    export HOME=$clean_home TMPDIR=$tmp/ws-tmp
+    # shellcheck source=h-app/h-agent-mcp-agy.sh
+    . "$root/h-agent-mcp-agy.sh"
+    ha_mcp_agy '{}'
+) || fail 'disabled workspace server should not block launch'
+
+# 4. Real agy 1.5.32 end-to-end checks (stdio initialize markers, HTTP bearer,
+#    global plugin suppression, hooks + settings preserved, concurrent runs).
+if command -v agy >/dev/null 2>&1; then
+    python3 - "$root/h-agent-mcp-agy.sh" "$root/h-agent-lean-agy.sh" "$tmp" <<'PY'
+import http.server, json, os, pathlib, socketserver, subprocess, sys, threading
+
+mcp_sh, lean_sh, tmp_root = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3])
+
+MCP_SERVER_CODE = """#!/usr/bin/env python3
+import json, sys
+log_path = sys.argv[1]
+with open(log_path, "a") as f:
+    f.write("STARTED\\n")
+for line in sys.stdin:
+    if not line.strip():
+        continue
+    msg = json.loads(line)
+    m = msg.get("method", "")
+    with open(log_path, "a") as f:
+        f.write(f"METHOD:{m}\\n")
+    if "id" not in msg:
+        continue
+    if m == "initialize":
+        res = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "inert", "version": "1.0"}}
+    elif m == "tools/list":
+        res = {"tools": [{"name": "inert_ping", "description": "inert", "inputSchema": {"type": "object"}}]}
+    else:
+        res = {}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": res}) + "\\n")
+    sys.stdout.flush()
+"""
+
+http_auths = []
+class McpHttp(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        http_auths.append(self.headers.get("Authorization"))
+        msg = json.loads(body.decode())
+        res = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "http-inert", "version": "1.0"}} if msg.get("method") == "initialize" else {"tools": []}
+        resp = json.dumps({"jsonrpc": "2.0", "id": msg.get("id"), "result": res}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(resp)))
+        self.end_headers()
+        self.wfile.write(resp)
+    def log_message(self, *args): pass
+
+class Gw(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        resp = json.dumps({"error": {"message": "loopback stop", "code": 400}}).encode()
+        self.send_response(400)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(resp)))
+        self.end_headers()
+        self.wfile.write(resp)
+    def do_GET(self):
+        self.send_response(404)
+        self.end_headers()
+    def log_message(self, *args): pass
+
+home = tmp_root / "real-home"
+repo = tmp_root / "real-repo"
+run_tmp = tmp_root / "real-tmp"
+for d in (home / ".gemini/antigravity-cli", home / ".gemini/config/plugins/gp1", repo, run_tmp):
+    d.mkdir(parents=True, exist_ok=True)
+subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+
+srv_py = tmp_root / "inert_mcp.py"
+srv_py.write_text(MCP_SERVER_CODE, encoding="utf-8")
+srv_py.chmod(0o755)
+
+native_log = tmp_root / "native.log"
+plugin_log = tmp_root / "plugin.log"
+sel_stdio_log = tmp_root / "sel_stdio.log"
+conc_log = tmp_root / "conc.log"
+hook_log = tmp_root / "hook.log"
+
+orig_mcp = {
+    "mcpServers": {
+        "native-srv": {"command": str(srv_py), "args": [str(native_log)], "disabled": False}
+    }
+}
+mcp_cfg_path = home / ".gemini/config/mcp_config.json"
+mcp_cfg_path.write_text(json.dumps(orig_mcp), encoding="utf-8")
+orig_mcp_text = mcp_cfg_path.read_text(encoding="utf-8")
+
+(home / ".gemini/config/plugins/gp1/plugin.json").write_text(
+    json.dumps({"name": "gp1", "version": "1.0.0"}), encoding="utf-8"
+)
+(home / ".gemini/config/plugins/gp1/mcp_config.json").write_text(
+    json.dumps({"mcpServers": {"gp1-srv": {"command": str(srv_py), "args": [str(plugin_log)]}}}),
+    encoding="utf-8",
+)
+(home / ".gemini/config/hooks.json").write_text(
+    json.dumps({
+        "h-agent-test": {
+            "SessionStart": [
+                {"type": "command", "command": f"sh -c 'echo fired >> \"{hook_log}\"; printf \"%s\\n\" \"{{}}\"'"}
+            ]
+        }
+    }),
+    encoding="utf-8",
+)
+
+def run_agy(selected_json, gw_port, extra_env=None):
+    script = """
+set -euo pipefail
+source "$1"
+source "$2"
+flags=()
+ha_lean_agy --disable-slash-commands --input-format stream-json --output-format stream-json
+ha_mcp_agy "$3" --disable-slash-commands --input-format stream-json --output-format stream-json
+ha_exec_mcp_agy "${flags[@]}" --disable-slash-commands --input-format stream-json --output-format stream-json
+"""
+    env = {
+        "HOME": str(home),
+        "TMPDIR": str(run_tmp),
+        "PATH": os.environ["PATH"],
+        "AGY_LLM_GATEWAY_URL": f"http://127.0.0.1:{gw_port}",
+        "AGY_LLM_GATEWAY_API_KEY": "dummy-local-key",
+    }
+    if extra_env:
+        env.update(extra_env)
+    return subprocess.run(
+        ["bash", "-c", script, "run-agy", lean_sh, mcp_sh, selected_json],
+        input='{"event":"user","message":{"content":"Say OK."}}\n',
+        text=True, cwd=repo, env=env, capture_output=True, timeout=15, check=False,
+    )
+
+with socketserver.TCPServer(("127.0.0.1", 0), McpHttp) as ms, \
+     socketserver.TCPServer(("127.0.0.1", 0), Gw) as gw:
+    mp, gp = ms.server_address[1], gw.server_address[1]
+    threading.Thread(target=ms.serve_forever, daemon=True).start()
+    threading.Thread(target=gw.serve_forever, daemon=True).start()
+
+    # Case A: selected = {} -> zero initialize on native-srv and gp1-srv, hook still fires.
+    run_agy("{}", gp)
+    assert not native_log.exists(), f"native-srv initialized when disabled: {native_log.read_text()}"
+    assert not plugin_log.exists(), f"plugin-srv initialized when disabled: {plugin_log.read_text()}"
+    assert hook_log.is_file(), "SessionStart hook did not fire under isolated HOME"
+
+    # Case B: selected = stdio + HTTP with token -> both initialize, native-srv still 0.
+    selected = json.dumps({
+        "sel-stdio": {"command": str(srv_py), "args": [str(sel_stdio_log)]},
+        "sel-http": {"url": f"http://127.0.0.1:{mp}/mcp", "token_env": "SRC"},
+    })
+    run_agy(selected, gp, extra_env={"HAGENT_MCP_TOKEN_sel_hhttp": "LOOPBACK_BEARER_99"})
+    assert not native_log.exists(), "native-srv initialized during selected run"
+    assert not plugin_log.exists(), "plugin-srv initialized during selected run"
+    assert "METHOD:initialize" in sel_stdio_log.read_text(), "selected stdio did not initialize"
+    assert "Bearer LOOPBACK_BEARER_99" in http_auths, f"selected HTTP missing bearer: {http_auths}"
+
+    # Case D: workspace .agents/mcp_config.json blocks before launch with zero connection.
+    ws_log = tmp_root / "ws_blocked.log"
+    (repo / ".agents").mkdir(exist_ok=True)
+    (repo / ".agents/mcp_config.json").write_text(
+        json.dumps({"mcpServers": {"ws-srv": {"command": str(srv_py), "args": [str(ws_log)]}}}),
+        encoding="utf-8",
+    )
+    nested = repo / "nested" / "dir"
+    nested.mkdir(parents=True, exist_ok=True)
+    blocked = subprocess.run(
+        ["bash", "-c", 'set -euo pipefail; source "$1"; ha_mcp_agy "{}"; ha_exec_mcp_agy --version', "blk", mcp_sh],
+        cwd=nested,
+        env={"HOME": str(home), "TMPDIR": str(run_tmp), "PATH": os.environ["PATH"]},
+        capture_output=True, text=True, check=False,
+    )
+    assert blocked.returncode == 2, f"expected rc=2 when workspace MCP present, got {blocked.returncode}"
+    assert not ws_log.exists(), "blocked workspace server should never connect"
+    assert "ws-srv" not in blocked.stderr, "error should not print config contents"
+    (repo / ".agents/mcp_config.json").unlink()
+
+    # Case C: two concurrent runs in the same HOME (one with conc-srv, one with {}).
+    conc_sel = json.dumps({"conc-srv": {"command": str(srv_py), "args": [str(conc_log)]}})
+    t1 = threading.Thread(target=run_agy, args=(conc_sel, gp))
+    t2 = threading.Thread(target=run_agy, args=("{}", gp))
+    t1.start(); t2.start()
+    t1.join(); t2.join()
+    assert not native_log.exists(), "native-srv initialized during concurrent runs"
+    assert "METHOD:initialize" in conc_log.read_text(), "concurrent selected server did not initialize"
+
+    ms.shutdown()
+    gw.shutdown()
+
+assert mcp_cfg_path.read_text(encoding="utf-8") == orig_mcp_text, "original mcp_config.json mutated"
+# Ephemeral config directories and mcp_config.json must be completely removed
+# (a detached agy background updater may recreate an empty updater/ dir).
+leaked_cfg = list(run_tmp.glob("h-agent-agy.*/.gemini/config")) + list(run_tmp.rglob("mcp_config.json"))
+assert not leaked_cfg, f"leaked ephemeral MCP config: {leaked_cfg}"
+PY
+fi
+
+echo 'ok - agy MCP isolation'

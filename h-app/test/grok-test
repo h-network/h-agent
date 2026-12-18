@@ -86,7 +86,7 @@ agent grok --agent=sample
 grep -qx '' "$HOME/agent"
 GROK_AGENT=explicit agent grok
 grep -qx explicit "$HOME/agent"
-echo '{"plugins":[{"enabled":false}]}' >"$HOME/inspect"
+echo '{"plugins":[{"enabled":false}],"mcpServers":[]}' >"$HOME/inspect"
 agent grok
 for state in '{"plugins":[{"enabled":true,"name":"private-plugin"}]}' '{}' 'broken'; do
     echo "$state" >"$HOME/inspect"
@@ -155,10 +155,9 @@ jq -se '.[0] == ["mcp","list","--json"] and
 cat >"$HOME/servers" <<'EOF'
 [{"name":"docs","url":"https://other.invalid"},{"name":"local","command":"example","args":["--flag","two words"],"env":{"K":"a=b"}}]
 EOF
-agent grok 2>"$tmp/error"
-test "$(wc -l <"$HOME/argv")" = 2 || fail 'overwrote a native server'
+if agent grok 2>"$tmp/error"; then fail 'accepted conflicting MCP server'; fi
+test "$(wc -l <"$HOME/argv")" = 1 || fail 'launched with conflicting native server'
 grep -Fq "'docs' differs" "$tmp/error"
-if grep -Fqx present "$HOME/session"; then fail 'token exported for another server'; fi
 
 # Matching persistent registrations reuse the current token on every run.
 cat >"$HOME/servers" <<'EOF'
@@ -207,10 +206,11 @@ trust unset
 for vendor in claude codex agy; do
     cat >"$tmp/bin/$vendor" <<VENDOR
 #!/usr/bin/env bash
+if [ "\$*" = "mcp list --json" ]; then echo '[]'; exit; fi
 printf 'trust=%s\n' "\${GROK_FOLDER_TRUST-unset}" >"\$HOME/$vendor-trust"
 VENDOR
     chmod +x "$tmp/bin/$vendor"
-    "$root/h-agent" "$vendor" >/dev/null 2>&1 || fail "$vendor launch failed"
+    AGENT_MCP=0 "$root/h-agent" "$vendor" >/dev/null 2>&1 || fail "$vendor launch failed"
     grep -Fqx trust=unset "$HOME/$vendor-trust" || fail "$vendor inherited folder trust"
 done
 

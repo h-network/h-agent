@@ -127,7 +127,8 @@ curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/main/install.sh |
 
 Set `H_AGENT_VERSION` to install another Git ref, `H_AGENT_REPOSITORY` to use a
 fork, or `H_AGENT_INSTALL_URL` to download `h-agent` itself from a custom URL.
-The `h-agent-lean-*.sh` helpers, `h-agent-lean-grok-*.md` definitions and
+The `h-agent-lean-*.sh`, `h-agent-local-*.sh` and `h-agent-mcp-*.sh` helpers,
+`h-agent-lean-grok-*.md` definitions and
 `h_agent/` Python modules must be available
 beside the launcher. `seedAccount`, `h-agent-tuning.sh`, `seedProfile`,
 `setupConfigDir`, their shared library and `h-agent-capture`
@@ -169,8 +170,8 @@ make install DESTDIR=/tmp/package-root PREFIX=/usr
 ```
 
 Provide Bash 4+ and a supported CLI on `PATH` when installing with Make.
-Direct launch stays in Bash. Install `jq` for profiles, the shared MCP registry,
-Claude plugin filtering and Grok’s lean plugin check.
+Direct launch stays in Bash. Install `jq` for profiles, MCP configuration,
+Claude plugin filtering, and the inventory checks for agy and Grok.
 `run`, `session` and `serve` use Python 3.10+ with the standard library
 on POSIX systems. No mode needs Redis, a vendor SDK or a separate session service.
 
@@ -369,27 +370,26 @@ Use `h-agent account prepare grok work` to prepare a named Grok home with
 capture hooks. Existing callers can still set `GROK_HOME` directly when
 `AGENT_ACCOUNT` is omitted.
 
-#### MCP servers in Grok
+### Choose MCP servers for a run
 
-`h-agent mcp add` manages the shared registry. On launch, h-agent uses
-`grok mcp add` for missing HTTP and stdio servers. Grok saves these entries
-in its user configuration. A same-name native entry is preserved. If the
-settings differ, h-agent warns and keeps the native configuration.
-To apply a changed registry entry, remove the old native entry first.
+Register a server once. Claude, Codex, agy and Grok can all use it. A profile
+can select just the servers a task needs.
 
 ```sh
 h-agent mcp add docs --url https://docs.example.org/mcp --token-file "$HOME/.config/docs/token"
-h-agent grok
-h-agent grok mcp list
+h-agent run claude "Use the docs server to look up our release procedure"
+AGENT_MCP=0 h-agent run grok "Explain this diff without MCP"
 h-agent mcp remove docs
-h-agent grok mcp remove --scope user docs
 ```
 
-HTTP bearer tokens are resolved at launch. Grok stores an environment
-reference in the header. Stdio `--env` values are stored literally in
-both configurations, so avoid putting secrets there. `AGENT_MCP=0` skips
-registration and token loading. Servers already in Grok's configuration
-remain registered until removed with its native command.
+By default h-agent uses the shared registry. `AGENT_MCP=0` or a profile
+with `"mcp_servers": []` excludes every server, including native registrations.
+Removing an entry takes effect on the next launch. Native settings are left
+in place. Use `h-agent <cli> mcp list` to see what the CLI itself has saved.
+
+See [per-launch selection](docs/accounts-and-profiles.md#select-mcp-servers)
+for profile examples and limits. In particular, agy can need a temporary
+home and refuses workspace servers that it cannot isolate.
 
 ### Command capture
 
