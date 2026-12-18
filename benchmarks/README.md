@@ -2,6 +2,11 @@
 
 Use the [latest comparison](results/README.md) to choose a CLI for your model and workload. The [December 2026 measurements](results/2026-12-17/README.md) include individual server counters and original CLI usage. [Publish a dated refresh](refresh.md) when changing the CLI versions, launcher, model or inference server. The comparison is maintained from real runs on operator-controlled endpoints.
 
+The [paired launcher comparison](historical/README.md) asks a different question.
+How much does the default toolset change token use and task accuracy for the
+same CLI and model? It includes the three native local routes and a separate
+agy experiment.
+
 ## Check a live endpoint
 
 Set [the same URL and model](../README.md#local-inference-with-vllm-or-ollama) used for normal launches. Install the selected CLIs and Git, then run one of these commands from the repository root.

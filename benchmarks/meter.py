@@ -120,6 +120,16 @@ def inspect(events):
 
 
 def valid_call(name, arguments, command, work):
+    if command and name == "run_command":
+        data = json.loads(arguments)
+        allowed = {"CommandLine", "WaitMsBeforeAsync", "toolSummary", "IsDaemon",
+                   "NotificationTimeoutSeconds"}
+        wait = data.get("WaitMsBeforeAsync")
+        return (data.keys() <= allowed and data.get("CommandLine") == command
+                and data.get("IsDaemon", False) is False
+                and type(wait) is int and 500 <= wait <= 10000
+                and isinstance(data.get("toolSummary"), str)
+                and type(data.get("NotificationTimeoutSeconds", 0)) is int)
     if not command or name not in ("Bash", "exec_command", "shell_command",
                                    "run_terminal_command", "run_terminal_cmd"):
         return False
@@ -166,6 +176,9 @@ class Meter(BaseHTTPRequestHandler):
                 raise ValueError("request encoding")
             msg = json.loads(body)
             record["tools"] = len(msg.get("tools") or [])
+            if record["tools"]:
+                schemas = json.dumps(msg["tools"], ensure_ascii=False, separators=(",", ":"))
+                record["tool_bytes"] = len(schemas.encode("utf-8"))
             digest = hashlib.sha256(body).digest()
             with meter.lock:
                 if digest in meter.seen:

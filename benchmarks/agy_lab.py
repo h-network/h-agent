@@ -44,6 +44,7 @@ def _validate_loopback_url(meter_url: str) -> tuple[str, int]:
         or parsed.port is None
         or parsed.username is not None
         or parsed.password is not None
+        or parsed.path not in ("", "/")
         or parsed.query
         or parsed.fragment
     ):
@@ -254,8 +255,12 @@ def openai_usage_to_gemini(usage: dict[str, Any] | None) -> dict[str, int] | Non
     if isinstance(prompt_details, dict) and type(prompt_details.get("cached_tokens")) is int:
         out["cachedContentTokenCount"] = prompt_details["cached_tokens"]
     comp_details = usage.get("completion_tokens_details")
-    if isinstance(comp_details, dict) and type(comp_details.get("reasoning_tokens")) is int:
-        out["thoughtsTokenCount"] = comp_details["reasoning_tokens"]
+    # vLLM includes reasoning in completion_tokens. agy adds thoughts to
+    # candidates when computing output_tokens, so give it disjoint counts.
+    reasoning = comp_details.get("reasoning_tokens") if isinstance(comp_details, dict) else None
+    if type(reasoning) is int and type(completion) is int and 0 <= reasoning <= completion:
+        out["thoughtsTokenCount"] = reasoning
+        out["candidatesTokenCount"] = completion - reasoning
     return out or None
 
 

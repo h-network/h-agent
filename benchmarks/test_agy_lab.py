@@ -15,7 +15,7 @@ import tempfile
 import threading
 import unittest
 
-from benchmarks import agy_lab
+import agy_lab
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 H_AGENT_BIN = REPO_ROOT / "h-app" / "h-agent"
@@ -116,7 +116,7 @@ class TranslationTests(unittest.TestCase):
             chunks[0]["usageMetadata"],
             {
                 "promptTokenCount": 100,
-                "candidatesTokenCount": 25,
+                "candidatesTokenCount": 18,
                 "totalTokenCount": 125,
                 "cachedContentTokenCount": 40,
                 "thoughtsTokenCount": 7,
@@ -125,7 +125,8 @@ class TranslationTests(unittest.TestCase):
 
     def test_rejects_non_loopback_meter_urls(self) -> None:
         for bad in (
-            "http://172.16.0.11:8000",
+            "http://192.0.2.1:8000",
+            "http://127.0.0.1:8000/subpath",
             "https://127.0.0.1:8000",
             "http://example.com:8000",
             "http://user:pass@127.0.0.1:8000",
@@ -185,6 +186,7 @@ class RealAgyRoundTripTests(unittest.TestCase):
                             "usage": {
                                 "prompt_tokens": 120,
                                 "completion_tokens": 18,
+                                "completion_tokens_details": {"reasoning_tokens": 7},
                                 "total_tokens": 138,
                             },
                         },
@@ -282,6 +284,7 @@ class RealAgyRoundTripTests(unittest.TestCase):
         self.assertEqual(tool_names, ["run_command", "manage_task"])
         self.assertEqual(result["usage"]["input_tokens"], 300)
         self.assertEqual(result["usage"]["output_tokens"], 30)
+        self.assertEqual(result["usage"]["thinking_tokens"], 7)
 
     @unittest.skipUnless(shutil.which("agy"), "agy binary not installed")
     def test_meter_denial_fails_cleanly_without_running_tools(self) -> None:

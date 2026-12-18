@@ -29,8 +29,8 @@ with agy_lab.gateway(meter.url, model="served-model-id") as env_overrides:
 - Translates `systemInstruction`, `contents` (text, `functionCall`,
   `functionResponse`), `tools` (normalizing Gemini uppercase JSON Schema types
   to lowercase), `generationConfig`, OpenAI SSE/JSON responses, `tool_calls`,
-  and `usage` (`prompt_tokens` → `promptTokenCount`, `completion_tokens` →
-  `candidatesTokenCount`, `total_tokens` → `totalTokenCount`,
+  and `usage` (`prompt_tokens` → `promptTokenCount`, `completion_tokens` minus
+  reasoning → `candidatesTokenCount`, `total_tokens` → `totalTokenCount`,
   `prompt_tokens_details.cached_tokens` → `cachedContentTokenCount`,
   `completion_tokens_details.reasoning_tokens` → `thoughtsTokenCount`).
 - Never executes tools itself; `agy` runs tools and `benchmarks.meter` enforces
