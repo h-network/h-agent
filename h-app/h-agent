@@ -526,6 +526,9 @@ apply_mcp() {
             return $? ;;
         agy) return 0 ;; # Needs the lean agent definition before preparing HOME.
         claude)
+            # Use explicit MCP configuration only. Also opt out of connectors
+            # fetched from claude.ai, without changing the user's settings.
+            export ENABLE_CLAUDEAI_MCP_SERVERS=false
             for arg in "$@"; do
                 [ "$arg" != -- ] || break
                 if [ "$arg" = --strict-mcp-config ]; then strict=1; fi

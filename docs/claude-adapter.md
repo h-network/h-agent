@@ -4,18 +4,21 @@ The [shared runner](run.md) launches Claude Code and emits lifecycle events.
 
 ## Launch flags: `h-app/h-agent-lean-claude.sh`
 
-Source the file and call `ha_lean_claude "$@"` after MCP is applied, on launches
-whose profile toolset is lean (the default; a `full` toolset skips this file).
-The launcher builds every Claude start the same way, so interactive sessions and
-`h-agent run`/`serve` get identical flags. It appends to the global `flags` array
-and returns 0.
+Interactive `h-agent claude` sessions keep Claude's slash commands, including
+`/model`, `/effort`, `/context` and `/permissions`. This includes resume and fork.
+You can invoke a local skill by name. The default Bash toolset keeps skill
+descriptions out of the model's prompt. To turn off the menu for a particular
+session, pass `--disable-slash-commands`.
+
+The launcher calls `ha_lean_claude "$@"` after MCP selection. A `full` toolset
+skips the lean helper. The shared MCP policy applies to both toolsets.
 
 | Control | Effect |
 |---|---|
-| `--disable-slash-commands` | Turns off all skills and slash commands: bundled, user, project and plugin. |
-| `--strict-mcp-config` | Loads only MCP servers passed with `--mcp-config` (the launcher's registry, or the caller's). Drops user, project and plugin servers. |
+| `--disable-slash-commands` | Added in lean print mode (`-p`, `--print` or redirected stdout), including `run` and `serve`. Prevents a slash-prefixed prompt from invoking a local skill. |
+| `--strict-mcp-config` | Loads only explicitly supplied servers, including those selected from the h-agent registry. The launcher also sets [`ENABLE_CLAUDEAI_MCP_SERVERS=false`](https://code.claude.com/docs/en/mcp#disable-claudeai-connectors) for Claude sessions to disable automatic connector fetching. |
 | `enabledPlugins` set to `false` in the launcher's `--settings` | Turns off every plugin that user, project or local settings enable: its skills, commands, agents, hooks and MCP servers. |
-| `--disallowed-tools=Agent` | Removes the Agent (subagent) tool and the subagent listing from the prompt when `--tools` does not name Agent, `Task` or `default`. |
+| `--disallowed-tools=Agent,Skill` | Suppresses model delegation and skill invocation while keeping the interactive menu. When slash commands are disabled, only `Agent` needs a separate denial. Explicit native tool choices still take precedence. |
 
 A flag already in `flags`, or in the native arguments before `--`, is not added
 again. A native `--settings` is the caller's choice and disables the plugin step.
@@ -67,7 +70,7 @@ the real launcher when `claude` and `jq` are installed.
 | + `enabledPlugins:{demo:false}` in `--settings` | gone | none | none | none | absent | present | runs |
 | `--tools default`, no lean flags | loaded | in prompt | runs | in prompt | present | present | n/a |
 | `--tools default` + all four controls | gone | none | none | none | **absent**, no Explore or project agent in prompt | present | n/a |
-| interactive TUI through `h-agent claude` | gone | none | none | none | absent | present | `SessionStart` logged |
+| interactive TUI through `h-agent claude` | gone | absent from model prompt | none | none | absent | present | `SessionStart` logged |
 
 Tool-schema size, for the same prompt, falls from about 29.8 KB (`--tools
 default`) to about 4 KB with the lean default (Bash and a placeholder).
