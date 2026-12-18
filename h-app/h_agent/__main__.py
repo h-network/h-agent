@@ -12,7 +12,7 @@ import threading
 # h-agent launches this file with -I. Import siblings from the installation,
 # even when the working directory contains an unrelated h_agent package.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from h_agent import history, sessions, worker
+from h_agent import history, profiles, sessions, worker
 from h_agent.runner import EFFORTS, PROVIDERS, Run
 
 
@@ -70,7 +70,7 @@ def read_request(args, env):
         if "history" in data:
             raise ValueError("cannot combine --session with external history")
     flags = {k: v for k, v in vars(args).items() if k in history.FIELDS and v is not None}
-    limits = history.Limits.resolve(env, data, flags)
+    limits = history.Limits.resolve(env, data, flags, profile=profiles.selected(env))
     exchanges = history.parse_history(data.get("history", []), limits)
     return prompt, limits, exchanges
 

@@ -13,7 +13,7 @@ from pathlib import Path
 import re
 import shutil
 
-from . import history
+from . import history, profiles
 from .jobs import Problem
 from .runner import EFFORTS, PROVIDERS
 
@@ -121,26 +121,10 @@ class Policy:
         return "prepared" if path.is_dir() and not (name != "default" and path.is_symlink()) else "missing"
 
     def _profile_file(self):
-        path = self.environ.get("AGENT_PROFILE_FILE") or Path.home() / ".config/h-agent/profiles.json"
         try:
-            with open(path, encoding="utf-8") as file:
-                data = json.load(file, object_pairs_hook=history.unique)
-            if not isinstance(data, dict):
-                raise ValueError
-            return data
-        except (OSError, ValueError, RecursionError):
-            return {}
-
-    def _profile(self, name, data):
-        """Return (state, limits) for a profile name found in the file."""
-        profiles = data.get("profiles")
-        if not isinstance(profiles, dict) or not isinstance(profiles.get(name), dict):
-            return "missing", None
-        try:
-            limits = history.Limits.resolve(dict(self.environ, AGENT_PROFILE=name), {}, service=True)
+            return profiles.load(self.environ)
         except ValueError:
-            return "invalid", None
-        return "available", limits
+            return {}
 
     # Authorization
     def authorize(self, scope, params, *, legacy=False, launch=False):
@@ -183,7 +167,7 @@ class Policy:
             raise Problem(409, "selector_unavailable")
         if account is not None and self._account_state(provider, account) == "missing":
             raise Problem(409, "selector_unavailable")
-        if profile is not None and self._profile(profile, self._profile_file())[0] != "available":
+        if profile is not None and profile not in self._profile_file().get("profiles", {}):
             raise Problem(409, "selector_unavailable")
 
     # Discovery
@@ -192,7 +176,11 @@ class Policy:
         env, local = self.environ, self._local()
         data = self._profile_file()
         top = data.get("vendors") if isinstance(data.get("vendors"), dict) else {}
-        defaults = history.Limits.resolve(env, {}, service=True)
+        try:
+            default_profile = profiles.selected(env, data)
+        except ValueError:
+            raise Problem(503, "service_misconfigured") from None
+        defaults = history.Limits.resolve(env, {}, service=True, profile=default_profile)
         ceiling = history.Limits.resolve(
             env, {"history_turns": history.MAX_TURNS, "history_budget_bytes": history.MAX_BYTES,
                   "history_age": "999999999d"}, service=True)
@@ -220,8 +208,9 @@ class Policy:
             # so it is not advertised.
             entry["profiles"] = []
             for name in grant.get("profiles", ()):
-                state, limits = self._profile(name, data)
-                if state == "available":
+                profile = data.get("profiles", {}).get(name)
+                if profile is not None:
+                    limits = history.Limits.resolve(env, {}, service=True, profile=profile)
                     entry["profiles"].append({"name": name, "history": self._limits(limits)})
             providers[provider] = entry
         return {

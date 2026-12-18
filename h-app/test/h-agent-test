@@ -258,6 +258,41 @@ if grep -Fq s3cret "$AGENT_MCP_FILE"; then fail 'token stored in registry'; fi
 if "$root/h-agent" mcp add 'bad name' --url x >/dev/null 2>&1; then fail 'bad name accepted'; fi
 if "$root/h-agent" mcp add x --url u -- cmd >/dev/null 2>&1; then fail 'url and cmd both accepted'; fi
 
+# Invalid replacements must leave the working entry and unrelated servers intact.
+cp "$AGENT_MCP_FILE" "$tmp/before"
+for key in BAD-NAME "BAD NAME" '1BAD' ''; do
+    if "$root/h-agent" mcp add fs --env "$key=value" -- cmd >/dev/null 2>&1; then
+        fail "invalid stdio environment key accepted"
+    fi
+done
+if "$root/h-agent" mcp add fs -- "" >/dev/null 2>&1; then fail 'empty command accepted'; fi
+if "$root/h-agent" mcp add fs --env K=v --url https://example.invalid >/dev/null 2>&1; then
+    fail 'stdio environment accepted on HTTP server'
+fi
+cmp "$tmp/before" "$AGENT_MCP_FILE" || fail 'invalid update changed the registry'
+
+# Writers share one registry. Check every exit code as well as the final names.
+(
+    export AGENT_MCP_FILE="$tmp/shared registry.json"
+    pids=()
+    for i in {1..8}; do
+        "$root/h-agent" mcp add "srv$i" -- cat >/dev/null &
+        pids+=("$!")
+    done
+    for pid in "${pids[@]}"; do wait "$pid"; done
+    jq -e 'length == 8' "$AGENT_MCP_FILE" >/dev/null || fail 'concurrent add lost a server'
+    pids=()
+    for i in {1..4}; do
+        "$root/h-agent" mcp remove "srv$i" >/dev/null &
+        pids+=("$!")
+        "$root/h-agent" mcp add "new$i" -- cat >/dev/null &
+        pids+=("$!")
+    done
+    for pid in "${pids[@]}"; do wait "$pid"; done
+    jq -e 'keys == ["new1","new2","new3","new4","srv5","srv6","srv7","srv8"]' \
+        "$AGENT_MCP_FILE" >/dev/null || fail 'concurrent add/remove lost a change'
+)
+
 output=$("$root/h-agent" claude)
 if grep -F 'ARG=' <<<"$output" | grep -Fq s3cret; then fail 'token leaked into claude argv'; fi
 cfg=$(grep -F 'ARG=--mcp-config={"mcpServers"' <<<"$output" | sed 's/^ARG=--mcp-config=//')

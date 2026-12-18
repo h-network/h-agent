@@ -18,7 +18,9 @@ ha_read_profiles() {
         echo 'error: profiles.json requires jq' >&2
         return 2
     fi
-    jq -cse '
+    # A parsed jq object has already lost duplicate keys. Each stream value
+    # closes one path, with nonempty containers closed by a one-element event.
+    jq --stream -cse '
         def only($allowed): type == "object" and ((keys - $allowed) | length == 0);
         def scalar_id: type == "string" and test("^[A-Za-z0-9_][A-Za-z0-9._:/+@~-]*\\z");
         def level($cli):
@@ -51,7 +53,9 @@ ha_read_profiles() {
                 type == "array" and length == (unique | length) and
                 all(.[]; type == "string" and test("^[A-Za-z0-9_-]+\\z"))
              else true end);
-        select(length == 1) | .[0] |
+        map(if length == 1 then .[0][:-1] else .[0] end) as $paths |
+        select(($paths | unique | length) == length) |
+        fromstream(.[]) |
         select(only(["vendors","profiles"]) and
             (if has("vendors") then .vendors | vendors else true end) and
             (if has("profiles") then .profiles | type == "object" and all(to_entries[];

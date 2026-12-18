@@ -4,7 +4,7 @@
 from contextlib import ExitStack
 import os
 
-from . import history, sessions
+from . import history, profiles, sessions
 from .jobs import Problem
 from .runner import Run, cancelled, failure, invoke
 
@@ -82,7 +82,7 @@ def execute(*, run_id, scope, provider, conversation_id, prompt, model, effort, 
     elif account is not None or profile is not None:
         return run.finish(failure("invalid_configuration", "No selectors are approved."))
     try:
-        limits = history.Limits.resolve(env, tuning, service=True)
+        limits = history.Limits.resolve(env, tuning, service=True, profile=profiles.selected(env))
     except ValueError:
         return run.finish(failure("invalid_configuration", "Check service history settings."))
     result = turn(run, prompt, env=env, cwd=cwd, cancel=cancel, limits=limits,

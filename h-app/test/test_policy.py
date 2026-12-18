@@ -29,8 +29,7 @@ GRANTS = {"scopes": {
 }}
 PROFILES = {
     "vendors": {"claude": [{"model": "sonnet", "effort": "high"}, {"model": "opus"}]},
-    "profiles": {"quick": {"history_turns": 1, "history_age": "2h", "history_budget_bytes": 16384},
-                 "broken": {"history_turns": 999}},
+    "profiles": {"quick": {"history_turns": 1, "history_age": "2h", "history_budget_bytes": 16384}},
 }
 
 
@@ -164,6 +163,8 @@ class Authorization(Base):
         grants = policy.parse_grants(json.dumps(
             {"scopes": {"demo": {"claude": {"profiles": ["broken", "quick"]}}}}))
         guarded = policy.Policy(grants, self.env)
+        Path(self.env["AGENT_PROFILE_FILE"]).write_text(json.dumps(
+            {"profiles": {"broken": {"history_turns": 999}, "quick": {}}}))
         with self.assertRaises(Problem) as caught:
             guarded.authorize("demo", {"provider": "claude", "profile": "broken"})
         self.assertEqual(caught.exception.code, "selector_unavailable")
@@ -235,6 +236,18 @@ class ReviewRegressions(Base):
                 with self.assertRaises(ValueError):
                     policy.Policy({}, env)
 
+    def test_invalid_sibling_prevents_advertising_or_using_a_profile(self):
+        self.env["AGENT_PROFILE"] = "quick"
+        self.assertEqual(self.policy.capabilities("demo")["limits"]["history"]["turns"]["default"], 1)
+        path = Path(self.env["AGENT_PROFILE_FILE"])
+        path.write_text('{"profiles":{"quick":{},"bad":{"toolset":"typo"}}}')
+        with self.assertRaises(Problem) as caught:
+            self.policy.capabilities("demo")
+        self.assertEqual((caught.exception.status, caught.exception.code), (503, "service_misconfigured"))
+        del self.env["AGENT_PROFILE"]
+        self.assertEqual(self.policy.capabilities("demo")["providers"]["claude"]["profiles"], [])
+        self.check("demo", {"profile": "quick"}, 409, "selector_unavailable")
+
     def test_environment_that_turns_invalid_gets_a_fixed_error(self):
         self.env.update(AGENT_PROVIDER_URL="http://" + SECRET + ".invalid:1", AGENT_PROVIDER_MODEL="m")
         self.policy.capabilities("demo")
@@ -260,14 +273,21 @@ class ReviewRegressions(Base):
             "codex": [{"model": "a", "effort": "ultra"}, {"model": "b", "effort": "minimal"}],
             "agy": "nope", "grok": {"model": "m"}}}
         Path(self.env["AGENT_PROFILE_FILE"]).write_text(json.dumps(profiles))
-        wide = policy.Policy({}, self.env).capabilities("demo")["providers"]
-        self.assertEqual(wide["claude"]["model"]["preferences"],
+        # No preferences from a file the launcher would reject.
+        providers = policy.Policy({}, self.env).capabilities("demo")["providers"]
+        for provider in providers.values():
+            self.assertEqual(provider["model"]["preferences"], [])
+        # Exercise the preference filter itself independently of file loading.
+        def preferences(name):
+            return policy.Policy._preferences(profiles["vendors"][name], {}, name)
+
+        self.assertEqual(preferences("claude"),
                          [{"model": "b", "effort": "low"}, {"model": "c", "effort": ""},
                           {"model": "e"}, {"model": "h"}])
-        self.assertEqual(wide["codex"]["model"]["preferences"],
+        self.assertEqual(preferences("codex"),
                          [{"model": "a", "effort": "ultra"}, {"model": "b", "effort": "minimal"}])
-        self.assertEqual(wide["agy"]["model"]["preferences"], [])
-        self.assertEqual(wide["grok"]["model"]["preferences"], [])
+        self.assertEqual(preferences("agy"), [])
+        self.assertEqual(preferences("grok"), [])
         for bad in ('{"vendors": []}', '{"vendors": {"claude": {"0": 1}}}', '[]', "{"):
             Path(self.env["AGENT_PROFILE_FILE"]).write_text(bad)
             self.assertEqual(policy.Policy({}, self.env).capabilities("demo")["providers"]["claude"]

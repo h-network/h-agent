@@ -2,6 +2,8 @@
 # Copyright 2026 h-network
 import json
 import os
+import re
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -40,6 +42,28 @@ echo '{"type":"turn.completed"}'
                                    input=b"hello", stdout=subprocess.PIPE, check=True, timeout=5)
                     flags = (Path(home) / "args").read_text().splitlines()
                     self.assertEqual(flags.count("allow_login_shell=false"), count)
+
+    def test_capture_command_survives_install_path_quoting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            bindir = home / """agent's "test" $dir"""
+            bindir.mkdir()
+            for filename in ("h-agent", "h-agent-tuning.sh", "h-agent-lean-codex.sh", "h-agent-mcp-codex.sh"):
+                shutil.copy2(HERE.parent / filename, bindir)
+            hook = bindir / "h-agent-capture"
+            hook.write_text('#!/bin/sh\nprintf "%s" "$1" > captured\n')
+            hook.chmod(0o700)
+            vendor = home / "codex"
+            vendor.write_text('#!/bin/sh\nif [ "$*" = "mcp list --json" ]; then echo "[]"; else printf "%s\\n" "$@"; fi\n')
+            vendor.chmod(0o700)
+            env = {"HOME": tmp, "PATH": f"{tmp}:{os.defpath}"}
+            output = subprocess.check_output([bindir / "h-agent", "codex"], cwd=home, env=env, text=True)
+            # The generated TOML basic strings use JSON-compatible escapes.
+            commands = re.findall(r'command=("(?:[^"\\]|\\.)*")', output)
+            self.assertEqual(len(commands), 3)
+            self.assertEqual(len(set(commands)), 1)
+            subprocess.run(["/bin/sh", "-c", json.loads(commands[0])], cwd=home, env=env, check=True)
+            self.assertEqual((home / "captured").read_text(), "codex")
 
     def replay(self, filename):
         adapter = Adapter()

@@ -426,6 +426,38 @@ class V1AccountsAndProfiles(V1Gate, ServiceCase):
         self.assertEqual(self.svc.request("b1", "GET", "/api/capabilities").json["providers"]["claude"]["accounts"], [])
         self.assertNotIn(str(self.svc.home), json.dumps(claude))
 
+    def test_profile_file_agrees_across_check_run_and_service(self):
+        path = self.svc.home / ".config/h-agent/profiles.json"
+        self.addCleanup(path.write_bytes, path.read_bytes())
+        launcher = self.svc.prefix / "bin/h-agent"
+        cases = [
+            ('{"effort":"typo"}', False), ('{"toolset":"typo"}', False),
+            ('{"claude_tools":["BadTool"]}', False), ('{"mcp_servers":["dup","dup"]}', False),
+            ('{"vendors":{"claude":[{"model":"x","effort":"ultra"}]}}', False),
+            ('{"history_turns":1,"history_turns":2}', False),
+            ('{"vendors":{"codex":[{"model":"a"}]},"vendors":{"agy":[{"model":"b"}]}}', False),
+            ('{"history_turns":2.0,"history_budget_bytes":512.0}', True),
+            ('{"effort":"medium","vendors":{"codex":[{"model":"a","effort":"ultra"}]}}', True),
+        ]
+        for body, valid in cases:
+            with self.subTest(body=body):
+                path.write_text('{"profiles":{"quick":' + body + '}}')
+                before = len(self.svc.launches())
+                for args in (["profile", "check"], ["run", "claude", "--profile", "quick", "--json", "hello"]):
+                    proc = subprocess.run([launcher, *args], env=self.svc.environment(), cwd=self.svc.work,
+                                          capture_output=True, timeout=10)
+                    self.assertEqual(proc.returncode, 0 if valid else 2, proc.stderr)
+                caps = self.svc.request("a1", "GET", "/api/capabilities").json
+                names = [p["name"] for p in caps["providers"]["claude"]["profiles"]]
+                self.assertEqual(names, ["quick"] if valid else [])
+                reply = self.svc.submit("a1", "claude", self.conv("profiles"), "hi", profile="quick")
+                if valid:
+                    self.assertEqual(reply.status, 202)
+                    self.assertEqual(self.svc.wait("a1", reply.json["run_id"])["status"], "completed")
+                else:
+                    self.assertEqual((reply.status, reply.json), (409, {"error": "selector_unavailable"}))
+                    self.assertEqual(len(self.svc.launches()), before)
+
     def test_default_launch_inherits_no_account_or_profile(self):
         self.svc.run("a1", "claude", self.conv("acc"), "mark-default")
         env = self.launch("mark-default")["env"]
