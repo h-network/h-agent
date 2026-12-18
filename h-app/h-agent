@@ -326,7 +326,8 @@ usage: h-agent mcp add NAME --url URL [--token-file FILE | --token-env VAR]
        h-agent <claude|codex|agy|grok> mcp ...   (that CLI's own mcp command)
 
 Registers an MCP server with h-agent (AGENT_MCP_FILE, default
-~/.config/h-agent/mcp.json). Requires jq. HTTP tokens are read at launch.
+~/.config/h-agent/mcp.json). Requires jq and, for writes, flock or Perl.
+HTTP tokens are read at launch.
 Only selected servers are loaded. AGENT_MCP=0 excludes all servers.
 A profile's mcp_servers array selects a subset. Remove a registry entry to
 exclude it on future launches. Native registrations are left untouched.
@@ -350,9 +351,40 @@ mcp_json_array() {
     printf '%s\0' "$@" | jq -Rsc 'split("\u0000")[:-1]'
 }
 
+# Lock a stable sibling because replacing the registry changes its inode.
+# FD 9 stays open until this subshell exits, including on an error path.
+mcp_update() (
+    local file=$1 name=$2 entry=${3:-null} tmp source
+    umask 077
+    mkdir -p "$(dirname -- "$file")" || return 1
+    exec 9>>"$file.lock" || return 1
+    if command -v flock >/dev/null 2>&1; then
+        flock -x 9 || return 1
+    elif command -v perl >/dev/null 2>&1; then
+        perl -e 'flock STDOUT, 2 or die "cannot lock MCP registry\n"' >&9 || return 1
+    else
+        echo 'error: MCP registry updates need flock or Perl' >&2
+        return 1
+    fi
+
+    source=$file
+    if [ ! -e "$file" ]; then source=/dev/null; fi
+    if [ "$entry" = null ] && ! jq -e --arg n "$name" 'has($n)' "$source" >/dev/null 2>&1; then
+        echo "error: no MCP server named '$name'" >&2
+        return 1
+    fi
+    tmp=$(mktemp "$file.XXXXXXXX") || return 1
+    trap 'rm -f -- "$tmp"' EXIT
+    jq -es --arg n "$name" --argjson e "$entry" '
+        if length == 0 then {} else select(length == 1) | .[0] | select(type == "object") end |
+        if $e == null then del(.[$n]) else .[$n] = $e end
+    ' "$source" >"$tmp" || { echo 'error: cannot update MCP registry' >&2; return 1; }
+    mv -- "$tmp" "$file"
+)
+
 mcp_registry() {
     # h-agent mcp add|list|remove ...
-    local sub=${1:-} file tmp
+    local sub=${1:-} file
     case "$sub" in
         ""|-h|--help|help) mcp_usage; [ -n "$sub" ]; return $? ;;
     esac
@@ -373,15 +405,7 @@ mcp_registry() {
             ;;
         remove)
             if [ "$#" -ne 1 ]; then mcp_usage >&2; return 2; fi
-            if [ ! -s "$file" ] || ! jq -e --arg n "$1" 'has($n)' "$file" >/dev/null 2>&1; then
-                echo "error: no MCP server named '$1'" >&2
-                return 1
-            fi
-            tmp=$(mktemp "$file.XXXXXXXX") || return 1
-            if ! { jq --arg n "$1" 'del(.[$n])' "$file" >"$tmp" && chmod 600 "$tmp" && mv "$tmp" "$file"; }; then
-                rm -f "$tmp"
-                return 1
-            fi
+            mcp_update "$file" "$1" || return 1
             echo "removed $1"
             ;;
         add)
@@ -404,7 +428,7 @@ mcp_registry() {
             if [ -n "$url" ] && [ "$command_seen" = 1 ]; then
                 echo "error: give either --url or -- CMD, not both" >&2; return 2
             fi
-            if [ -z "$url" ] && { [ "$command_seen" = 0 ] || [ "${#cmd[@]}" -eq 0 ]; }; then
+            if [ -z "$url" ] && [[ ! ${cmd[0]:-} =~ [^[:space:]] ]]; then
                 echo "error: need --url URL or -- CMD [ARGS...]" >&2; return 2
             fi
             if [ -n "$token_file" ] && [ -n "$token_env" ]; then
@@ -417,12 +441,16 @@ mcp_registry() {
                 echo 'error: --token-env requires a variable name' >&2
                 return 2
             fi
+            if [ -n "$url" ] && [ "${#envs[@]}" -gt 0 ]; then
+                echo 'error: --env applies only to stdio servers' >&2
+                return 2
+            fi
             local e entry
             for e in ${envs[@]+"${envs[@]}"}; do
-                case "$e" in
-                    [A-Za-z_]*=*) ;;
-                    *) echo "error: --env expects KEY=VALUE (got '$e')" >&2; return 2 ;;
-                esac
+                if [[ ! $e =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+                    echo 'error: --env expects a variable name followed by =VALUE' >&2
+                    return 2
+                fi
             done
             entry=$(jq -n --arg url "$url" --arg tf "$token_file" --arg te "$token_env" \
                 --argjson cmd "$(mcp_json_array ${cmd[@]+"${cmd[@]}"})" \
@@ -433,13 +461,7 @@ mcp_registry() {
                 + (if $te != "" then {token_env: $te} else {} end)
                 + (if ($env | length) > 0 then {env: $env} else {} end)
                 ') || return 1
-            mkdir -p "$(dirname -- "$file")" || return 1
-            [ -s "$file" ] || echo '{}' >"$file"
-            tmp=$(mktemp "$file.XXXXXXXX") || return 1
-            if ! { jq --arg n "$name" --argjson e "$entry" '.[$n] = $e' "$file" >"$tmp" && chmod 600 "$tmp" && mv "$tmp" "$file"; }; then
-                rm -f "$tmp"
-                return 1
-            fi
+            mcp_update "$file" "$name" "$entry" || return 1
             echo "registered $name ($file)"
             ;;
         *)
@@ -772,7 +794,9 @@ if [ "${AGENT_CAPTURE:-1}" != 0 ] && { [ "$cli" = claude ] || [ "$cli" = codex ]
                 # -c, so it is bypassed for this invocation -- consistent with
                 # h-agent already running codex in bypass mode by default. The
                 # payload is JSON on stdin with the same field names claude uses.
-                codex_cmd="$capture codex"
+                # Codex parses a TOML string, then a shell parses its command.
+                printf -v codex_cmd '%q codex' "$capture"
+                codex_cmd=$(json_escape "$codex_cmd")
                 # All three events in one -c (a single hooks TOML table) to keep
                 # the injected command line short.
                 capture_codex_args=(

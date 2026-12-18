@@ -82,7 +82,7 @@ All happen before any vendor starts. Bodies contain only the code.
 | 409 | `selector_unavailable` | The vendor CLI is not installed (versioned routes), the granted account home is not prepared, or the granted profile is missing or invalid in the operator's profile file. |
 | 409 | `selector_conflict` | A `model` or named `account` while the service uses local inference. The operator owns the local model and endpoint. |
 | 409 | `provider_unavailable` | agy while local inference is configured. |
-| 503 | `service_misconfigured` | `AGENT_PROVIDER_URL` is set without a usable `AGENT_PROVIDER_MODEL`. Discovery and versioned jobs return this fixed error. The service refuses to start in that state when the policy is loaded at startup. |
+| 503 | `service_misconfigured` | `AGENT_PROVIDER_URL` is set without a usable `AGENT_PROVIDER_MODEL`. Discovery and versioned jobs return this fixed error. The service refuses to start in that state. Discovery also returns this error if the operator's default profile becomes unavailable. |
 
 The unversioned `/api` routes never accept `account` or `profile`. They keep
 reporting a local agy job or a local `model` override as a failed job. Model
@@ -119,8 +119,11 @@ or contacts a model, and it shows nothing about other scopes.
   `delta` (agy) or `message` (Codex).
 - `preferences` come from the profile file's top-level `vendors` entry, cut
   down to pairs whose model is well formed, whose effort (when present) is
-  one this provider supports, and that this scope could select. Malformed
-  entries are dropped. `entitlement` is always `unverified`.
+  one this provider supports, and that this scope could select. If the
+  profile file is invalid, discovery omits all preferences and profiles
+  from that file. Selecting a granted profile then returns 409 before a
+  job is queued. Run `h-agent profile check` to validate the file.
+  `entitlement` is always `unverified`.
   Whether the vendor allows a model for the login is not checked.
 - Profile `history` values are the effective defaults for that profile after
   operator caps. A request can still raise them up to `limits.history.*.max`.

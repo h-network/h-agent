@@ -116,7 +116,9 @@ AGENT_PROFILE=quick h-agent agy
 AGENT_PROFILE=quick h-agent grok
 ```
 
-`check` validates the file's structure and recognized values offline.
+`check` validates the entire file offline, including profiles you did not select.
+Use unique JSON keys. History counts and byte limits must be whole numbers.
+For profile files, `2` and `2.0` both mean two. Send integers in API requests.
 `list` prints profile names only. A missing explicitly selected file,
 malformed JSON, an unknown profile or an unsupported field stops the run.
 Profile names start with a letter, digit or underscore and can also contain
@@ -179,6 +181,16 @@ h-agent mcp add docs --url https://docs.example.org/mcp --token-file "$HOME/.con
 AGENT_PROFILE=with-docs h-agent claude
 AGENT_PROFILE=offline-tools h-agent codex
 ```
+
+For stdio, supply a nonblank executable after `--`. Each `--env KEY=VALUE`
+key must start with an ASCII letter or underscore and contain only letters,
+digits and underscores. HTTP registrations reject `--env`. An invalid update
+leaves any existing server intact. If an earlier version saved a bad entry,
+use `h-agent mcp remove NAME` and register it again.
+
+The registry uses a sibling `.lock` file for writes. Leave it in place.
+Concurrent updates to different names are preserved. For the same name,
+the last update wins.
 
 With no `mcp_servers` setting, h-agent selects the shared registry. An
 explicit list selects names before any token files are read. Missing

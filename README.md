@@ -381,7 +381,9 @@ capture hooks. Existing callers can still set `GROK_HOME` directly when
 ### Choose MCP servers for a run
 
 Register a server once. Claude, Codex, agy and Grok can all use it. A profile
-can select just the servers a task needs.
+can select just the servers a task needs. Concurrent `mcp add` and `mcp remove`
+commands take turns updating the registry using `flock` or Perl. Launching
+an agent and listing servers need neither locking tool.
 
 ```sh
 h-agent mcp add docs --url https://docs.example.org/mcp --token-file "$HOME/.config/docs/token"
@@ -413,7 +415,8 @@ off.
 How the hooks are wired differs per CLI, and none of it clobbers your own
 config:
 - **Claude** — inline per launch via `--settings` (merged with your settings).
-- **Codex** — inline per launch via a `-c` TOML override plus
+- **Codex** — the launcher quotes the capture script path so installation
+  directories can contain spaces. It registers hooks via a `-c` TOML override plus
   `--dangerously-bypass-hook-trust` (Codex requires hooks to be trusted, and
   that can't be set through `-c` — consistent with h-agent already running Codex
   in bypass mode).

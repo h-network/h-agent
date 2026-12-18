@@ -3,8 +3,6 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import json
-from pathlib import Path
 import re
 import time
 
@@ -61,19 +59,8 @@ class Limits:
     age: int | None = None
 
     @classmethod
-    def resolve(cls, env, request, overrides=None, *, service=False):
-        values = {}
-        name = env.get("AGENT_PROFILE")
-        if name:
-            path = env.get("AGENT_PROFILE_FILE") or Path.home() / ".config/h-agent/profiles.json"
-            try:
-                with open(path, encoding="utf-8") as file:
-                    profile = json.load(file, object_pairs_hook=unique)["profiles"][name]
-                if not isinstance(profile, dict):
-                    raise ValueError
-                values = options(profile)
-            except (OSError, KeyError, TypeError, RecursionError, ValueError):
-                raise ValueError("check the selected profile and its history settings") from None
+    def resolve(cls, env, request, overrides=None, *, service=False, profile=None):
+        values = options(profile or {})
         values.update(options(request))
         values.update(options(overrides or {}))
         turns = values.get("history_turns", cls.turns)

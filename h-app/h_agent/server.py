@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote
 
-from . import history, sessions
+from . import history, profiles, sessions
 from .history import unique
 from .jobs import Jobs, Problem
 from .policy import ACCOUNT, MODEL, PROFILE, Policy
@@ -295,7 +295,7 @@ def main(argv):
     try:
         policy = Policy.load()
         callers = credentials(os.environ.pop(TOKEN_ENV, ""))
-        history.Limits.resolve(os.environ, {}, service=True)
+        history.Limits.resolve(os.environ, {}, service=True, profile=profiles.selected(os.environ))
         if not args.workspace.is_dir() or not 1 <= args.port <= 65535:
             raise ValueError
         if os.environ.get("AGENT_SKIP_PERMISSIONS") != "1":
