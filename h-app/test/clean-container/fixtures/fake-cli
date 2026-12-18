@@ -11,6 +11,7 @@
 set -eu
 vendor=${0##*/}
 if [ "${0##*/}:$*" = 'grok:inspect --json' ]; then echo '{"plugins":[], "mcpServers":[]}'; exit; fi
+if [[ ${0##*/} == codex && $* == *'mcp list --json' ]]; then echo '[]'; exit; fi
 scenario=${FAKE_SCENARIO:-ok}
 answer='fake answer'
 [ -n "${FAKE_CLI_LOG:-}" ] && jq -cn --arg v "$vendor" --args '[$v]+$ARGS.positional' -- "$@" >>"$FAKE_CLI_LOG"

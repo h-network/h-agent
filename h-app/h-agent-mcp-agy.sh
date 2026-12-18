@@ -234,11 +234,7 @@ ha_mcp_agy() {
     local selected=${1:-"{}"}
     [ "$#" -gt 0 ] && shift
 
-    if ! command -v jq >/dev/null 2>&1; then
-        echo 'error: agy MCP isolation requires jq' >&2
-        return 2
-    fi
-    if ! jq -e 'type == "object"' <<<"$selected" >/dev/null 2>&1; then
+    if [ "$selected" != '{}' ] && ! jq -e 'type == "object"' <<<"$selected" >/dev/null 2>&1; then
         echo 'error: ha_mcp_agy expects a JSON object for selected servers' >&2
         return 2
     fi
@@ -251,11 +247,8 @@ ha_mcp_agy() {
     fi
 
     local orig_home=${HOME:-}
-    local selected_count
-    selected_count=$(jq -r 'length' <<<"$selected") || return 2
-
-    # Clean launch: nothing selected and no enabled native or global-plugin MCP servers.
-    if [ "$selected_count" -eq 0 ] && { [ -z "$orig_home" ] || ! _ha_mcp_agy_has_native_enabled "$orig_home"; }; then
+    # The launcher emits compact JSON. Clean launches need no parser process.
+    if [ "$selected" = '{}' ] && { [ -z "$orig_home" ] || ! _ha_mcp_agy_has_native_enabled "$orig_home"; }; then
         return 0
     fi
 

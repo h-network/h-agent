@@ -16,10 +16,11 @@ cat >"$tmp/bin/vendor" <<'EOF'
 #!/usr/bin/env bash
 set -eu
 if [ "${0##*/}:$*" = 'grok:inspect --json' ]; then echo '{"plugins":[], "mcpServers":[]}'; exit; fi
-if [ "$*" = 'mcp list --json' ]; then
-    cat "$HOME/native"
+if [[ $* == *'mcp list --json' ]]; then
+    if [[ ${0##*/} == codex && -e $HOME/native ]]; then cat "$HOME/native"; else echo '[]'; fi
     exit
 fi
+if [[ ${0##*/} == grok && $1 == mcp ]]; then exit 0; fi
 touch "$HOME/launched"
 jq -cn --arg token "${HAGENT_MCP_TOKEN_docs:+present}" --args \
     '{token:$token, args:$ARGS.positional}' -- "$@"
@@ -103,15 +104,15 @@ check '.args | contains(["--tools","run_terminal_cmd","--no-subagents"])' h-agen
 check '.args | contains(["Read","Edit"]) and index("--disable-slash-commands")==null' env AGENT_PROFILE=shared h-agent claude
 check '.args == ["--model","grok-model","--reasoning-effort","high"]' env AGENT_PROFILE=shared h-agent grok
 export AGENT_PROFILE=review
-check '.args | .[:5] == ["--model","review-model","--tools","Read","Bash"] and .[-2:] == ["--effort","medium"]' h-agent claude
+check '.args | .[:5] == ["--model","review-model","--tools","Read","Bash"] and .[-3:] == ["--effort","medium","--strict-mcp-config"]' h-agent claude
 check '.args | contains(["--model","other","max"])' env AGENT_MODEL=other h-agent claude
 check '.args | contains(["--model","unlisted","high"])' env AGENT_MODEL=unlisted h-agent claude
 check '.args | index("--model") == null and index("high") != null' env AGENT_MODEL='' h-agent claude
 check '.args | contains(["--model","ordinary","low"])' env AGENT_MODEL=ordinary h-agent claude
-check '.args | .[0] == "--settings" and length == 2' env AGENT_MODEL='' AGENT_EFFORT='' AGENT_CLAUDE_TOOLS='' h-agent claude
-check '.args | .[:2] == ["--tools","Bash"] and .[-3:] == ["low","--model","other"]' \
+check '.args | .[0] == "--settings" and .[2:] == ["--strict-mcp-config"]' env AGENT_MODEL='' AGENT_EFFORT='' AGENT_CLAUDE_TOOLS='' h-agent claude
+check '.args | .[:2] == ["--tools","Bash"] and .[-4:] == ["low","--strict-mcp-config","--model","other"]' \
     env AGENT_MODEL=env AGENT_EFFORT=low AGENT_CLAUDE_TOOLS=Bash h-agent claude --model other
-check '.args | .[0] == "--settings" and .[2:] == ["--tools","Bash","--model=other","--effort=low"]' \
+check '.args | .[0] == "--settings" and .[2:] == ["--strict-mcp-config","--tools","Bash","--model=other","--effort=low"]' \
     h-agent claude --tools Bash --model=other --effort=low
 check '.args | .[-4:] == ["--","--model","literal","--effort=low"] and contains(["review-model","medium"])' \
     h-agent claude -- --model literal --effort=low
@@ -140,12 +141,12 @@ reject 'requires an available token' h-agent claude
 echo 'fixture-private-token' >"$HOME/token"
 # shellcheck disable=SC2016
 check '.token == "present" and (.args | index("--strict-mcp-config") != null) and
-       (.args as $a | $a[($a|index("--mcp-config")) + 1] | fromjson | .mcpServers | keys == ["docs"])' h-agent claude
+       (.args[] | select(startswith("--mcp-config=")) | ltrimstr("--mcp-config=") | fromjson | .mcpServers | keys == ["docs"])' h-agent claude
 # shellcheck disable=SC2016
-check '.token == "" and (.args as $a | $a[($a|index("--mcp-config")) + 1] | fromjson | .mcpServers | keys == ["local"])' \
+check '.token == "" and (.args[] | select(startswith("--mcp-config=")) | ltrimstr("--mcp-config=") | fromjson | .mcpServers | keys == ["local"])' \
     env AGENT_PROFILE=local h-agent claude
 for setting in AGENT_PROFILE=none AGENT_MCP=0; do
-    check '.token == "" and (.args | index("--strict-mcp-config") != null) and (.args | index("--mcp-config") == null)' \
+    check '.token == "" and (.args | index("--strict-mcp-config") != null) and (.args | all(startswith("--mcp-config=") | not))' \
         env "$setting" h-agent claude
 done
 reject 'native MCP' h-agent claude --mcp-config other
@@ -161,9 +162,19 @@ reject 'cannot isolate' h-agent codex
 echo 'invalid' >"$HOME/native"
 reject 'cannot isolate' h-agent codex
 for vendor in grok agy; do
-    reject 'cannot enforce' h-agent "$vendor"
-    reject 'cannot enforce' env AGENT_PROFILE=none h-agent "$vendor"
-    reject 'would persist' env AGENT_PROFILE=review h-agent "$vendor"
+    check '.args | index("mcp") == null' h-agent "$vendor"
+    check '.token == "" and (.args | index("mcp") == null)' env AGENT_PROFILE=none h-agent "$vendor"
+    check '.args | index("mcp") == null' env AGENT_PROFILE=review h-agent "$vendor"
     check '.token == "" and (.args | index("mcp") == null)' env AGENT_PROFILE=review AGENT_MCP=0 h-agent "$vendor"
 done
+unset AGENT_PROFILE
+reject 'native MCP' env AGENT_MCP=0 h-agent claude --mcp-config=other
+reject 'native MCP' h-agent codex -c=' "mcp_servers".x.enabled=true'
+reject 'native MCP' h-agent codex --config 'projects."some-dir".trust_level="trusted"'
+reject 'native MCP' h-agent codex --remote ws://127.0.0.1
+reject 'native MCP' h-agent grok --cwd elsewhere
+echo '[]' >"$HOME/native"
+check '.args | contains(["--","-c","mcp_servers.x.enabled=true"])' h-agent codex -- -c mcp_servers.x.enabled=true
+check '.args | contains(["--strict-mcp-config","positional prompt"]) and any(startswith("--mcp-config="))' \
+    env AGENT_PROFILE=shared h-agent claude 'positional prompt'
 echo 'ok - profile validation, tuning precedence, resume and MCP selection'

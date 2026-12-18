@@ -6,6 +6,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -87,6 +88,50 @@ class GrokLeanTest(unittest.TestCase):
         markers = (b"user_SKILL", b"project_SKILL", b"EXTRA_ROLE")
         for marker in markers:
             self.assertNotIn(marker, body)
+
+        # Watching the process start catches leaks even if the vendor hides
+        # tools. The three native sources must not modify the registry.
+        script = root / "server.py"
+        write(script, """import json, pathlib, sys
+pathlib.Path(sys.argv[1]).touch()
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    res = {"tools": []}
+    if msg["method"] == "initialize":
+        res = {"protocolVersion": msg["params"]["protocolVersion"],
+               "capabilities": {"tools": {}}, "serverInfo": {"name": "check", "version": "1"}}
+    print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": res}), flush=True)
+""")
+        def stdio(name):
+            return {"command": sys.executable, "args": [str(script), str(root / name)]}
+
+        def table(name):
+            entry = stdio(name)
+            return (f'\n[mcp_servers.{name}]\ncommand={json.dumps(entry["command"])}\n'
+                    f'args={json.dumps(entry["args"])}\n')
+
+        project = work / ".grok/config.toml"
+        workspace = work / ".mcp.json"
+        write(config, config.read_text() + table("user_server"))
+        write(project, table("repo_server"))
+        write(workspace, json.dumps({"mcpServers": {"shared_server": stdio("shared_server")}}))
+        saved = {file: file.read_bytes() for file in (config, project, workspace)}
+        registry = home / ".config/h-agent/mcp.json"
+        write(registry, json.dumps({"selected": stdio("selected")}))
+        for label in ("selected", "disabled", "removed"):
+            if label == "removed":
+                write(registry, "{}")
+            result = launch(AGENT_MCP="0" if label == "disabled" else "1")
+            self.assertEqual(result.returncode, 0, result.stderr[-240:])
+            self.assertEqual((root / "selected").exists(), label == "selected")
+            (root / "selected").unlink(missing_ok=True)
+            for name in ("user_server", "repo_server", "shared_server"):
+                self.assertFalse((root / name).exists(), (label, name))
+            for file, original in saved.items():
+                self.assertEqual(file.read_bytes(), original)
+            server.requests.clear()
 
         hook = root / "hook"
         plugin = home / ".grok/plugins/orchid"

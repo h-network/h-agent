@@ -25,7 +25,7 @@ jobs:
             h-app/test/grok-test h-app/test/h-agent-capture-test h-app/test/install-test \
             h-app/test/profile-test h-app/test/probe-provider-test h-app/seedAccount \
             h-app/h-agent-tuning.sh h-app/h-agent-lean-*.sh h-app/test/accounts-test h-app/test/tuning-test \
-            h-app/h-agent-local-*.sh h-app/test/local-{codex,grok}-test \
+            h-app/h-agent-mcp-*.sh h-app/test/*-mcp-test h-app/h-agent-local-*.sh h-app/test/local-{codex,grok}-test \
             h-app/test/clean-container/{run.sh,clean-container-test,fixtures/fake-cli,vllm-smoke} \
             examples/terminal/*.sh examples/terminal/lunch/*.sh
 

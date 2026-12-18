@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Each fixture deliberately changes HOME, PATH and TMPDIR in its own subshell.
+# shellcheck disable=SC2030,SC2031
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Copyright 2026 h-network
 set -euo pipefail

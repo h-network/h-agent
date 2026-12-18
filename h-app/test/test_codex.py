@@ -24,6 +24,7 @@ class CodexTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home:
             vendor = Path(home) / "codex"
             vendor.write_text("""#!/bin/sh
+if [ "$*" = "mcp list --json" ]; then echo '[]'; exit; fi
 printf '%s\\n' "$@" >args
 cat >/dev/null
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}'

@@ -135,23 +135,31 @@ new random marker. The scripted endpoint requested the tool and returned
 the marker only after seeing the tool result in a follow-up request.
 All four servers observed `tools/call` and the final text matched exactly.
 
-| CLI | What worked | After skipping injection or removing the registry entry |
-| --- | --- | --- |
-| Claude | `mcp__test__read_marker` alongside Bash | No connection |
-| Codex | The `gpt-5.4` fallback metadata exposed the server namespace. `gpt-5.5` exposed tool search. | No connection in the isolated test home |
-| agy | `h-lean` kept the shell and task tools. agy added its three MCP bridge tools. | The saved native server remained callable |
-| Grok | `search_tool` found the tool and `use_tool` called it | Grok still connected to the saved server. The headless tool filter hid both discovery tools. |
+On 18 December 2026 we repeated the test with all four real CLIs, disposable
+homes and Git projects. We observed each server's initialization separately
+from its tool calls. The first 20 launches covered a clean start, registration,
+disable and removal on all four clients, plus native-only controls for Claude
+and Codex. Another 20 covered a second saved server alongside the registry.
 
-Check native settings before deploying. Remove an obsolete registration
-from h-agent and any saved copies you intend to remove.
+| Selection with a separate native server present | CLI runs | Registry marker returned | Unselected native server started |
+| --- | ---: | ---: | ---: |
+| `mcp_servers: ["test"]` | 4 | 4 | 0 |
+| Full toolset, ordinary registry | 4 | 4 | 0 |
+| `mcp_servers: []` | 4 | 0 | 0 |
+| `AGENT_MCP=0` | 4 | 0 | 0 |
+| After removing the registry entry | 4 | 0 | 0 |
 
-```sh
-h-agent mcp remove NAME
-h-agent agy mcp list
-h-agent agy mcp remove NAME
-h-agent grok mcp list
-h-agent grok mcp remove --scope user NAME
-```
+All 40 launches completed. Each selected server received exactly one
+`tools/call`. No excluded server received an initialization. The saved
+registrations remained unchanged. Claude and Codex can update unrelated
+state in their configuration files, so we compared their server maps
+separately. agy and Grok kept the original files byte-for-byte intact.
+
+Codex discovery itself can probe HTTP services. Separate loopback checks
+verified discovery-only proxy settings on 0.166.0. Grok tests covered
+a user entry, project TOML and `.mcp.json`. agy refuses unfilterable
+workspace registrations before startup. See [server selection and limits](accounts-and-profiles.md#select-mcp-servers).
+These are startup and protocol checks using scripted model responses.
 
 ## Reproducible checks
 

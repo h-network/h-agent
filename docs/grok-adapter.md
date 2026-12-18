@@ -41,6 +41,25 @@ The full profile restored the markers and ran a test plugin hook. The lean
 check stopped that plugin before it ran or sent a model request.
 See [verification](verification.md) for the other clients.
 
+## MCP selection
+
+Grok 1.0.112 starts servers even when its discovery tools are hidden.
+The launcher checks `grok inspect --json`, which finds project `.mcp.json`
+servers missing from `grok mcp list --json`. It turns off compatibility
+imports and managed connectors for the process. It also checks native
+definitions for name conflicts before adding a service. Launch from the
+target directory. Changing workspace through native flags would invalidate
+the inventory.
+
+When the inventory or registry requires filtering, hosted runs get a private
+`GROK_HOME`. h-agent copies the original `config.toml` into that directory,
+keeps existing sessions and hooks accessible and points Grok's login reader
+at the original location. Native `mcp disable` and `mcp add` operate on the
+temporary copy. Other settings changed in that copy last for one launch.
+Local inference already uses a temporary home. The supervising launcher
+cleans it up on normal exit and handled signals. A forced kill can leave
+a temporary directory containing private configuration.
+
 ## One-shot adapter
 
 `h_agent.grok` (Python 3.10+, standard library only).

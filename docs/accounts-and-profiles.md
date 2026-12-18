@@ -180,21 +180,43 @@ AGENT_PROFILE=with-docs h-agent claude
 AGENT_PROFILE=offline-tools h-agent codex
 ```
 
-An omitted `mcp_servers` keeps the ordinary registry behavior for Claude and
-Codex. An explicit list selects registered names before their token files
-are read. Missing entries or required tokens stop the launch. `[]` selects
-no servers. With a list, `AGENT_MCP=0` forces an empty selection. Without a
-list that switch only skips injection. It does not remove native registrations.
+With no `mcp_servers` setting, h-agent selects the shared registry. An
+explicit list selects names before any token files are read. Missing
+entries or unavailable tokens for an explicit list stop the launch.
+The ordinary registry skips entries with missing tokens and warns.
+`AGENT_MCP=0` overrides every profile and skips registry and token reads.
+An empty list does the same. The policy applies to both lean and full toolsets.
 
-| Adapter | Per-run behavior |
+```json
+{
+  "profiles": {
+    "with-docs": {"mcp_servers": ["docs"]},
+    "offline-tools": {"mcp_servers": []}
+  }
+}
+```
+
+| Adapter | How selection works |
 | --- | --- |
-| Claude | Uses `--strict-mcp-config` and injects only the selection. Native `--mcp-config` conflicts with a profile list. |
-| Codex | Reads `codex mcp list --json`, disables unselected native entries for the run and injects selected registry entries. A duplicate native name, unreadable list, unsupported name, native MCP override, native profile or directory change stops the run. |
-| agy and Grok | Their registration commands persist changes. Explicit profile lists, including `[]`, are rejected. With a named tuning profile and a populated registry, omit the list and set `AGENT_MCP=0` to keep existing native registrations. |
+| [Claude](claude-adapter.md) | Strict configuration excludes saved servers. An explicit native `--mcp-config` can add servers unless a profile list or `AGENT_MCP=0` restricts the selection. |
+| [Codex](codex-adapter.md#registry-mcp-selection) | Reads the effective inventory and disables native entries for this run. Conflicting names, direct MCP settings or an ambiguous discovery context stop the run. A profile list also rules out native directory and profile overrides. |
+| [agy](agy-adapter.md) | Uses a private `HOME` when needed. Its tool shells see that home. Existing agy settings, hooks and accounts remain reachable. A workspace server that cannot be isolated stops the launch. |
+| [Grok](grok-adapter.md) | Checks user, project and compatibility sources, then applies exclusions and additions to a private configuration. A conflicting name stops the launch. |
 
-Plain agy and Grok launches retain the existing registration behavior. Review
-native registrations with `h-agent CLI mcp list` before relying on them.
-Removing an entry from h-agent's registry does not remove a persisted copy.
+Removing an entry with `h-agent mcp remove NAME` affects subsequent launches.
+No unrelated server is deleted. Native management commands such as
+`h-agent codex mcp list` still use the real account. Run from the intended
+working directory. Do not change server definitions while a session is
+starting or running. These controls select startup configuration and do
+not sandbox the vendor CLI or a shell command it executes.
+
+Use a token file or token environment variable for HTTP authentication.
+Stdio arguments and `--env` values are stored literally in the registry
+and can be visible in command arguments. Keep secrets out of them.
+agy needs a literal HTTP header in a temporary mode-0600 file. Grok stores
+the environment variable reference in its private configuration. Use
+a private local `TMPDIR` on shared machines. An uncatchable kill or a
+power loss can leave temporary files behind.
 
 ## h-mesh launch contract and migration
 

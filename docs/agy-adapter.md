@@ -95,8 +95,8 @@ registrations:
   - Existing entries under `~/.gemini/config/` (such as `agents/`, `hooks.json`,
     `config.json`, `projects/`) except `mcp_config.json`, `plugins`, and
     `plugins.json` are symlinked into the private `.gemini/config/`.
-  - `$HOME` is never symlinked wholesale, original files are never copied or
-    modified, and no new files are written into the user's real `$HOME`.
+  - h-agent leaves native MCP files intact. Existing hooks and login state
+    remain live, and agy can still update its own shared state.
   - HTTP bearer tokens are read from the exported `mcp_token_var "$name" agy`
     environment variable via `jq`'s `env` (never in argv), written only to the
     ephemeral `0600` `mcp_config.json`, and unset in the `agy` child
@@ -159,10 +159,9 @@ zero-tool title request (`gemini-3.1-flash-lite`) before the main request.
   rules (`systemInstruction` grows from 179 to 8,158 bytes). Callers that need
   automatic `AGENTS.md` / `GEMINI.md` loading can pass `--agent` explicitly or
   use a wider profile.
-- `agy` persists registrations in `~/.gemini/config/mcp_config.json`.
-  A saved entry can still be called with `AGENT_MCP=0` or after
-  `h-agent mcp remove NAME`. Check `h-agent agy mcp list` and use
-  `h-agent agy mcp remove NAME` to remove the saved copy.
+- Native agy saves registrations in `~/.gemini/config/mcp_config.json`.
+  h-agent prepares a separate selection for a run and leaves that file intact.
+
 - `agy` reports `model` in `init` only when overridden via `--model`; when
   absent, `adapter.result` omits `model` rather than guessing.
 - `agy` `step_update` tool events identify calls by `step_index` rather than a

@@ -70,7 +70,7 @@ Environment:
                           (agy and grok need hooks seeded by install.sh)
   AGENT_CAPTURE_FILE      capture log path
                           (default: ~/.local/state/h-agent/commands.jsonl)
-  AGENT_MCP               1 (default) injects registered MCP servers; 0 skips
+  AGENT_MCP               1 (default) loads registry servers; 0 excludes all
   AGENT_MCP_FILE          registry path (default: ~/.config/h-agent/mcp.json)
   AGENT_NAME              instance label recorded as "name" in each log entry
                           (for distinguishing agents spun up by a framework)
@@ -327,9 +327,9 @@ usage: h-agent mcp add NAME --url URL [--token-file FILE | --token-env VAR]
 
 Registers an MCP server with h-agent (AGENT_MCP_FILE, default
 ~/.config/h-agent/mcp.json). Requires jq. HTTP tokens are read at launch.
-Claude and Codex use per-run settings. agy and Grok persist registrations.
-AGENT_MCP=0 skips registration. Remove persistent entries with the native
-CLI's mcp remove command as well as h-agent mcp remove.
+Only selected servers are loaded. AGENT_MCP=0 excludes all servers.
+A profile's mcp_servers array selects a subset. Remove a registry entry to
+exclude it on future launches. Native registrations are left untouched.
 USAGE
 }
 
@@ -338,14 +338,9 @@ mcp_file() {
 }
 
 mcp_token_var() {
-    local n
-    if [ "$2" = grok ]; then
-        # Keep foo-bar and foo_bar distinct in persistent token references.
-        n=${1//_/__}
-        n=${n//-/_h}
-    else
-        n=${1//-/_}
-    fi
+    # Use distinct identifiers for e.g. docs-api and docs_api.
+    local n=${1//_/__}
+    n=${n//-/_h}
     printf 'HAGENT_MCP_TOKEN_%s' "$n"
 }
 
@@ -418,6 +413,10 @@ mcp_registry() {
             if [ -z "$url" ] && { [ -n "$token_file" ] || [ -n "$token_env" ]; }; then
                 echo "error: tokens apply to --url servers; use --env for stdio servers" >&2; return 2
             fi
+            if [ -n "$token_env" ] && [[ ! $token_env =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]]; then
+                echo 'error: --token-env requires a variable name' >&2
+                return 2
+            fi
             local e entry
             for e in ${envs[@]+"${envs[@]}"}; do
                 case "$e" in
@@ -451,152 +450,116 @@ mcp_registry() {
     esac
 }
 
-# Grok can have both project and user definitions for one name. Check all
-# matches before exporting a bearer or allowing 'mcp add' to write a file.
-grok_mcp_state() {
-    jq -r --arg name "$1" --argjson entry "$2" --arg auth "$3" '
-        map(select(.name == $name)) |
-        if length == 0 then "missing"
-        elif all(.[];
-            if $entry.url then .url == $entry.url and (.headers.Authorization // "") == $auth
-            else .command == $entry.command and (.args // []) == ($entry.args // [])
-                 and (.env // {}) == ($entry.env // {}) end)
-        then "present"
-        else "conflict" end'
-}
-
-# Codex merges -c tables into its own settings. Enumerate the effective
-# native servers, disable extras for this run and refuse name collisions.
-filter_codex_mcp() {
-    local names name
-    if ! names=$(codex mcp list --json </dev/null 2>/dev/null |
-        jq -er --argjson wanted "$profile_mcp" '
-            select(type == "array") |
-            map(.name) | select(all(.[]; type == "string" and test("^[A-Za-z0-9_-]+\\z"))) |
-            select((. - $wanted) == .) | join("\n")' 2>/dev/null); then
-        echo 'error: cannot isolate Codex MCP servers. Check codex mcp list for unavailable, invalid or conflicting names.' >&2
+# Resolve the registry once. The empty set still needs native isolation.
+select_mcp() {
+    local file names name entry tf te tok var
+    mcp_selected='{}'
+    mcp_names='[]'
+    mcp_active=0
+    if [ "${AGENT_MCP:-1}" = 0 ] || [ "$profile_mcp" = '[]' ]; then return 0; fi
+    file=$(mcp_file)
+    if [ ! -s "$file" ]; then
+        [ "$profile_mcp" = null ] && return 0
+        echo 'error: profile requests an unregistered MCP server. Check h-agent mcp list.' >&2
         return 2
     fi
-    while IFS= read -r name; do
-        [ -n "$name" ] || continue
-        mcp_codex_flags+=(-c "mcp_servers.$name.enabled=false")
-    done <<<"$names"
-}
-
-# Claude and Codex take per-launch overrides. agy and Grok use persistent
-# native registrations. Grok expands references in HTTP headers on launch.
-apply_mcp() {
-    local cli=$1 file names name entry url tf te tok var
-    local claude_servers='{}' server grok_servers header register
-    file=$(mcp_file)
-    if [ "$profile_mcp" != null ]; then
-        # A profile with an empty list still excludes native registrations.
-        if [ "${AGENT_MCP:-1}" = 0 ]; then profile_mcp='[]'; fi
-        case "$cli" in
-            claude) mcp_claude_flags+=(--strict-mcp-config) ;;
-            codex) filter_codex_mcp || return $? ;;
-            *) echo "error: $cli persists MCP registrations and cannot enforce a per-run profile server list" >&2
-               return 2 ;;
-        esac
-        [ "$profile_mcp" != '[]' ] || return 0
-        if ! jq -e --argjson wanted "$profile_mcp" '
-            type == "object" and ($wanted - keys | length == 0)' "$file" >/dev/null 2>&1; then
-            echo 'error: profile requests an unregistered MCP server. Check h-agent mcp list.' >&2
-            return 2
-        fi
-        names=$(jq -r '.[]' <<<"$profile_mcp")
-    else
-        [ "${AGENT_MCP:-1}" != 0 ] && [ -s "$file" ] || return 0
-        if ! command -v jq >/dev/null 2>&1; then
-            echo "h-agent: jq not found, skipping registered MCP servers" >&2
-            return 0
-        fi
-        names=$(jq -r 'keys[]' "$file") || return 2
-        [ -n "$names" ] || return 0
-        if [ -n "${AGENT_PROFILE:-}" ] && { [ "$cli" = agy ] || [ "$cli" = grok ]; }; then
-            echo "error: $cli would persist registered MCP servers. Set AGENT_MCP=0 to keep its native registrations." >&2
-            return 2
-        fi
+    if ! mcp_selected=$(jq -ces --argjson wanted "$profile_mcp" '
+        def identifier: type == "string" and test("^[A-Za-z0-9_-]+\\z");
+        def nonempty: type == "string" and length > 0 and index("\u0000") == null;
+        def valid:
+            type == "object" and
+            (if .url then (.url | nonempty) and (.command == null) and
+                ((.token_env == null) or (.token_env | type == "string" and test("^[A-Za-z_][A-Za-z0-9_]*\\z"))) and
+                ((.token_file == null) or (.token_file | nonempty)) and
+                (.token_file == null or .token_env == null)
+             else (.command | nonempty) and .token_env == null and .token_file == null and
+                ((.args // []) | type == "array" and all(.[]; type == "string" and index("\u0000") == null)) and
+                ((.env // {}) | type == "object" and all(to_entries[]; (.key|test("^[A-Za-z_][A-Za-z0-9_]*\\z")) and (.value|type == "string")))
+             end);
+        select(length == 1) | .[0] | select(type == "object") |
+        if $wanted == null then . else . as $registry | reduce $wanted[] as $name ({}; .[$name]=$registry[$name]) end |
+        select(all(to_entries[]; (.key | identifier) and (.value | valid)))
+    ' "$file" 2>/dev/null); then
+        echo 'error: invalid registry or unregistered MCP server. Check jq and h-agent mcp list.' >&2
+        return 2
     fi
-    if [ "$cli" = grok ]; then
-        if ! grok_servers=$(grok mcp list --json </dev/null 2>/dev/null | jq -ce 'select(type == "array")'); then
-            echo "h-agent: could not list Grok MCP servers, skipping registration" >&2
-            return 0
-        fi
-    fi
+    [ "$mcp_selected" != '{}' ] || return 0
+    names=$(jq -r 'keys[]' <<<"$mcp_selected") || return 2
     while IFS= read -r name; do
-        entry=$(jq -c --arg n "$name" '.[$n]' "$file")
-        url=$(jq -r '.url // empty' <<<"$entry")
+        entry=$(jq -c --arg n "$name" '.[$n]' <<<"$mcp_selected") || return 2
         tf=$(jq -r '.token_file // empty' <<<"$entry")
         te=$(jq -r '.token_env // empty' <<<"$entry")
-        tok=""
-        var=$(mcp_token_var "$name" "$cli")
-        if [ "$cli" = grok ]; then
-            header=""
-            if [ -n "$tf" ] || [ -n "$te" ]; then header="Bearer \${$var}"; fi
-            case "$(grok_mcp_state "$name" "$entry" "$header" <<<"$grok_servers")" in
-                missing) register=1 ;;
-                present) register=0 ;;
-                *)
-                    echo "h-agent: MCP server '$name' differs in Grok, keeping its native configuration" >&2
-                    continue ;;
-            esac
-        fi
+        var=$(mcp_token_var "$name")
+        tok=''
         if [ -n "$tf" ]; then
             tf=${tf/#\~/$HOME}
-            if [ -r "$tf" ]; then tok=$(tr -d '\r\n' <"$tf"); fi
+            if [ -f "$tf" ] && [ -r "$tf" ]; then tok=$(tr -d '\r\n' <"$tf"); fi
         elif [ -n "$te" ]; then
             tok=${!te:-}
+        else
+            unset "$var"
+            continue
         fi
-        if [ -n "$url" ] && { [ -n "$tf" ] || [ -n "$te" ]; } && [ -z "$tok" ]; then
+        if [ -z "$tok" ] || [[ $tok == *[[:cntrl:]]* ]]; then
             if [ "$profile_mcp" != null ]; then
                 echo "error: profile MCP server '$name' requires an available token" >&2
                 return 2
             fi
             echo "h-agent: MCP server '$name': token is empty or unreadable, skipping" >&2
+            mcp_selected=$(jq -c --arg n "$name" 'del(.[$n])' <<<"$mcp_selected") || return 2
             continue
         fi
-        [ -n "$tok" ] && export "$var=$tok"
-        mcp_active=1
-        case "$cli" in
-            claude)
-                server=$(jq -c --arg var "$var" --argjson hastok "$([ -n "$tok" ] && echo true || echo false)" '
-                    if .url then {type: "http", url: .url}
-                        + (if $hastok then {headers: {Authorization: ("Bearer ${" + $var + "}")}} else {} end)
-                    else {command: .command, args: (.args // [])} + (if .env then {env: .env} else {} end) end' <<<"$entry")
-                claude_servers=$(jq -c --arg n "$name" --argjson s "$server" '.[$n] = $s' <<<"$claude_servers")
-                ;;
-            codex)
-                mcp_codex_flags+=(-c "mcp_servers.$name=$(jq -r --arg var "$var" --argjson hastok "$([ -n "$tok" ] && echo true || echo false)" '
-                    def q: @json;
-                    if .url then "{url=\(.url | q)" + (if $hastok then ",bearer_token_env_var=\($var | q)" else "" end) + "}"
-                    else "{command=\(.command | q),args=[\((.args // []) | map(q) | join(","))]"
-                        + (if .env then ",env={\(.env | to_entries | map("\(.key | q)=\(.value | q)") | join(","))}" else "" end) + "}" end' <<<"$entry")")
-                ;;
-            agy|grok)
-                local -a add=("$cli" mcp add)
-                if [ "$cli" = grok ] && [ "$register" = 0 ]; then continue; fi
-                if [ -n "$url" ]; then
-                    if [ "$cli" = grok ]; then
-                        add+=(--transport http)
-                        [ -n "$header" ] && add+=(--header "Authorization: $header")
-                    elif [ -n "$tok" ]; then
-                        add+=(--header "Authorization: Bearer $tok")
-                    fi
-                    add+=("$name" "$url")
-                else
-                    # agy wants flags first, then the name, then the command.
-                    while IFS= read -r t; do add+=(-e "$t"); done < <(jq -r '.env // {} | to_entries[] | "\(.key)=\(.value)"' <<<"$entry")
-                    add+=("$name" --)
-                    while IFS= read -r t; do add+=("$t"); done < <(jq -r '[.command] + (.args // []) | .[]' <<<"$entry")
-                fi
-                "${add[@]}" </dev/null >/dev/null 2>&1 || echo "h-agent: could not register MCP server '$name' with $cli" >&2
-                ;;
-        esac
+        export "$var=$tok"
     done <<<"$names"
-    [ "$cli" = claude ] && [ "$claude_servers" != '{}' ] &&
-        mcp_claude_flags+=(--mcp-config "$(jq -c '{mcpServers: .}' <<<"$claude_servers")")
-    return 0
+    mcp_names=$(jq -c keys <<<"$mcp_selected") || return 2
+    if [ "$mcp_names" != '[]' ]; then mcp_active=1; fi
+}
+
+apply_mcp() {
+    local name names entry var server spec claude_servers='{}' strict=0 arg
+    select_mcp || return $?
+    case "$cli" in
+        grok)
+            # shellcheck source=h-app/h-agent-mcp-grok.sh
+            . "$self_dir/h-agent-mcp-grok.sh" || return 2
+            ha_mcp_grok "$@"
+            return $? ;;
+        agy) return 0 ;; # Needs the lean agent definition before preparing HOME.
+        claude)
+            for arg in "$@"; do
+                [ "$arg" != -- ] || break
+                if [ "$arg" = --strict-mcp-config ]; then strict=1; fi
+            done
+            if [ "$strict" = 0 ]; then mcp_claude_flags+=(--strict-mcp-config); fi ;;
+        codex)
+            # shellcheck source=h-app/h-agent-mcp-codex.sh
+            . "$self_dir/h-agent-mcp-codex.sh" || return 2
+            ha_mcp_codex "$mcp_names" "$@" || return $? ;;
+    esac
+    [ "$mcp_active" = 1 ] || return 0
+    names=$(jq -r '.[]' <<<"$mcp_names") || return 2
+    while IFS= read -r name; do
+        entry=$(jq -c --arg n "$name" '.[$n]' <<<"$mcp_selected") || return 2
+        var=$(mcp_token_var "$name")
+        if [ "$cli" = claude ]; then
+            server=$(jq -c --arg var "$var" '
+                if .url then {type: "http", url: .url}
+                    + (if .token_file or .token_env then {headers: {Authorization: ("Bearer ${" + $var + "}")}} else {} end)
+                else {command: .command, args: (.args // [])} + (if .env then {env: .env} else {} end) end' <<<"$entry") || return 2
+            claude_servers=$(jq -c --arg n "$name" --argjson s "$server" '.[$n] = $s' <<<"$claude_servers") || return 2
+        else
+            spec=$(jq -r --arg var "$var" '
+                def q: @json;
+                if .url then "{url=\(.url | q)" + (if .token_file or .token_env then ",bearer_token_env_var=\($var | q)" else "" end) + "}"
+                else "{command=\(.command | q),args=[\((.args // []) | map(q) | join(","))]"
+                    + (if .env then ",env={\(.env | to_entries | map("\(.key | q)=\(.value | q)") | join(","))}" else "" end) + "}" end' <<<"$entry") || return 2
+            mcp_codex_flags+=(-c "mcp_servers.$name=$spec")
+        fi
+    done <<<"$names"
+    if [ "$cli" = claude ]; then
+        # The space-separated spelling consumes a following positional prompt.
+        mcp_claude_flags+=("--mcp-config={\"mcpServers\":$claude_servers}")
+    fi
 }
 
 if [ "${1:-}" = probeProvider ] || [ "${1:-}" = probe-provider ]; then
@@ -739,6 +702,7 @@ if [ "${AGENT_ACCOUNT+x}" = x ] && [ -z "${AGENT_PROVIDER_URL:-}" ]; then
 fi
 
 flags=()
+ha_local_grok_home=''
 if [ -n "${AGENT_PROVIDER_URL:-}" ]; then
     url=$(provider_root "$AGENT_PROVIDER_URL") || exit 3
     if [[ -z ${AGENT_PROVIDER_MODEL:-} || ${AGENT_PROVIDER_MODEL:-} =~ [[:space:][:cntrl:]] ||
@@ -822,7 +786,7 @@ mcp_codex_flags=()
 # Read by the vendor helpers sourced below.
 # shellcheck disable=SC2034
 mcp_active=0
-apply_mcp "$cli" || exit $?
+apply_mcp "$@" || exit $?
 
 # Reasoning effort: default high, per-launch override via AGENT_EFFORT (a
 # per-launch flag/override beats any effort set in settings). AGENT_EFFORT=''
@@ -889,11 +853,18 @@ if [ "$toolset" = lean ]; then
             # shellcheck disable=SC1090
             . "$self_dir/h-agent-lean-$cli.sh" || exit 1
             "ha_lean_$cli" "$@" || exit $?
-            if [ "$cli" = grok ]; then ha_grok_check_plugins || exit $?; fi ;;
+            ;;
     esac
 fi
 
-if [ "$cli" = grok ] && [ -n "${AGENT_PROVIDER_URL:-}" ]; then
+if [ "$cli" = agy ]; then
+    # shellcheck source=h-app/h-agent-mcp-agy.sh
+    . "$self_dir/h-agent-mcp-agy.sh" || exit 2
+    ha_mcp_agy "$mcp_selected" "$@" || exit $?
+    ha_exec_mcp_agy "${flags[@]}" "$@"
+    exit $?
+fi
+if [ "$cli" = grok ] && [ -n "${ha_local_grok_home:-}" ]; then
     ha_exec_local_grok "${flags[@]}" "$@"
     exit $?
 fi
