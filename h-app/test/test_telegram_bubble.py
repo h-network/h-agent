@@ -5,7 +5,7 @@ import threading
 import time
 import unittest
 
-from h_agent.telegram_api import TelegramError, utf16_len
+from h_agent.telegram_api import Telegram, TelegramError, utf16_len
 from h_agent.telegram_bubble import EMPTY_MARKUP, LiveBubble, MAX_UNITS
 
 
@@ -395,6 +395,186 @@ class LiveBubbleTests(unittest.TestCase):
         self.assertLessEqual(utf16_len(cancelled), MAX_UNITS)
         bubble.finish("   \n\t  ")
         self.assertEqual(api.calls[-1][1]["text"], "Completed without text.")
+
+    def test_real_telegram_transport_never_auto_retries_live_edits_but_retries_final(self):
+        stop = threading.Event()
+        waited = []
+        stop.wait = lambda delay=None: (waited.append(delay) or False)
+        tg = Telegram("123:dummy-token", stop)
+        calls = []
+        state = {"live_429": True, "final_429": True}
+
+        def stub_request(method, body):
+            calls.append((method, dict(body)))
+            if method == "sendMessage":
+                return {"message_id": 77}
+            if method == "editMessageText":
+                if body.get("reply_markup") != EMPTY_MARKUP and state["live_429"]:
+                    state["live_429"] = False
+                    raise TelegramError(429, retry=15)
+                if body.get("reply_markup") == EMPTY_MARKUP and state["final_429"]:
+                    state["final_429"] = False
+                    raise TelegramError(429, retry=2)
+            return {}
+
+        tg._request = stub_request
+        clock = FakeClock()
+        bubble = LiveBubble(tg, 11, "claude", "stop:tg", edit_interval=1.0,
+                            typing_interval=0, monotonic=clock)
+        bubble.start()
+
+        # Live edit gets 429 retry_after=15 -> must return immediately without stop.wait(15) or replaying "obsolete".
+        t0 = time.monotonic()
+        bubble.on_event({"type": "assistant.delta", "text": "obsolete"})
+        self.assertLess(time.monotonic() - t0, 0.2)
+        self.assertEqual(waited, [])
+
+        # Newer deltas ingest freely during the 15s backoff without replaying "obsolete".
+        clock.advance(5.0)
+        bubble.on_event({"type": "assistant.delta", "text": " -> newest"})
+        live_edits = [b["text"] for m, b in calls if m == "editMessageText"]
+        self.assertEqual(live_edits, ["obsolete"])
+
+        # After backoff expires, only the newest pending text is flushed.
+        clock.advance(11.0)
+        bubble.on_event({"type": "assistant.delta", "text": "!"})
+        live_edits = [b["text"] for m, b in calls if m == "editMessageText"]
+        self.assertEqual(live_edits, ["obsolete", "obsolete -> newest!"])
+        self.assertEqual(waited, [])
+
+        # Final edit still uses Telegram's bounded 429 retry once and avoids duplicate bubbles.
+        bubble.finish("final authoritative")
+        self.assertEqual(waited, [2])
+        final_edits = [b["text"] for m, b in calls if m == "editMessageText" and b["reply_markup"] == EMPTY_MARKUP]
+        self.assertEqual(final_edits, ["final authoritative", "final authoritative"])
+        self.assertEqual(len([c for c in calls if c[0] == "sendMessage"]), 1)
+
+    def test_real_telegram_429_does_not_block_stop_and_never_reattaches_stop(self):
+        stop = threading.Event()
+        waited = []
+        stop.wait = lambda delay=None: (waited.append(delay) or False)
+        tg = Telegram("123:dummy-token", stop)
+        calls = []
+        cleared = threading.Event()
+
+        def stub_request(method, body):
+            calls.append((method, dict(body)))
+            if method == "sendMessage":
+                return {"message_id": 88}
+            if method == "editMessageText" and body.get("reply_markup") != EMPTY_MARKUP:
+                raise TelegramError(429, retry=15)
+            if method == "editMessageReplyMarkup":
+                cleared.set()
+            return {}
+
+        tg._request = stub_request
+        bubble = LiveBubble(tg, 11, "claude", "stop:tg2", edit_interval=0.05, typing_interval=0)
+        bubble.start()
+        bubble.on_event({"type": "assistant.delta", "text": "draft"})
+        self.assertEqual(waited, [])
+        bubble.mark_stopping()
+        self.assertTrue(cleared.wait(timeout=1.0))
+        bubble.on_event({"type": "assistant.delta", "text": " ignored"})
+        bubble.finish(bubble.cancelled_text())
+        self.assertEqual(waited, [])
+        self.assertEqual(calls[-1][0], "editMessageText")
+        self.assertEqual(calls[-1][1]["text"], "draft\n\n⏹ Stopped.")
+        self.assertEqual(calls[-1][1]["reply_markup"], EMPTY_MARKUP)
+
+    def test_real_telegram_429_ticker_flushes_newest_pending_text_without_more_events(self):
+        stop = threading.Event()
+        waited = []
+        stop.wait = lambda delay=None: (waited.append(delay) or False)
+        tg = Telegram("123:dummy-token", stop)
+        calls = []
+        flushed = threading.Event()
+        first_live = {"fail": True}
+
+        def stub_request(method, body):
+            calls.append((method, dict(body)))
+            if method == "sendMessage":
+                return {"message_id": 91}
+            if method == "editMessageText" and body.get("reply_markup") != EMPTY_MARKUP:
+                if first_live["fail"]:
+                    first_live["fail"] = False
+                    raise TelegramError(429, retry=0.05)
+                flushed.set()
+            return {}
+
+        tg._request = stub_request
+        bubble = LiveBubble(tg, 11, "claude", "stop:tg3", edit_interval=0.05, typing_interval=0)
+        bubble.start()
+        bubble.on_event({"type": "assistant.delta", "text": "v1"})
+        bubble.on_event({"type": "assistant.delta", "text": " v2"})
+        # No further events arrive; ticker wakes after backoff and flushes only newest pending text.
+        self.assertTrue(flushed.wait(timeout=1.0))
+        bubble.finish("v1 v2")
+        self.assertEqual(waited, [])
+        live_edits = [b["text"] for m, b in calls if m == "editMessageText" and b["reply_markup"] != EMPTY_MARKUP]
+        self.assertEqual(live_edits, ["v1", "v1 v2"])
+
+    def test_two_thousand_throttled_deltas_stay_fast_and_preserve_final_fidelity(self):
+        clock = FakeClock()
+        api = FakeApi()
+        bubble = LiveBubble(api, 11, "claude", "stop:perf", edit_interval=1.0,
+                            typing_interval=0, monotonic=clock)
+        bubble.start()
+        chunks_in = [f"{i:09d}\n" for i in range(2000)]
+        t0 = time.monotonic()
+        for piece in chunks_in:
+            bubble.on_event({"type": "assistant.delta", "text": piece})
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 0.25, f"2000 throttled deltas took {elapsed:.3f}s")
+        # Only the first delta flushed during the throttle window.
+        edits = [b["text"] for m, b in api.calls if m == "editMessageText"]
+        self.assertEqual(len(edits), 1)
+        self.assertEqual(edits[0], chunks_in[0])
+
+        # Flushing after throttle renders the latest tail accurately.
+        clock.advance(1.1)
+        bubble.on_event({"type": "assistant.delta", "text": "END"})
+        tail_preview = api.calls[-1][1]["text"]
+        self.assertTrue(tail_preview.startswith("…"))
+        self.assertTrue(tail_preview.endswith(chunks_in[-1] + "END"))
+        self.assertLessEqual(utf16_len(tail_preview), MAX_UNITS)
+
+        # Final answer retains full fidelity across chunks.
+        full_final = "".join(chunks_in) + "END"
+        bubble.finish(full_final)
+        delivered = [b["text"] for m, b in api.calls if m in ("editMessageText", "sendMessage")][3:]
+        self.assertEqual("".join(delivered), full_final)
+
+    def test_mismatched_tool_call_id_never_completes_different_tool(self):
+        clock = FakeClock()
+        api = FakeApi()
+        bubble = LiveBubble(api, 11, "claude", "stop:id", edit_interval=0.0,
+                            typing_interval=0, monotonic=clock)
+        bubble.start()
+        bubble.on_event({"type": "tool.started", "call_id": "1", "tool": "Read"})
+        bubble.on_event({"type": "tool.completed", "call_id": "2", "tool": "Write"})
+        text = api.calls[-1][1]["text"]
+        self.assertIn("running Read…", text)
+        self.assertIn("1. ⏳ Read", text)
+        self.assertIn("2. ✓ Write", text)
+
+        # Completing id=1 now marks Read done.
+        bubble.on_event({"type": "tool.completed", "call_id": "1", "tool": "Read"})
+        text = api.calls[-1][1]["text"]
+        self.assertIn("thinking… (2 tools done)", text)
+        self.assertIn("1. ✓ Read", text)
+        self.assertIn("2. ✓ Write", text)
+
+        # Fallback still works when IDs are omitted (matching by name, never wrong name).
+        bubble.on_event({"type": "tool.started", "tool": "Grep"})
+        bubble.on_event({"type": "tool.completed", "tool": "Bash"})
+        text = api.calls[-1][1]["text"]
+        self.assertIn("3. ⏳ Grep", text)
+        self.assertIn("4. ✓ Bash", text)
+        bubble.on_event({"type": "tool.completed", "tool": "Grep"})
+        text = api.calls[-1][1]["text"]
+        self.assertIn("3. ✓ Grep", text)
+        self.assertIn("thinking… (4 tools done)", text)
+        bubble.finish("done")
 
 
 if __name__ == "__main__":

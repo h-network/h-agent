@@ -49,34 +49,46 @@ def _sanitize(value):
 
 def utf16_len(text):
     """Count UTF-16 code units as Telegram measures message length."""
-    return sum(2 if ord(ch) > 0xffff else 1 for ch in text)
+    if text.isascii():
+        return len(text)
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
 
 
 def fit_head(text, limit):
     """Keep the longest prefix within limit UTF-16 code units."""
     if limit <= 0 or not text:
         return ""
+    if text.isascii():
+        return text[:limit]
+    window = text[:limit]
+    if utf16_len(window) <= limit:
+        return window
     units = end = 0
-    while end < len(text):
-        units += 2 if ord(text[end]) > 0xffff else 1
+    while end < len(window):
+        units += 2 if ord(window[end]) > 0xffff else 1
         if units > limit:
             break
         end += 1
-    return text[:end]
+    return window[:end]
 
 
 def fit_tail(text, limit):
     """Keep the longest suffix within limit UTF-16 code units."""
     if limit <= 0 or not text:
         return ""
+    if text.isascii():
+        return text[-limit:]
+    window = text[-limit:]
+    if utf16_len(window) <= limit:
+        return window
     units = 0
-    start = len(text)
+    start = len(window)
     while start > 0:
-        units += 2 if ord(text[start - 1]) > 0xffff else 1
+        units += 2 if ord(window[start - 1]) > 0xffff else 1
         if units > limit:
             break
         start -= 1
-    return text[start:]
+    return window[start:]
 
 
 class TelegramError(Exception):
@@ -131,16 +143,19 @@ class Telegram:
         # a response description should be recoverable from the error chain.
         raise TelegramError(code, retry)
 
-    def __call__(self, method, body):
+    def request(self, method, body, *, retry=True):
         try:
             return self._request(method, body)
         except TelegramError as error:
             # Only explicit flood-control rejections are safe to replay. A
             # network failure can mean Telegram already delivered the message.
-            if (method not in ("sendMessage", "editMessageText", "sendVoice")
+            if (not retry or method not in ("sendMessage", "editMessageText", "sendVoice")
                     or not error.retry or error.retry > 60 or self._stop.wait(error.retry)):
                 raise
         return self._request(method, body)
+
+    def __call__(self, method, body):
+        return self.request(method, body, retry=True)
 
 
 def poll(api, handle, stop):
@@ -181,6 +196,8 @@ def poll(api, handle, stop):
 
 def chunks(text, limit=4000):
     """Keep each part below Telegram's limit even when counted as UTF-16."""
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 2:
+        raise ValueError("Chunk limit must be an integer of at least 2 UTF-16 code units.")
     start = 0
     half = limit // 2
     while start < len(text):

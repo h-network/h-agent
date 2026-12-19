@@ -99,6 +99,14 @@ class TelegramTransportTests(unittest.TestCase):
         self.assertEqual((a, c), (b, d))
         self.assertEqual(self.stop.wait.call_args_list, [call(4), call(4)])
 
+    def test_request_with_retry_false_does_not_sleep_or_replay_on_429(self):
+        self.conn.getresponse.return_value = response(429, {"parameters": {"retry_after": 15}})
+        with self.assertRaises(TelegramError) as caught:
+            self.api.request("editMessageText", {"text": "draft"}, retry=False)
+        self.assertEqual((caught.exception.code, caught.exception.retry), (429, 15))
+        self.conn.request.assert_called_once()
+        self.stop.wait.assert_not_called()
+
     def test_only_unchanged_edit_is_treated_as_success(self):
         same = response(400, {"ok": False, "description": "Bad Request: message is not modified: same markup"})
         missing = response(400, {"ok": False, "description": "Bad Request: message to edit not found"})
@@ -198,3 +206,9 @@ class TelegramPollingTests(unittest.TestCase):
         self.assertEqual(fit_head("a😀b", 3), "a😀")
         self.assertEqual(fit_tail("a😀b", 3), "😀b")
         self.assertEqual(utf16_len("a😀b"), 4)
+
+    def test_chunks_rejects_too_small_or_invalid_limits(self):
+        for bad in (1, 0, -5, True, False, "4000"):
+            with self.subTest(limit=bad), self.assertRaises(ValueError):
+                list(chunks("😀", bad))
+        self.assertEqual(list(chunks("😀😀", 2)), ["😀", "😀"])
