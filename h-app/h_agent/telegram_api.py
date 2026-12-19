@@ -9,8 +9,11 @@ import sys
 
 COMMANDS = {
     "start": "Show the keyboard", "status": "Show the current agent and settings",
+    "cli": "Switch CLI in this conversation", "memory": "Choose how many prior turns to include",
+    "sessions": "Resume, rename or delete a conversation", "rename": "Rename this session with /rename Name",
+    "settings": "Show session and command permissions", "profile": "Choose a granted tuning profile",
     "model": "Choose a model", "effort": "Choose reasoning effort", "recall": "Toggle prior context",
-    "usage": "Show last run’s token counts", "new": "Start a fresh conversation", "cancel": "Stop this run",
+    "usage": "Show last run and session usage", "new": "Start a fresh conversation", "cancel": "Stop this run",
 }
 
 

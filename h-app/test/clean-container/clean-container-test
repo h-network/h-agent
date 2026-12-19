@@ -60,7 +60,7 @@ grep -Fq h-agent <<<"$help" || fail 'help does not mention h-agent'
 ok 'installed help'
 
 # A clean image can configure Telegram with the standard library alone.
-printf '123:offline_test\n510\n\n\n\n' | h-agent telegram setup >"$tmp/setup" 2>&1 \
+printf '123:offline_test\n510\n\n\n\n\n\n' | h-agent telegram setup >"$tmp/setup" 2>&1 \
     || fail 'installed Telegram setup'
 test -s "$XDG_CONFIG_HOME/h-agent/telegram.env"
 if grep -q 'offline_test' "$tmp/setup"; then fail 'setup echoed the bot token'; fi

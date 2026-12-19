@@ -82,6 +82,33 @@ class FakeTelegram:
         self.send("/start")
         keys = self.wait()["reply_markup"]["keyboard"]
         model_key = next(b["text"] for row in keys for b in row if "Model" in b["text"])
+        if scenario == "switch":
+            self.update_id = 300
+            assert "Claude ●" in keys[0][0]["text"] and "Codex" in keys[0][1]["text"]
+            self.send("/rename Incident")
+            self.wait("Session · Incident")
+            self.send(keys[0][1]["text"])
+            assert "Unattended execution · On" in self.wait("Codex · Idle")["text"]
+            self.send("/memory")
+            self.tap(self.wait("previous exchanges"), "1 turn")
+            self.wait("Memory · 1 turn")
+            self.send("codex-turn [[say=switch-ok]]")
+            self.wait("switch-ok", final=True)
+            self.send("/new")
+            self.tap(self.wait("fresh"), "Start fresh")
+            self.wait("New conversation")
+            self.send("/sessions")
+            self.tap(self.wait("Resume"), "Incident")
+            self.wait("Session · Incident")
+            self.send("/cli claude")
+            self.wait("Claude · Idle")
+            self.send("back-turn [[say=back-ok]]")
+            self.wait("back-ok", final=True)
+            self.send("/sessions")
+            self.tap(self.wait("Resume"), "Delete current")
+            self.tap(self.wait("cannot be undone"), "Delete conversation")
+            self.wait("Conversation deleted")
+            return
         if scenario != "external":
             self.update_id = 99 if scenario == "initial" else 199
             self.send(f"turn-{scenario} [[say=reply-{scenario}]]")

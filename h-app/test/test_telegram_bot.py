@@ -17,14 +17,14 @@ class BotTests(unittest.TestCase):
         env = patch.dict(os.environ, XDG_STATE_HOME=tmp.name)
         env.start()
         self.addCleanup(env.stop)
-        self.info = {"model": {"allowed": ["alpha", "beta"]}, "efforts": ["high", "low"]}
+        self.info = {"model": {"allowed": ["alpha", "beta"]}, "efforts": ["high", "low"], "turns": {"default": 3, "max": 10}}
         self.client = Mock()
         self.api = Mock(return_value={"message_id": 88})
         self.bot = self.make_bot()
         self.chat = {"type": "private", "id": 11}
 
     def make_bot(self):
-        return Bot(self.api, self.client, self.info, {"provider": "claude"}, {11, 22}, "123")
+        return Bot(self.api, self.client, {"claude": self.info, "codex": self.info}, {"provider": "claude"}, {11, 22}, "123")
 
     def send(self, text, uid=1):
         self.bot.handle({"update_id": uid, "message": {"chat": self.chat, "from": {"id": 11}, "text": text}})
@@ -70,12 +70,12 @@ class BotTests(unittest.TestCase):
         self.assertEqual(saved["session"], "tg-old")
         self.assertEqual(saved["effort"], "high")
         self.assertNotIn("model", saved)
-        self.assertFalse(saved["recall"])
+        self.assertEqual(saved["history_turns"], 0)
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def test_draft_is_replaced_on_failure_or_long_reply(self):
         self.client.submit.return_value = "id"
-        turn = {"conversation_id": "tg-test", "prompt": "private"}
+        turn = {"provider": "claude", "conversation_id": "tg-test", "prompt": "private"}
         self.client.events.side_effect = OSError("raw diagnostics")
         self.bot.execute(11, Task(), turn, 1)
         self.assertEqual(self.api.call_args.args[1]["text"], UNCERTAIN)
@@ -88,3 +88,102 @@ class BotTests(unittest.TestCase):
         edit, rest = self.api.call_args_list[-2:]
         self.assertEqual(edit.args[1]["reply_markup"], {"inline_keyboard": []})
         self.assertEqual(edit.args[1]["text"] + rest.args[1]["text"], final)
+
+    def choose(self, label):
+        rows = self.api.call_args.args[1]["reply_markup"]["inline_keyboard"]
+        self.tap(next(b["callback_data"] for row in rows for b in row if label in b["text"]))
+
+    def test_switch_keeps_conversation_and_memory_across_restart(self):
+        self.send("/model")
+        self.choose("beta")
+        self.send("/effort")
+        self.choose("low")
+        self.send("/memory")
+        self.choose("1 turn")
+        chat = self.bot.state["11"]
+        self.send("⚙️ Codex", 10)
+        self.assertEqual(chat["provider"], "codex")
+        self.assertNotIn("effort", chat)
+        self.assertNotIn("model", chat)
+        self.bot = self.make_bot()
+        with patch("h_agent.telegram_bot.threading.Thread") as thread:
+            self.send("Read it", 11)
+            turn = thread.call_args.kwargs["args"][2]
+        self.assertEqual(turn, dict(conversation_id=chat["session"], provider="codex",
+                                    history_turns=1, prompt="Read it"))
+        self.send("🤖 Claude", 12)
+        self.assertEqual(self.bot.state["11"]["provider"], "codex")
+
+    def test_session_index_is_private_and_deletion_requires_confirmation(self):
+        self.send("/rename Research")
+        old = self.bot.state["11"]["session"]
+        self.send("/new", 2)
+        self.choose("Start fresh")
+        self.bot = self.make_bot()
+        self.bot.handle({"update_id": 3, "message": {"chat": {"type": "private", "id": 22},
+                                                     "from": {"id": 22}, "text": "/sessions"}})
+        self.assertNotIn("Research", str(self.api.call_args))
+        self.send("/sessions", 4)
+        self.assertNotIn(old, str(self.api.call_args))
+        self.choose("Research")
+        self.assertEqual(self.bot.state["11"]["session"], old)
+        self.send("/sessions", 5)
+        self.choose("Delete current")
+        self.choose("Cancel")
+        self.client.forget.assert_not_called()
+        self.send("/sessions", 6)
+        self.choose("Delete current")
+        self.choose("Delete conversation")
+        self.client.forget.assert_called_once_with(old)
+        self.assertNotIn(old, self.make_bot().state["11"]["sessions"])
+
+    def test_disabled_cli_and_stale_callbacks_cannot_change_selections(self):
+        self.send("/model")
+        old = self.bot.menus[11]["id"] + ":1"
+        self.send("⚙️ Codex", 2)
+        self.tap(old)
+        self.send("💫 Agy", 3)
+        chat = self.bot.state["11"]
+        self.assertEqual(chat["provider"], "codex")
+        self.assertNotIn("model", chat)
+        self.client.submit.assert_not_called()
+
+    def test_settings_are_read_only_and_profile_is_limited_to_grants(self):
+        self.info["profiles"] = [{"name": "brief", "history": {"turns": 1}}]
+        self.send("/profile")
+        self.choose("brief")
+        self.send("/settings")
+        text = self.api.call_args.args[1]["text"]
+        self.assertIn("Memory · 1 turn", text)
+        self.assertIn("Controlled by external service", text)
+        self.assertIn("Profile · brief", text)
+        self.client.submit.assert_not_called()
+
+    def test_usage_totals_are_separate_by_cli_and_session(self):
+        self.send("/status")
+        sid = self.bot.state["11"]["session"]
+        for provider in ("claude", "codex", "claude"):
+            self.bot.record_usage(11, dict(conversation_id=sid, provider=provider),
+                                  {"usage": {"input_tokens": 7, "note": "secret", "calls": 1}})
+        self.send("/usage")
+        totals = self.api.call_args.args[1]["text"]
+        self.assertIn("input_tokens: 14", totals)
+        self.assertIn("codex · session", totals)
+        self.assertNotIn("secret", totals)
+        self.assertNotIn("calls: 2", totals)
+        self.send("/new")
+        self.choose("Start fresh")
+        self.send("/usage")
+        self.assertNotIn("input_tokens", self.api.call_args.args[1]["text"])
+
+    def test_old_recall_off_survives_upgrade_and_failed_delete_preserves_chat(self):
+        self.bot.path.parent.mkdir(parents=True)
+        self.bot.path.write_text(json.dumps({"11": {"session": "tg-old", "recall": False}}))
+        self.bot = self.make_bot()
+        self.assertEqual(self.bot.state["11"]["history_turns"], 0)
+        self.client.forget.side_effect = OSError("no connection")
+        self.send("/sessions")
+        self.choose("Delete current")
+        self.choose("Delete conversation")
+        self.assertIn("Action failed", self.api.call_args.args[1]["text"])
+        self.assertEqual(self.bot.state["11"]["session"], "tg-old")

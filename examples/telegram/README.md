@@ -2,7 +2,7 @@
 
 Message one agent from your phone. The bot edits its reply as the agent
 works, shows tool names, and puts **Stop** under the live message. Each
-approved private chat gets its own persistent h-agent conversation.
+approved private chat gets its own list of saved conversations.
 
 ## Quick start
 
@@ -38,32 +38,72 @@ a key. On a rerun, **[Y/n]** keeps local inference enabled by default.
 Press Enter again to keep the saved URL or answer **n** at the inference
 question to switch back to your CLI login.
 
-After upgrading from the earlier Node-based client, keep your existing
-settings, bot state and service home. Start with `h-agent telegram` if setup
-already completed. Otherwise run `h-agent telegram setup` first. The client
-reads the existing conversation identifiers directly and skips any SDK build.
-In a source checkout, use `./h-app/h-agent` in place of `h-agent`.
+When several compatible CLIs are installed, **Telegram CLIs** lets you
+choose which ones to expose, including the default. Review the list before
+accepting it. Each CLI may use its own login, incur charges and receive
+prior exchanges. The bot checks availability at startup. Sign into each
+hosted CLI as the user running the bot. Local inference excludes agy.
+
+Codex may reject a directory outside a trusted Git checkout. When setup
+creates a new workspace with Codex enabled and Git available, it initializes
+an empty repository there unless the directory is already inside a repository.
+Existing directories are left alone. If Codex rejects an existing workspace,
+choose a trusted checkout in setup or initialize Git there yourself.
+
+### Command permissions
+
+**Allow unattended command execution? [y/N]** defaults to **no**. The vendor
+can still run commands its own policy permits. Requests that require approval
+may fail because the bot cannot relay an interactive CLI prompt. Sending
+“yes” to the assistant cannot approve a blocked command.
+
+**Yes** sets `AGENT_SKIP_PERMISSIONS=1` for the managed service. This skips
+vendor approvals and can disable sandboxing. Every approved chat can then
+request commands with your OS account's privileges, including changes outside
+the workspace. Only enable it for trusted users in an isolated environment.
+The saved choice overrides the launching shell. Telegram shows the setting
+in **Settings** and `/status`. Only the operator can change it from setup.
+
+After upgrading, stop the bot, rerun `h-agent telegram setup`, then start
+`h-agent telegram` again. Press Enter to retain the saved token and IDs.
+Old configs keep their single CLI and vendor permission checks until you
+change them. The current conversation survives the upgrade. Earlier sessions
+discarded from the old client's state cannot be recovered through this menu.
+No SDK build is needed. From a checkout, use `./h-app/h-agent` instead.
 
 ## Keyboard
 
-The persistent keyboard shows the current selections. Tapping **Model** or
-**Effort** opens an inline picker. A dot marks the current choice. The
-buttons act locally and don't consume an inference turn.
+For example, a hosted setup with all four CLIs enabled might show the
+following persistent keyboard. A dot marks the active CLI. Taps and inline
+pickers do not spend an inference turn.
 
-| Model · Default | Effort · Default |
-| --- | --- |
-| 🧠 Recall · ✓ | 📊 Usage |
-| 📍 Status | ✨ New chat |
+```text
+[ 🤖 Claude ● ] [ ⚙️ Codex ] [ 💫 Agy ] [ 🚀 Grok ]
+[      🎛 Model · Default     ] [ ⚡ Effort · High ]
+[      🧠 Memory · 3 turns    ] [ 📊 Usage         ]
+[      📂 Sessions            ] [ ✨ New chat      ]
+[      ⚙️ Settings            ] [ ❓ Help          ]
+```
+
+Try asking Claude to summarize an incident. Tap **Memory** and choose
+**1 turn**, then tap **Codex** and ask for a second opinion. Only the
+last question and answer are included, subject to the service's age and
+byte limits. Switching keeps the same conversation and workspace. It
+clears CLI-specific model, effort and optional profile choices.
 
 | Command | What it does |
-| --- | --- |
-| `/start` | Show the keyboard and short help. |
-| `/model` | Pick a model from the service's allowlist or configured preferences. A fixed local model is shown without a picker. |
-| `/effort` | Choose an advertised effort or return to the service default. |
-| `/recall` | Toggle between the service's history settings and zero prior turns. Both modes save successful exchanges. Turning recall back on can include turns sent while it was off. |
-| `/usage` | Show the last run's reported numeric usage counters, including partial usage when flagged. Resets on restart or new chat. |
-| `/status` | Show provider, activity, model, effort and recall settings. Default means the service or CLI chooses. |
-| `/new` | Confirm a fresh conversation. The old session stays on the server. Model, effort and recall settings carry over. |
+|---|---|
+| `/start`, `/help` | Show the keyboard and short help. |
+| `/cli`, `/cli codex` | Show enabled CLIs or switch directly. The selection persists for this private chat. |
+| `/model`, `/effort` | Pick an advertised option or the service default. Local models are fixed by the service. |
+| `/memory` | Choose the service default, Off, or a previous-exchange limit up to the operator's cap. Off still saves successful exchanges. |
+| `/recall` | Compatibility shortcut toggling between Off and the service default. |
+| `/sessions` | Reopen a named chat, rename it or confirm deletion of the active transcript. Deleting a conversation leaves workspace files intact. |
+| `/rename Research` | Set a private display name for this session. The underlying session ID stays the same. |
+| `/new` | Confirm a fresh conversation. The old one stays in Sessions. CLI, tuning and memory settings carry over. |
+| `/usage` | Show the last run's numeric counters and sums of reported token counters per CLI for this session since bot startup. Partial counts and overlapping counters are possible. |
+| `/settings`, `/status` | Show active session, CLI, activity, model, effort, profile, memory and command policy. |
+| `/profile` | Choose a service-granted tuning profile if available and not fixed by the operator. |
 | `/cancel` | Request cancellation, just like **Stop**. This cannot undo commands already executed. |
 
 This version accepts text in private chats. A second prompt during a run gets
@@ -88,8 +128,9 @@ tool output. The assistant's answer can still include sensitive information.
   read your files. For stronger separation, use the separate client below.
 - All approved users share the same service workspace, files and vendor
   credentials. Use separate deployments for mutually untrusted users.
-- The service owns session text. The bot stores chat IDs, session handles,
-  selections and up to 100 recent prompt/recall update IDs per chat under
+- The service owns session text. The bot indexes only the sessions it created
+  for each private chat. It stores chat IDs, handles, display names, selections
+  and up to 100 recent update IDs per chat under
   `$XDG_STATE_HOME/h-agent/telegram/` (default `~/.local/state/h-agent/telegram/`).
   Preserve this directory and the service's home and scope across restarts.
 - Updates are checkpointed before submission to prevent duplicate execution.
@@ -111,6 +152,11 @@ export H_AGENT_PROVIDER=claude
 export H_AGENT_URL=http://127.0.0.1:8765
 h-agent telegram --external
 ```
+
+By default only `H_AGENT_PROVIDER` is enabled. To permit switching, set
+`H_AGENT_TELEGRAM_CLIS=claude,codex` or another comma-separated subset
+including the default. Command permissions are set by the external server.
+The Telegram status screen cannot inspect or change that server's policy.
 
 Use a trusted HTTPS reverse proxy for remote access. Optional
 `H_AGENT_PROFILE` and `H_AGENT_ACCOUNT` must be

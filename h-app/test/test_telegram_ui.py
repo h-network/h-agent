@@ -11,7 +11,7 @@ from h_agent import telegram_ui as ui
 
 INFO = {
     "model": {"allowed": None, "preferences": [{"model": "demo"}, {"model": "demo"}]},
-    "efforts": ["", "low", "high"],
+    "efforts": ["", "low", "high"], "turns": {"default": 3, "max": 5},
 }
 
 
@@ -21,15 +21,19 @@ def buttons(menu):
 
 class TelegramUITests(unittest.TestCase):
     def test_sticky_buttons_round_trip_even_after_settings_change(self):
-        keyboard = ui.keyboard(INFO, {"model": "🟠" * 25, "effort": "high", "recall": False})
+        keyboard = ui.keyboard({"claude": INFO, "codex": INFO}, {"provider": "claude", "model": "🟠" * 25,
+                                                                   "effort": "high", "history_turns": 0})
         self.assertTrue(keyboard["resize_keyboard"] and keyboard["is_persistent"])
         labels = [button["text"] for row in keyboard["keyboard"] for button in row]
         self.assertEqual(list(map(ui.command, labels)),
-                         ["model", "effort", "recall", "usage", "status", "new"])
+                         ["cli:claude", "cli:codex", "model", "effort", "memory", "usage", "sessions", "new",
+                          "settings", "help"])
+        self.assertEqual(labels[:2], ["🤖 Claude ●", "⚙️ Codex"])
+        labels = labels[2:]
         self.assertTrue(labels[0].endswith("🟠" * 21 + "…"))
         self.assertIn("high", labels[1])
-        self.assertIn("✗", labels[2])
-        self.assertEqual(ui.settings(INFO, {}), {"model": "Default", "effort": "Default", "recall": "✓"})
+        self.assertIn("Off", labels[2])
+        self.assertEqual(ui.settings(INFO, {}), {"model": "Default", "effort": "Default", "memory": "3 turns"})
 
     def test_commands_and_path_prompts(self):
         self.assertEqual(ui.command("/MODEL@my_bot"), "model")
@@ -41,7 +45,7 @@ class TelegramUITests(unittest.TestCase):
     def test_capability_choices_obey_fixed_model_and_explicit_empty_grants(self):
         self.assertEqual(ui.options(INFO, "model"), ["demo"])
         self.assertEqual(ui.options({"model": {**INFO["model"], "allowed": []}}, "model"), [])
-        local = {"model": {"fixed": "local-only"}}
+        local = {**INFO, "model": {"fixed": "local-only"}}
         self.assertEqual(ui.options(local, "model"), [])
         self.assertEqual(ui.settings(local, {"model": "old"})["model"], "local-only")
         self.assertEqual(ui.options(INFO, "effort"), ["low", "high"])
@@ -81,3 +85,8 @@ class TelegramUITests(unittest.TestCase):
                          "Last run (partial)\ninput: 0\ndetails.0.cache: 7\nbill: 0.125")
         for result in [{}, {"usage": {}}, {"usage": {"note": "private"}}]:
             self.assertEqual(ui.usage_text(result), "No usage reported for the last run.")
+
+    def test_memory_choices_respect_service_max(self):
+        menu = ui.picker("memory", INFO, {"history_turns": 1})
+        self.assertEqual([a["value"] for a in menu["actions"] if "value" in a], [None, 0, 1, 2, 3, 4, 5])
+        self.assertIn("● 1 turn", [b["text"] for b in buttons(menu)])

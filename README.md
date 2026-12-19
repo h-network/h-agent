@@ -245,9 +245,10 @@ It defaults to `AGENT_SKIP_PERMISSIONS=0`.
 ### Talk to one agent from Telegram
 
 The optional [Telegram client](examples/telegram/README.md) connects private
-chats to one provider and workspace through the REST API. Watch replies arrive,
-stop a run, change model or effort, and switch recall on or off. Each approved
-chat has its own conversation. No public webhook required.
+chats to one workspace through the REST API. Start with Claude, switch to
+Codex for a second opinion and choose how many exchanges it sees. Each
+approved chat has its own saved sessions. The keyboard shows the active CLI,
+model, effort and memory limit. No public webhook required.
 
 ```sh
 h-agent telegram setup    # Enter the BotFather token and your private chat ID
@@ -255,7 +256,9 @@ h-agent telegram          # Start the bot and its local service together
 ```
 
 The bot uses Python 3.10+ and its standard library. Use a dedicated account
-and workspace. Approved users can ask the agent to execute shell commands.
+and workspace. Unattended commands are off by default. Enabling them during
+setup lets all approved users run commands with your OS account’s access.
+Telegram cannot answer interactive CLI permission prompts.
 
 <details>
 <summary>More commands, including accounts, profiles, MCP and logs</summary>

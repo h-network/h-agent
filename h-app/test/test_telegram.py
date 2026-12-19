@@ -68,10 +68,52 @@ class TelegramSetupTests(unittest.TestCase):
                                            "http://localhost:8000", "test", workspace)))
             with patch("sys.stdin.isatty", return_value=True), \
                     patch("getpass.getpass", return_value="") as hidden, \
-                    patch("builtins.input", side_effect=["11, 22", "", "n", ""]):
+                    patch("builtins.input", side_effect=["11, 22", "", "n", "", "", ""]):
                 saved = telegram.setup(old)
             self.assertNotIn("123:dummy", hidden.call_args.args[0])
             self.assertEqual(saved["TELEGRAM_BOT_TOKEN"], "123:dummy")
             self.assertEqual(saved["TELEGRAM_ALLOWED_CHAT_IDS"], "11,22")
             self.assertEqual(saved["AGENT_PROVIDER_MODEL"], "")
             self.assertEqual(saved["AGENT_PROVIDER_URL"], "")
+
+    @patch("h_agent.telegram.shutil.which", return_value="/usr/bin/claude")
+    def test_explicit_permission_opt_in_and_cli_list(self, _which):
+        with tempfile.TemporaryDirectory() as workspace, patch("sys.stdin.isatty", return_value=False):
+            answers = ["123:dummy", "11", "claude", "n", workspace, "claude, codex", "wrong", "y"]
+            with patch("builtins.input", side_effect=answers):
+                data = telegram.setup({})
+            self.assertEqual(data["AGENT_SKIP_PERMISSIONS"], "1")
+            self.assertEqual(data["H_AGENT_TELEGRAM_CLIS"], "claude,codex")
+            with patch("builtins.input", side_effect=[""] * 7):
+                self.assertEqual(telegram.setup(data), data)
+            with patch("builtins.input", side_effect=[""] * 6 + ["no"]):
+                self.assertEqual(telegram.setup(data)["AGENT_SKIP_PERMISSIONS"], "0")
+            for bad in [{"AGENT_SKIP_PERMISSIONS": "true"}, {"H_AGENT_TELEGRAM_CLIS": "grok"},
+                        {"H_AGENT_TELEGRAM_CLIS": "claude,unknown"}]:
+                with self.assertRaises(ValueError):
+                    telegram.validate(dict(data, **bad))
+
+    def test_legacy_config_keeps_vendor_checks_and_single_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "telegram.env"
+            path.write_text("H_AGENT_PROVIDER=claude\nTELEGRAM_BOT_TOKEN=123:dummy\n"
+                            "TELEGRAM_ALLOWED_CHAT_IDS=11\nWORKSPACE=/tmp\n"
+                            "AGENT_PROVIDER_URL=\nAGENT_PROVIDER_MODEL=\n")
+            path.chmod(0o600)
+            data = telegram.read_config(path)
+            self.assertEqual(data["AGENT_SKIP_PERMISSIONS"], "0")
+            self.assertEqual(data["H_AGENT_TELEGRAM_CLIS"], "claude")
+
+    def test_codex_setup_only_initializes_new_standalone_workspaces(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("h_agent.telegram.shutil.which", return_value="git"), \
+                patch("h_agent.telegram.subprocess.run") as git:
+            root = Path(tmp)
+            telegram.prepare_workspace(root, ["codex"])
+            telegram.prepare_workspace(root / "plain", ["claude"])
+            git.assert_not_called()
+            telegram.prepare_workspace(root / "new", ["codex"])
+            git.assert_called_once()
+            self.assertEqual(git.call_args.args[0][:2], ["git", "init"])
+            (root / ".git").mkdir()
+            telegram.prepare_workspace(root / "nested", ["codex"])
+            git.assert_called_once()

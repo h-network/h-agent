@@ -32,7 +32,7 @@ if os.path.basename(sys.argv[0]) == 'claude':
                    FAKE_VENDOR_LOG=str(root / "vendor.log"), TEST_ENV_CHECK=str(root / "checks"),
                    PYTHONPATH=str(fakebin), AGENT_MCP="0", AGENT_CAPTURE="0")
         cmd = [str(prefix / "bin/h-agent"), "telegram"]
-        setup = subprocess.run([*cmd, "setup"], input=FAKE_TOKEN + "\n510\n\n\n\n", cwd=root,
+        setup = subprocess.run([*cmd, "setup"], input=FAKE_TOKEN + "\n510\n\n\n\n\n\n", cwd=root,
                                env=env, text=True, capture_output=True, timeout=40)
         assert FAKE_TOKEN not in setup.stdout + setup.stderr
         assert setup.returncode == 0, setup.stdout + setup.stderr
@@ -40,18 +40,31 @@ if os.path.basename(sys.argv[0]) == 'claude':
         assert settings.stat().st_mode & 0o777 == 0o600
         assert (root / "home/telegram-workspace").is_dir()
         saved = settings.read_bytes()
-        for answers, valid in [("\n" * 5, True), ("\n-123\n\n\n\n", False)]:
+        for answers, valid in [("\n" * 7, True), ("\n-123\n\n\n\n\n\n", False)]:
             repeated = subprocess.run([*cmd, "setup"], input=answers, cwd=root, env=env,
                                       text=True, capture_output=True, timeout=40)
             assert FAKE_TOKEN not in repeated.stdout + repeated.stderr
             assert (repeated.returncode == 0) == valid
             assert settings.read_bytes() == saved
+        env["AGENT_SKIP_PERMISSIONS"] = "1"  # Must not override the saved "no".
         exercise(prefix, env, root, "initial")
         exercise(prefix, env, root, "restart")
         assert set((root / "checks").read_text().split()) == {"clean"}
         first, second = [json.loads(row) for row in (root / "vendor.log").read_text().splitlines()]
         assert "turn-initial" in first["stdin"] and "turn-restart" in second["stdin"]
         assert "reply-initial" in second["stdin"], "restart lost session history"
+        assert first["env"]["AGENT_SKIP_PERMISSIONS"] == "0"
+        assert "--dangerously-skip-permissions" not in first["argv"]
+        env["AGENT_SKIP_PERMISSIONS"] = "0"
+        subprocess.run([*cmd, "setup"], input="\n" * 6 + "y\n", cwd=root, env=env,
+                       text=True, capture_output=True, check=True, timeout=40)
+        exercise(prefix, env, root, "switch")
+        third, fourth = [json.loads(row) for row in (root / "vendor.log").read_text().splitlines()[2:]]
+        assert third["vendor"] == "codex" and "--dangerously-bypass-approvals-and-sandbox" in third["argv"]
+        assert "reply-restart" in third["stdin"] and "reply-initial" not in third["stdin"]
+        assert fourth["vendor"] == "claude" and "--dangerously-skip-permissions" in fourth["argv"]
+        assert "switch-ok" in fourth["stdin"] and "reply-restart" not in fourth["stdin"]
+        assert not list((root / "home/.h-agent/sessions/http").rglob("*.jsonl"))
     finally:
         cleanup_install()
     print("Telegram managed setup, delivery, secret isolation, restart and shutdown passed")

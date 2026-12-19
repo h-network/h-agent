@@ -53,7 +53,18 @@ class Client:
 
     def capabilities(self):
         with self.request("GET", "/capabilities") as response:
-            return json.load(response)["providers"]
+            return json.load(response)
+
+    def forget(self, session):
+        # Only bot-generated handles from this chat's private index are accepted.
+        if not re.fullmatch(r"tg-[a-zA-Z0-9_-]+", session):
+            raise ValueError("Invalid Telegram session.")
+        try:
+            with self.request("DELETE", "/sessions/" + session) as response:
+                response.read()
+        except Problem as exc:
+            if exc.status != 404:  # An empty chat has no transcript yet.
+                raise
 
     def submit(self, turn, key):
         with self.request("POST", "/runs", turn, key) as response:

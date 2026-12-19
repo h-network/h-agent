@@ -3,6 +3,7 @@
 
 from contextlib import suppress
 from dataclasses import dataclass, field
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -30,10 +31,12 @@ class Task:
 
 
 class Bot:
-    def __init__(self, api, client, info, agent, allowed, bot_id):
+    def __init__(self, api, client, providers, agent, allowed, bot_id, *, permissions=None):
         self.api = api
         self.client = client
-        self.info = info
+        self.providers = providers
+        self.permissions = {"0": "Off · vendor checks apply", "1": "On · skips CLI approvals",
+                            None: "Controlled by external service"}[permissions]
         self.agent = agent
         self.allowed = allowed
         self.active = {}
@@ -46,9 +49,38 @@ class Bot:
         except FileNotFoundError:
             self.state = {}
         for chat in self.state.values():
-            for key in ("model", "effort"):
-                if chat.get("provider") != agent["provider"] or chat.get(key) not in ui.options(info, key):
+            # A bearer scope can cover many Telegram users. Never populate this
+            # index from the service's scope-wide list of conversations.
+            chat.setdefault("sessions", {chat["session"]: "Chat 1"})
+            if chat.pop("recall", True) is False:
+                chat["history_turns"] = 0
+            if chat.get("provider") not in self.providers:
+                self.switch(chat, agent["provider"])
+            info = self.providers[chat["provider"]]
+            for key in ("model", "effort", "profile"):
+                if chat.get(key) not in ui.options(info, key):
                     chat.pop(key, None)
+            if "profile" in agent:
+                chat["profile"] = agent["profile"]
+            if chat.get("history_turns") is not None:
+                chat["history_turns"] = min(chat["history_turns"], info["turns"]["max"])
+
+    def switch(self, chat, provider):
+        if chat.get("provider") != provider:
+            chat["provider"] = provider
+            for key in ("model", "effort", "profile"):
+                chat.pop(key, None)
+            if "profile" in self.agent:
+                chat["profile"] = self.agent["profile"]
+
+    @staticmethod
+    def new_session(chat):
+        sessions = chat.setdefault("sessions", {})
+        number = len(sessions) + 1
+        while f"Chat {number}" in sessions.values():
+            number += 1
+        chat["session"] = "tg-" + ui.nonce()
+        sessions[chat["session"]] = f"Chat {number}"
 
     def save(self):
         self.path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -76,8 +108,10 @@ class Bot:
         if (peer.get("type") != "private" or type(cid) is not int or cid not in self.allowed
                 or type(sender.get("id")) is not int or sender["id"] != cid or sender.get("is_bot")):
             return
-        chat = self.state.setdefault(str(cid), {"session": "tg-" + ui.nonce()})
-        chat["provider"] = self.agent["provider"]
+        chat = self.state.setdefault(str(cid), {})
+        if not chat:
+            self.switch(chat, self.agent["provider"])
+            self.new_session(chat)
         try:
             if query:
                 return self.tap(cid, chat, query)
@@ -88,7 +122,10 @@ class Bot:
             if uid in chat.get("recent", []):
                 return
             key = ui.command(text)
-            if key and key != "recall":
+            args = text.split(maxsplit=1)
+            if key == "cli" and len(args) == 2:
+                key = "cli:" + args[1].strip().lower()
+            if key and key not in ("recall", "rename") and not key.startswith("cli:"):
                 return self.control(cid, chat, key)
             if cid in self.active:
                 return self.send(cid, BUSY)
@@ -96,57 +133,82 @@ class Bot:
             # Checkpoint before admission. Re-delivery must not reissue shell
             # commands, even after losing the service's in-memory job registry.
             chat["recent"] = (chat.get("recent", []) + [uid])[-100:]
-            if key == "recall":
-                chat["recall"] = chat.get("recall") is False
-                self.save()
-                notice = ("Using service history settings again." if chat["recall"] else
-                          "Prior messages won’t be included. New exchanges are still saved.")
-                return self.send(cid, notice, ui.keyboard(self.info, chat))
+            if key:
+                if key == "recall":
+                    chat["history_turns"] = None if chat.get("history_turns") == 0 else 0
+                elif key == "rename":
+                    name = args[1].strip() if len(args) == 2 else ""
+                    if not (1 <= len(name) <= 48 and name.isprintable()):
+                        return self.send(cid, "Use /rename Name with up to 48 characters.")
+                    if any(label == name and sid != chat["session"] for sid, label in chat["sessions"].items()):
+                        return self.send(cid, "That name is already in use.")
+                    chat["sessions"][chat["session"]] = name
+                else:
+                    provider = key.partition(":")[2]
+                    if provider not in self.providers:
+                        return self.send(cid, "CLI unavailable.", ui.keyboard(self.providers, chat))
+                    self.switch(chat, provider)
             self.save()
-            turn = dict(self.agent, prompt=text, conversation_id=chat["session"])
-            for name in ("model", "effort"):
-                if chat.get(name):
+            if key:
+                return self.control(cid, chat, "status")
+            turn = dict(self.agent, provider=chat["provider"], prompt=text, conversation_id=chat["session"])
+            for name in ("model", "effort", "profile", "history_turns"):
+                if chat.get(name) is not None:
                     turn[name] = chat[name]
-            if chat.get("recall") is False:
-                turn["history_turns"] = 0
             task = self.active[cid] = Task()
             worker = threading.Thread(target=self.execute, args=(cid, task, turn, uid), daemon=True)
             worker.start()
-        except (OSError, TelegramError, Problem):
+        except (OSError, HTTPException, TelegramError, Problem, ValueError):
             with suppress(TelegramError):
                 self.send(cid, "Action failed. Check /status.")
 
     def control(self, cid, chat, key, page=0):
-        display = ui.settings(self.info, chat)
+        info = self.providers[chat["provider"]]
+        display = ui.settings(info, chat)
         if key == "cancel":
             task = self.active.get(cid)
             if not task:
                 return self.send(cid, "No active run.")
             return self.cancel(task)
         if key == "usage":
-            for part in chunks(self.usage.get(cid, "No runs in this chat since startup.")):
+            last, totals = self.usage.get((cid, chat["session"]), ("No runs in this session since startup.", {}))
+            lines = [last]
+            for provider, counters in totals.items():
+                lines.append(f"\n{provider} · session token counts since startup")
+                lines.extend(f"{k}: {v}" for k, v in counters.items())
+            for part in chunks("\n".join(lines)):
                 self.send(cid, part)
             return
-        if key == "status":
+        if key in ("status", "settings"):
             activity = "Working" if cid in self.active else "Idle"
-            text = (f"{self.agent['provider']} · {activity}\nModel · {display['model']}\n"
-                    f"Effort · {display['effort']}\nRecall · {display['recall']}")
-        elif key in ("new", "model", "effort"):
+            text = (f"{ui.CLIS[chat['provider']]} · {activity}\nSession · {chat['sessions'][chat['session']]}\n"
+                    f"Model · {display['model']}\nEffort · {display['effort']}\nMemory · {display['memory']}\n"
+                    f"Profile · {chat.get('profile') or 'Default'}\nUnattended execution · {self.permissions}")
+            if key == "settings":
+                text += "\nChange command permissions at the service. Telegram cannot approve CLI prompts."
+                if info.get("profiles") and "profile" not in self.agent:
+                    text += "\nUse /profile to choose a tuning profile."
+        elif key in ("new", "model", "effort", "profile", "cli", "memory", "sessions", "delete"):
             if cid in self.active:
                 return self.send(cid, BUSY)
             self.menus.pop(cid, None)
-            if key == "new" or ui.options(self.info, key):
-                menu = ui.picker(key, self.info, chat, page)
+            if key == "profile" and "profile" in self.agent:
+                text = "Profile fixed by the operator."
+            elif key in ("model", "effort", "profile") and not ui.options(info, key):
+                text = ("Local model fixed by the service · " + display["model"]
+                        if key == "model" and info["model"].get("fixed")
+                        else "No alternative choices configured.")
+            else:
+                menu = ui.picker(key, info, chat, page, providers=self.providers)
                 sent = self.send(cid, menu["text"], menu["markup"])
                 self.menus[cid] = dict(menu, message_id=sent["message_id"])
                 return
-            text = ("Local model fixed by the service · " + display["model"]
-                    if key == "model" and self.info["model"].get("fixed")
-                    else "No alternative choices configured.")
         else:
-            text = (f"Connected to {self.agent['provider']}. Send a message to get started.\n"
-                    "Use the keyboard to change settings or start a new chat. Tap Stop or send /cancel during a run.")
-        self.send(cid, text, ui.keyboard(self.info, chat))
+            text = (f"Connected to {chat['provider']}. Send a message to get started.\n"
+                    "Switch CLI to stay in this conversation. Memory controls how many exchanges it sees. "
+                    "Off still saves replies. Open Sessions to resume earlier chats. Use /rename Name to label one.\n"
+                    "Tap Stop or send /cancel during a run. See /settings for permissions.")
+        self.send(cid, text, ui.keyboard(self.providers, chat))
 
     def tap(self, cid, chat, query):
         def answer(text=""):
@@ -169,16 +231,32 @@ class Bot:
         answer()
         closed = "Cancelled." if action.get("dismiss") else menu["text"]
         if action.get("reset"):
-            chat["session"] = "tg-" + ui.nonce()
-            self.usage.pop(cid, None)
+            self.new_session(chat)
             closed = "New conversation started."
+        elif action.get("delete"):
+            sid = chat["session"]
+            self.client.forget(sid)
+            del chat["sessions"][sid]
+            self.usage.pop((cid, sid), None)
+            self.new_session(chat)
+            closed = "Conversation deleted. Started a fresh chat."
         elif "value" in action:
-            chat[menu["field"]] = action["value"]
+            field, value = menu["field"], action["value"]
+            if field == "cli":
+                self.switch(chat, value)
+            elif field == "sessions":
+                chat["session"] = value
+            else:
+                chat["history_turns" if field == "memory" else field] = value
             closed += " ✓"
-        if "value" in action or action.get("reset"):
+        if "value" in action or action.get("reset") or action.get("delete"):
             self.save()
         with suppress(TelegramError):
             self.send(cid, closed, edit=mid)
+        if action.get("open") == "rename":
+            return self.send(cid, "Type /rename followed by a name, for example /rename Research.")
+        if "open" in action:
+            return self.control(cid, chat, action["open"])
         if "page" in action:
             return self.control(cid, chat, menu["field"], action["page"])
         if not action.get("dismiss"):
@@ -208,7 +286,7 @@ class Bot:
                     task.run_id = self.client.submit(turn, f"{turn['conversation_id']}-{uid}")
                     if task.cancelled.is_set():
                         self.cancel(task)
-                    final = self.stream(cid, task, buttons)
+                    final = self.stream(cid, task, buttons, turn)
                 except Problem as exc:
                     final = UNCERTAIN if task.run_id else "Request rejected · " + exc.code
                 except Exception:
@@ -229,13 +307,27 @@ class Bot:
             self.active.pop(cid, None)
             task.done.set()
 
-    def stream(self, cid, task, buttons):
+    def record_usage(self, cid, turn, event):
+        # The polling thread may read /usage while this worker publishes a
+        # result. Keep the prior snapshot intact until all counters are ready.
+        key = (cid, turn["conversation_id"])
+        provider = turn["provider"]
+        totals = self.usage.get(key, ("", {}))[1].copy()
+        counts = totals.get(provider, {}).copy()
+        for name, value in ui.counters(event).items():
+            if name.lower().endswith("tokens"):
+                counts[name] = counts.get(name, 0) + value
+        if counts:
+            totals[provider] = counts
+        self.usage[key] = (provider + " · " + ui.usage_text(event), totals)
+
+    def stream(self, cid, task, buttons, turn):
         draft = last = ""
         next_edit = 0
         for event in self.client.events(task.run_id):
             kind = event["type"]
             if kind in TERMINALS:
-                self.usage[cid] = ui.usage_text(event)
+                self.record_usage(cid, turn, event)
                 if kind == "run.completed":
                     return event["response"] or "Completed without text."
                 if kind == "run.cancelled":
