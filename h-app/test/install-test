@@ -29,22 +29,6 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 case "$url" in
-    https://raw.githubusercontent.com/test/fork/topic/telegram/*)
-        path=${url#https://raw.githubusercontent.com/test/fork/topic/telegram/}
-        cp "$TEST_ROOT/$path" "$output"; exit 0 ;;
-    https://mirror.invalid/ref/h-app/*|https://mirror.invalid/ref/sdk/*|https://mirror.invalid/ref/examples/*)
-        path=${url#https://mirror.invalid/ref/}
-        cp "$TEST_ROOT/$path" "$output"; exit 0 ;;
-    https://example.invalid/examples/telegram/*.mjs|https://example.invalid/sdk/*.json|https://example.invalid/sdk/src/*.ts)
-        path=${url#https://example.invalid/}
-        if [ "$path" = "${TEST_BAD_FILE:-}" ]; then
-            echo '<html>wrong download</html>' >"$output"
-        else
-            cp "$TEST_ROOT/$path" "$output"
-        fi
-        exit 0 ;;
-esac
-case "$url" in
     https://example.invalid/h-agent)
         body='echo installed-test-agent' ;;
     https://example.invalid/seedAccount|https://example.invalid/h-agent-tuning.sh)
@@ -85,44 +69,8 @@ printf '#!/usr/bin/env bash\n%s\n' "$body" >"$output"
 EOF
 chmod +x "$tmp/bin/curl"
 
-check_telegram() {
-    local dir=$1/h_agent/telegram file
-    for file in "$root"/examples/telegram/*.mjs "$root"/sdk/{package,package-lock,tsconfig}.json "$root"/sdk/src/*.ts; do
-        cmp "$file" "$dir/${file#"$root"/}"
-    done
-    test ! -e "$dir/sdk/node_modules"
-    test ! -e "$dir/sdk/dist"
-    test ! -e "$dir/sdk/test"
-    test ! -e "$dir/examples/telegram/test"
-}
-
-# Verify the same source-only payload with Make, a versioned fork, and both
-# nested and flat custom mirrors. None of these paths should invoke npm.
-make -s -C "$root" install PREFIX=/opt/h-agent DESTDIR="$tmp/make"
-check_telegram "$tmp/make/opt/h-agent/bin"
-keep=$tmp/make/opt/h-agent/bin/h_agent/telegram/sdk/keep
-touch "$keep"
-make -s -C "$root" uninstall PREFIX=/opt/h-agent DESTDIR="$tmp/make" 2>/dev/null
-test "$(find "$tmp/make" -type f)" = "$keep"
-for mirror in '' https://mirror.invalid/ref/h-app/h-agent; do
-    PATH="$tmp/bin:/usr/bin:/bin" PREFIX=/opt/h-agent DESTDIR="$tmp/pin" H_AGENT_INSTALL_URL="$mirror" \
-        H_AGENT_REPOSITORY=test/fork H_AGENT_VERSION=topic/telegram "$root/install.sh" >/dev/null
-    check_telegram "$tmp/pin/opt/h-agent/bin"
-    rm -rf "$tmp/pin"
-done
-for bad in examples/telegram/bot.mjs sdk/package-lock.json sdk/src/index.ts; do
-    if PATH="$tmp/bin:/usr/bin:/bin" PREFIX=/opt/h-agent DESTDIR="$tmp/bad" TEST_BAD_FILE="$bad" \
-        H_AGENT_INSTALL_URL=https://example.invalid/h-agent "$root/install.sh" >"$tmp/error" 2>&1; then
-        echo "not ok - accepted corrupt $bad" >&2
-        exit 1
-    fi
-    grep -Fq "unexpected download for $bad" "$tmp/error"
-    test ! -e "$tmp/bad/opt/h-agent/bin/h-agent"
-done
-
 output=$(PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/home" SHELL=/bin/zsh \
     H_AGENT_INSTALL_URL=https://example.invalid/h-agent "$root/install.sh")
-check_telegram "$tmp/home/.local/bin"
 test -x "$tmp/home/.local/bin/h-agent"
 test "$("$tmp/home/.local/bin/h-agent")" = installed-test-agent
 test -x "$tmp/home/.local/bin/seedAccount"

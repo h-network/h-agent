@@ -53,7 +53,7 @@ class TelegramSetupTests(unittest.TestCase):
         with patch("builtins.input", side_effect=["y", ""]), self.assertRaises(ValueError):
             telegram.inference_url("")
 
-    def test_setup_checks_runtime_before_prompting_for_secrets(self):
+    def test_setup_checks_for_vendor_before_prompting_for_secrets(self):
         with patch("h_agent.telegram.read_config", return_value={}), \
                 patch("h_agent.telegram.shutil.which", return_value=None), \
                 patch("h_agent.telegram.setup") as prompts, \

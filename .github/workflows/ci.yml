@@ -47,6 +47,10 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/contract"
           "$RUNNER_TEMP/contract/bin/pip" install openapi-spec-validator==0.9.0
           "$RUNNER_TEMP/contract/bin/python" -B api/v1/test_contract.py
+      - name: Exercise the Python Telegram client against installed h-agent
+        run: |
+          python3 -B examples/telegram/test/managed.py
+          python3 -B examples/telegram/test/installed.py
       - name: Test the optional loopback demo host
         run: python3 -B -m unittest discover -s examples/web
 
@@ -66,12 +70,6 @@ jobs:
         run: |
           npm ci
           npm test
-      - name: Test the Telegram client and its installed service integration
-        working-directory: examples/telegram
-        run: |
-          node --test test/*.test.mjs
-          python3 -B test/installed.py
-          python3 -B test/managed.py
       - name: Exercise Chromium, Node and the example against an installed service
         run: |
           npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright-core@1.55.0

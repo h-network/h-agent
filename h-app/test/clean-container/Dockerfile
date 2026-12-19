@@ -8,9 +8,6 @@ RUN apt-get update \
  && useradd --create-home tester
 COPY Makefile /src/
 COPY h-app /src/h-app
-COPY examples/telegram/*.mjs /src/examples/telegram/
-COPY sdk/package.json sdk/package-lock.json sdk/tsconfig.json /src/sdk/
-COPY sdk/src/*.ts /src/sdk/src/
 RUN chown -R tester /src
 USER tester
 ENV H_AGENT_CHECKOUT=/src

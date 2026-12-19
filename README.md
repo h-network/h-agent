@@ -245,7 +245,7 @@ It defaults to `AGENT_SKIP_PERMISSIONS=0`.
 ### Talk to one agent from Telegram
 
 The optional [Telegram client](examples/telegram/README.md) connects private
-chats to one provider and workspace through the SDK. Watch replies arrive,
+chats to one provider and workspace through the REST API. Watch replies arrive,
 stop a run, change model or effort, and switch recall on or off. Each approved
 chat has its own conversation. No public webhook required.
 
@@ -254,7 +254,7 @@ h-agent telegram setup    # Enter the BotFather token and your private chat ID
 h-agent telegram          # Start the bot and its local service together
 ```
 
-Telegram requires Node.js 22+, npm and Python 3.10+. Use a dedicated account
+The bot uses Python 3.10+ and its standard library. Use a dedicated account
 and workspace. Approved users can ask the agent to execute shell commands.
 
 <details>

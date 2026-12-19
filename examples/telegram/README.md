@@ -6,7 +6,9 @@ approved private chat gets its own persistent h-agent conversation.
 
 ## Quick start
 
-Install h-agent, your chosen vendor CLI, Python 3.10+, Node.js 22+ and npm.
+Install h-agent, your chosen vendor CLI and Python 3.10+. The Telegram
+client uses only the Python standard library. It requires no Node.js, npm,
+pip packages, Redis or public webhook.
 Use a dedicated account with a restricted workspace. Anyone you approve can
 ask the agent to run commands. The working directory alone provides no
 filesystem isolation. Telegram receives your messages even with local inference.
@@ -36,11 +38,11 @@ a key. On a rerun, **[Y/n]** keeps local inference enabled by default.
 Press Enter again to keep the saved URL or answer **n** at the inference
 question to switch back to your CLI login.
 
-The first setup builds the [SDK](../../sdk/README.md) with the pinned
-TypeScript compiler in a private cache. The build needs npm registry access
-or a populated npm cache. Later starts reuse it until the sources change.
-You can also run `./h-app/h-agent telegram setup` and
-`./h-app/h-agent telegram` directly from a checkout.
+After upgrading from the earlier Node-based client, keep your existing
+settings, bot state and service home. Start with `h-agent telegram` if setup
+already completed. Otherwise run `h-agent telegram setup` first. The client
+reads the existing conversation identifiers directly and skips any SDK build.
+In a source checkout, use `./h-app/h-agent` in place of `h-agent`.
 
 ## Keyboard
 
@@ -98,18 +100,16 @@ tool output. The assistant's answer can still include sensitive information.
 ## Advanced setup with a separate service
 
 For an [existing service](../../docs/middleware.md#start-the-service),
-build the SDK in a checkout and start the standalone client under a separate
-account. It reads environment variables directly and ignores the setup file.
-Supply `TELEGRAM_BOT_TOKEN` and the service bearer `H_AGENT_TOKEN` through
-a secret manager. Keep both out of the service's launch environment.
+run the client under a separate account with `--external`. This mode reads
+environment variables directly and ignores the setup file. Supply
+`TELEGRAM_BOT_TOKEN` and the service bearer `H_AGENT_TOKEN` through a
+secret manager. Keep both out of the service's launch environment.
 
 ```sh
-npm --prefix sdk ci
-npm --prefix sdk run build
 export TELEGRAM_ALLOWED_CHAT_IDS=123456789
 export H_AGENT_PROVIDER=claude
 export H_AGENT_URL=http://127.0.0.1:8765
-./examples/telegram/h-agent-telegram.mjs
+h-agent telegram --external
 ```
 
 Use a trusted HTTPS reverse proxy for remote access. Optional
@@ -117,17 +117,13 @@ Use a trusted HTTPS reverse proxy for remote access. Optional
 [granted by the service](../../docs/service-policy.md). Restart after
 changing grants or service capabilities.
 
-Custom installer mirrors must include `sdk/` and `examples/telegram/` beside
-`h-app/` (or beside the launcher for a flat mirror).
-
 ## Verify from the repository root
 
-After building the SDK, run the offline suite. The installed test uses GNU
-Make, the actual HTTP service and SDK, disposable vendor CLIs and a simulated
-Telegram transport. No bot token is required.
+The offline tests use Python, GNU Make, the actual HTTP service, disposable
+vendor CLIs and a simulated Telegram transport. No bot token is required.
 
 ```sh
-node --test examples/telegram/test/*.test.mjs
+PYTHONPATH=h-app python3 -B -m unittest discover -s h-app/test -p 'test_telegram*.py'
 python3 -B examples/telegram/test/installed.py
 python3 -B examples/telegram/test/managed.py
 ```

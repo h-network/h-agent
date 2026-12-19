@@ -3,7 +3,8 @@
 
 import argparse
 import getpass
-import hashlib
+from contextlib import contextmanager
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -21,10 +22,13 @@ from . import history, profiles
 from .runner import LAUNCHER, PROVIDERS
 from .policy import Policy
 from .server import Server, credentials
+from .jobs import Problem
+from .telegram_api import Telegram, TelegramError, poll
+from .telegram_bot import Bot
+from .telegram_client import Client
 
 KEYS = ("TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_CHAT_IDS", "H_AGENT_PROVIDER",
         "AGENT_PROVIDER_URL", "AGENT_PROVIDER_MODEL", "WORKSPACE")
-ENTRY = Path("examples/telegram/h-agent-telegram.mjs")
 
 
 def config_path():
@@ -58,14 +62,19 @@ def save_config(path, data):
         staged.replace(path)
 
 
-def validate(data):
-    if data.keys() != set(KEYS) or any(not v.isprintable() for v in data.values()):
-        raise ValueError("Incomplete or invalid settings. Run h-agent telegram setup.")
+def allowed_chats(data):
     if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", data["TELEGRAM_BOT_TOKEN"]):
         raise ValueError("Enter the bot token from @BotFather.")
     ids = data["TELEGRAM_ALLOWED_CHAT_IDS"].split(",")
     if not all(re.fullmatch(r"[1-9][0-9]{0,15}", x) and int(x) < 2**53 for x in ids):
         raise ValueError("Enter positive numeric private chat IDs separated by commas.")
+    return {int(x) for x in ids}
+
+
+def validate(data):
+    if data.keys() != set(KEYS) or any(not v.isprintable() for v in data.values()):
+        raise ValueError("Incomplete or invalid settings. Run h-agent telegram setup.")
+    allowed_chats(data)
     provider = data["H_AGENT_PROVIDER"]
     if provider not in PROVIDERS or not shutil.which(provider):
         raise ValueError("Choose an installed CLI (claude, codex, agy or grok).")
@@ -138,46 +147,8 @@ def setup(old):
     return data
 
 
-def prepare_client():
-    # Build from the installed, locked SDK sources in a private staging tree.
-    # This also works for read-only system installs. Ordinary CLI users need
-    # neither Node nor npm, and repeat starts need no package download.
-    version_check = "process.exit(Number(process.versions.node.split('.')[0]) >= 22 ? 0 : 1)"
-    if not shutil.which("node") or subprocess.run(["node", "-e", version_check]).returncode:
-        raise ValueError("Install Node.js 22 or newer and npm to use Telegram.")
-    root = Path(__file__).parent / "telegram"
-    if not root.is_dir():
-        root = LAUNCHER.parents[1]  # source checkout
-    files = [*root.glob("examples/telegram/*.mjs"), *root.glob("sdk/src/*.ts"),
-             *(root / "sdk" / name for name in ("package.json", "package-lock.json", "tsconfig.json"))]
-    digest = hashlib.sha256()
-    for path in sorted(files):
-        digest.update(str(path.relative_to(root)).encode())
-        digest.update(path.read_bytes())
-    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "h-agent/telegram"
-    dest = cache / digest.hexdigest()
-    if (dest / ENTRY).is_file() and (dest / "sdk/dist/index.js").is_file():
-        return dest / ENTRY
-    if not shutil.which("npm"):
-        raise ValueError("Install npm to build the Telegram client.")
-    print("Preparing the Telegram client…", flush=True)
-    cache.mkdir(parents=True, mode=0o700, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=cache) as tmp:
-        stage = Path(tmp) / "build"
-        for path in files:
-            target = stage / path.relative_to(root)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(path, target)
-        sdk = stage / "sdk"
-        for cmd in (["npm", "ci", "--include=dev", "--no-audit", "--no-fund", "--ignore-scripts"],
-                    ["node", "node_modules/typescript/bin/tsc", "-p", "tsconfig.json"]):
-            subprocess.run(cmd, check=True, cwd=sdk)
-        shutil.rmtree(sdk / "node_modules")
-        stage.rename(dest)
-    return dest / ENTRY
-
-
-def run(data, entry):
+@contextmanager
+def managed(data):
     workspace = data["WORKSPACE"]
     if not Path(workspace).is_dir():
         raise ValueError("Workspace missing. Run h-agent telegram setup.")
@@ -190,45 +161,66 @@ def run(data, entry):
     history.Limits.resolve(os.environ, {}, service=True, profile=profiles.selected(os.environ))
     token = secrets.token_hex(32)
     callers = credentials(json.dumps({token: "telegram"}))
-    # Bind before starting Node. Only the bot gets either token, and the OS
-    # selects an unused loopback port without a check-then-bind race.
     with Server(0, callers, workspace, Policy.load()) as server:
-        env = {k: v for k, v in os.environ.items() if k in (
-            "PATH", "HOME", "LANG", "XDG_STATE_HOME", "NODE_OPTIONS", "NODE_EXTRA_CA_CERTS")}
-        env.update({k: data[k] for k in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_CHAT_IDS", "H_AGENT_PROVIDER")})
-        env.update(H_AGENT_URL=f"http://127.0.0.1:{server.server_port}", H_AGENT_TOKEN=token)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            with subprocess.Popen(["node", entry], env=env, start_new_session=True) as child:
-                print(f"Telegram · {data['H_AGENT_PROVIDER']} · {workspace} · Ctrl+C to stop", flush=True)
-                try:
-                    return child.wait()
-                except KeyboardInterrupt:
-                    child.terminate()
-                    try:
-                        child.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        child.kill()
-                    return 0
+            yield Client(f"http://127.0.0.1:{server.server_port}", token)
         finally:
             server.shutdown()
             thread.join()
+
+
+def run(client, data, agent):
+    allowed = allowed_chats(data)
+    info = client.capabilities().get(agent["provider"])
+    if not info or not info["available"]:
+        raise ValueError("Provider unavailable. Check your CLI and service settings.")
+    if "profile" in agent and not any(p["name"] == agent["profile"] for p in info["profiles"]):
+        raise ValueError("Profile unavailable. Check service grants.")
+    if "account" in agent and not any(a["name"] == agent["account"] and a["state"] == "prepared"
+                                      for a in info["accounts"]):
+        raise ValueError("Account unavailable. Check service grants.")
+    token = data["TELEGRAM_BOT_TOKEN"]
+    stop = threading.Event()
+    api = Telegram(token, stop)
+    bot = Bot(api, client, info, agent, allowed, token.split(":")[0])
+    print(f"Telegram · {agent['provider']} · {data.get('WORKSPACE', 'external service')} · Ctrl+C to stop",
+          flush=True)
+    try:
+        poll(api, bot.handle, stop)
+    finally:
+        stop.set()
+        bot.close()
 
 
 def main(argv):
     parser = argparse.ArgumentParser(prog="h-agent telegram", allow_abbrev=False,
                                      description="Run one Telegram bot with its own local h-agent service.")
     parser.add_argument("action", choices=["setup"], nargs="?", help="configure bot token, chat IDs and agent")
+    parser.add_argument("--external", action="store_true", help="use environment settings and an existing service")
     args = parser.parse_args(argv)
-    for name in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_CHAT_IDS", "H_AGENT_TOKEN", "H_AGENT_SERVE_TOKENS"):
-        os.environ.pop(name, None)
+    if args.external and args.action:
+        parser.error("--external uses environment settings and cannot be combined with setup")
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
+        if args.external:
+            data = {key: os.environ.get(key, "") for key in KEYS[:2]}
+            data["TELEGRAM_ALLOWED_CHAT_IDS"] = ",".join(x.strip() for x in data["TELEGRAM_ALLOWED_CHAT_IDS"].split(","))
+            agent = {"provider": os.environ.get("H_AGENT_PROVIDER") or "claude"}
+            for key in ("profile", "account"):
+                if value := os.environ.get("H_AGENT_" + key.upper()):
+                    agent[key] = value
+            client = Client(os.environ.get("H_AGENT_URL") or "http://127.0.0.1:8765", os.environ.get("H_AGENT_TOKEN"))
+            run(client, data, agent)
+            return 0
+        for name in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_CHAT_IDS", "H_AGENT_TOKEN", "H_AGENT_SERVE_TOKENS"):
+            os.environ.pop(name, None)
         path = config_path()
         data = read_config(path)
         if args.action == "setup":
-            prepare_client()
+            if not any(map(shutil.which, PROVIDERS)):
+                raise ValueError("Install a vendor CLI first (claude, codex, agy or grok).")
             data = setup(data)
             save_config(path, data)
             print(f"Saved {path}. Start with h-agent telegram")
@@ -236,9 +228,17 @@ def main(argv):
         if not data:
             raise ValueError("Run h-agent telegram setup first.")
         validate(data)
-        return run(data, prepare_client())
-    except (KeyboardInterrupt, EOFError):
+        with managed(data) as client:
+            run(client, data, {"provider": data["H_AGENT_PROVIDER"]})
+        return 0
+    except KeyboardInterrupt:
+        return 130 if args.action else 0
+    except EOFError:
         return 130
+    except TelegramError:
+        print("telegram: check the bot token, webhook and competing pollers.", file=sys.stderr)
+    except (HTTPException, Problem):
+        print("telegram: check service access and grants.", file=sys.stderr)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"telegram: {error}", file=sys.stderr)
-        return 1
+    return 1

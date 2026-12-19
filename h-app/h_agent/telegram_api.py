@@ -1,0 +1,131 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+"""Telegram Bot API transport. The bot token appears only in the HTTPS path."""
+
+from contextlib import closing
+from http.client import HTTPException, HTTPSConnection
+import json
+import sys
+
+
+COMMANDS = {
+    "start": "Show the keyboard", "status": "Show the current agent and settings",
+    "model": "Choose a model", "effort": "Choose reasoning effort", "recall": "Toggle prior context",
+    "usage": "Show last run’s token counts", "new": "Start a fresh conversation", "cancel": "Stop this run",
+}
+
+
+class TelegramError(Exception):
+    def __init__(self, code=None, retry=None):
+        super().__init__("Telegram request failed")
+        self.code = code
+        self.retry = retry
+
+
+class Telegram:
+    def __init__(self, token, stop):
+        self._token = token
+        self._stop = stop
+
+    def _request(self, method, body):
+        code = retry = None
+        try:
+            # One connection per call so background edits can run during long
+            # polling. HTTPSConnection verifies TLS and never follows redirects.
+            timeout = 35 if method == "getUpdates" else 10
+            with closing(HTTPSConnection("api.telegram.org", timeout=timeout)) as conn:
+                conn.request("POST", f"/bot{self._token}/{method}", json.dumps(body).encode(),
+                             {"Content-Type": "application/json"})
+                response = conn.getresponse()
+                code = response.status
+                data = json.loads(response.read())
+            if isinstance(data, dict):
+                if code == 200 and data.get("ok") is True:
+                    result = data.get("result")
+                    if isinstance(result, (dict, list)):
+                        return result
+                    if result is True:  # e.g. setMyCommands, answerCallbackQuery
+                        return {}
+                if type(data.get("error_code")) is int and 400 <= data["error_code"] <= 599:
+                    code = data["error_code"]
+                description = data.get("description")
+                if (method == "editMessageText" and code == 400 and isinstance(description, str)
+                        and "message is not modified" in description.lower()):
+                    # The last streamed draft can already match the final answer.
+                    return {}
+                params = data.get("parameters")
+                if code == 429 and isinstance(params, dict):
+                    delay = params.get("retry_after")
+                    if type(delay) is int and delay > 0:
+                        retry = delay
+        except (HTTPException, OSError, ValueError, TypeError, RecursionError):
+            pass
+        # Raise outside the handler. Neither a URL from a network exception nor
+        # a response description should be recoverable from the error chain.
+        raise TelegramError(code, retry)
+
+    def __call__(self, method, body):
+        try:
+            return self._request(method, body)
+        except TelegramError as error:
+            # Only explicit flood-control rejections are safe to replay. A
+            # network failure can mean Telegram already delivered the message.
+            if (method not in ("sendMessage", "editMessageText") or not error.retry
+                    or error.retry > 60 or self._stop.wait(error.retry)):
+                raise
+        return self._request(method, body)
+
+
+def poll(api, handle, stop):
+    """Advance the offset only after dispatch. The handler starts runs in the background."""
+    registered = False
+    offset = 0
+    while not stop.is_set():
+        try:
+            if not registered:
+                api("setMyCommands", {
+                    "scope": {"type": "all_private_chats"},
+                    "commands": [{"command": key, "description": desc} for key, desc in COMMANDS.items()],
+                })
+                registered = True
+                if stop.is_set():
+                    break
+            updates = api("getUpdates", {"offset": offset, "timeout": 25,
+                                         "allowed_updates": ["message", "callback_query"]})
+            if not isinstance(updates, list) or not all(
+                    isinstance(u, dict) and type(u.get("update_id")) is int for u in updates):
+                raise TelegramError()
+        except TelegramError as error:
+            if stop.is_set():
+                break
+            if error.code in (400, 401, 403, 404, 409):
+                raise
+            print("Telegram poll failed. Retrying.", file=sys.stderr)
+            stop.wait(min(error.retry or 3, 86400))
+            continue
+        for update in updates:
+            if stop.is_set():
+                break
+            if update["update_id"] < offset:
+                continue
+            handle(update)
+            offset = update["update_id"] + 1
+
+
+def chunks(text):
+    """Keep each part below Telegram's limit even when counted as UTF-16."""
+    start = 0
+    while start < len(text):
+        end = start
+        units = split = 0
+        while end < len(text):
+            char = text[end]
+            units += 2 if ord(char) > 0xffff else 1
+            if units > 4000:
+                break
+            end += 1
+            if char == "\n" and units >= 2000:
+                split = end
+        if end < len(text) and split:
+            end = split
+        yield text[start:end]
+        start = end
