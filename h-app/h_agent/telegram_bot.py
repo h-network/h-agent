@@ -27,10 +27,16 @@ class Task:
     button: str = field(default_factory=lambda: "stop:" + ui.nonce())
     voice_text: str | None = None
     message_id: int | None = None
+    prompt_message_id: int | None = None
     run_id: str | None = None
     bubble: LiveBubble | None = None
     cancelled: threading.Event = field(default_factory=threading.Event)
     done: threading.Event = field(default_factory=threading.Event)
+
+    def owns_message(self, message_id):
+        if self.bubble is not None:
+            return self.bubble.owns_message(message_id)
+        return self.message_id is not None and self.message_id == message_id
 
 
 class Bot:
@@ -186,7 +192,10 @@ class Bot:
             for name in ("model", "effort", "profile", "history_turns"):
                 if chat.get(name) is not None:
                     turn[name] = chat[name]
-            task = self.active[cid] = Task()
+            prompt_mid = message.get("message_id")
+            if type(prompt_mid) is not int or prompt_mid <= 0:
+                prompt_mid = None
+            task = self.active[cid] = Task(prompt_message_id=prompt_mid)
             worker = threading.Thread(target=self.execute, args=(cid, task, turn, uid), daemon=True)
             worker.start()
         except (OSError, HTTPException, TelegramError, Problem, ValueError):
@@ -258,7 +267,7 @@ class Bot:
         mid = query["message"].get("message_id")
         data = query.get("data", "")
         task = self.active.get(cid)
-        if task and mid and task.message_id == mid and data == task.button:
+        if task and mid and task.owns_message(mid) and data == task.button:
             self.cancel(task)
             return answer("Stopping…")
         menu = self.menus.get(cid)
@@ -328,18 +337,20 @@ class Bot:
                 self.send(cid, "⏹ Stopped.")
                 return
             task.message_id = bubble.start()
-            final = "⏹ Stopped."
+            final, outcome, has_output = "⏹ Stopped.", "cancelled", False
             if not task.cancelled.is_set():
                 try:
                     task.run_id = self.client.submit(turn, f"{turn['conversation_id']}-{uid}")
+                    bubble.react_received(task.prompt_message_id)
                     if task.cancelled.is_set():
                         self.cancel(task)
-                    final = self.stream(cid, task, bubble, turn)
+                    final, outcome, has_output = self.stream(cid, task, bubble, turn)
                 except Problem as exc:
                     final = UNCERTAIN if task.run_id else "Request rejected · " + exc.code
+                    outcome, has_output = ("uncertain" if task.run_id else "failed"), False
                 except Exception:
-                    final = UNCERTAIN
-            bubble.finish(final)
+                    final, outcome, has_output = UNCERTAIN, "uncertain", False
+            bubble.finish(final, outcome=outcome, has_output=has_output)
             if task.voice_text and not task.cancelled.is_set():
                 with suppress(TelegramError):
                     self.api("sendChatAction", {"chat_id": cid, "action": "record_voice"})
@@ -382,13 +393,13 @@ class Bot:
                     if isinstance(response, str) and response.strip():
                         if self.voice and self.state.get(str(cid), {}).get("voice", True):
                             task.voice_text = response
-                        return response
-                    return "Completed without text."
+                        return response, "completed", True
+                    return "Completed without text.", "completed", False
                 if kind == "run.cancelled":
-                    return bubble.cancelled_text()
+                    return bubble.cancelled_text(), "cancelled", False
                 response = event.get("response")
                 if event["error"]["code"] == "storage_failed" and isinstance(response, str) and response.strip():
-                    return "Could not save this exchange.\n\n" + response
-                return "Run failed · " + event["error"]["code"]
+                    return "Could not save this exchange.\n\n" + response, "failed", True
+                return "Run failed · " + event["error"]["code"], "failed", False
             bubble.on_event(event)
-        return UNCERTAIN
+        return UNCERTAIN, "uncertain", False

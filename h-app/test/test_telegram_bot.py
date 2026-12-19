@@ -390,3 +390,97 @@ class BotTests(unittest.TestCase):
 
         self.send("/activity on", 7)
         self.assertTrue(self.bot.state["11"]["activity"])
+
+    def test_eye_receipt_reacts_only_after_admitted_submit_off_polling_thread(self):
+        from h_agent.jobs import Problem
+        from h_agent.telegram_api import TelegramError
+
+        self.send("/status")
+        self.api.reset_mock()
+
+        # Unauthorized, group, commands, sticky button, callbacks, busy, and duplicate never react.
+        self.bot.handle({"update_id": 10, "message": {"message_id": 100, "chat": {"type": "private", "id": 999},
+                                                      "from": {"id": 999}, "text": "unauth"}})
+        self.bot.handle({"update_id": 11, "message": {"message_id": 101, "chat": {"type": "group", "id": 11},
+                                                      "from": {"id": 11}, "text": "group"}})
+        self.bot.handle({"update_id": 12, "message": {"message_id": 102, "chat": self.chat,
+                                                      "from": {"id": 11}, "text": "/status"}})
+        self.bot.handle({"update_id": 13, "message": {"message_id": 103, "chat": self.chat,
+                                                      "from": {"id": 11}, "text": "🛠 Activity · On"}})
+        self.tap("expired:0", mid=88)
+        self.bot.active[11] = Task(message_id=88, run_id="busy")
+        self.bot.handle({"update_id": 14, "message": {"message_id": 104, "chat": self.chat,
+                                                      "from": {"id": 11}, "text": "while busy"}})
+        self.bot.active.pop(11)
+        reactions = [c for c in self.api.call_args_list if c.args[0] == "setMessageReaction"]
+        self.assertEqual(reactions, [])
+
+        # Admitted prompt reacts off the polling thread after submit, even when Activity is muted.
+        polling_tid = threading.get_ident()
+        react_tids = []
+        done = threading.Event()
+        self.send("/activity off", 15)
+        self.api.reset_mock()
+
+        def tracking_api(method, body):
+            if method == "setMessageReaction":
+                react_tids.append(threading.get_ident())
+                return {}
+            return {"message_id": 88}
+
+        self.api.side_effect = tracking_api
+        self.client.submit.return_value = "run-ok"
+        self.client.events.return_value = [{"type": "run.completed", "response": "ok"}]
+
+        real_execute = self.bot.execute
+
+        def wrapped_execute(*args):
+            try:
+                return real_execute(*args)
+            finally:
+                done.set()
+
+        self.bot.execute = wrapped_execute
+        self.bot.handle({"update_id": 16, "message": {"message_id": 505, "chat": self.chat,
+                                                      "from": {"id": 11}, "text": "hello"}})
+        self.assertTrue(done.wait(timeout=2.0))
+        self.assertEqual(len(react_tids), 1)
+        self.assertNotEqual(react_tids[0], polling_tid)
+        reactions = [c.args for c in self.api.call_args_list if c.args[0] == "setMessageReaction"]
+        self.assertEqual(reactions, [(
+            "setMessageReaction",
+            {"chat_id": 11, "message_id": 505, "reaction": [{"type": "emoji", "emoji": "👀"}]},
+        )])
+        # Redelivery of update_id=16 does not resubmit or react again.
+        self.api.reset_mock()
+        self.client.submit.reset_mock()
+        self.bot.handle({"update_id": 16, "message": {"message_id": 505, "chat": self.chat,
+                                                      "from": {"id": 11}, "text": "hello"}})
+        self.client.submit.assert_not_called()
+        self.assertEqual([c for c in self.api.call_args_list if c.args[0] == "setMessageReaction"], [])
+
+        # Rejected submit never reacts.
+        self.bot.execute = real_execute
+        self.api.reset_mock()
+        self.client.submit.side_effect = Problem(429, "busy")
+        self.bot.execute(11, Task(prompt_message_id=506),
+                         {"provider": "claude", "conversation_id": "tg-test", "prompt": "hi"}, 17)
+        self.assertEqual([c for c in self.api.call_args_list if c.args[0] == "setMessageReaction"], [])
+
+        # Unavailable reactions (400) do not disrupt the run or cause double submit.
+        self.api.reset_mock()
+        self.client.submit.reset_mock()
+        self.client.submit.side_effect = None
+        self.client.submit.return_value = "run-ok2"
+        self.client.events.return_value = [{"type": "run.completed", "response": "still works"}]
+
+        def fail_reaction(method, body):
+            if method == "setMessageReaction":
+                raise TelegramError(400)
+            return {"message_id": 88}
+
+        self.api.side_effect = fail_reaction
+        self.bot.execute(11, Task(prompt_message_id=507),
+                         {"provider": "claude", "conversation_id": "tg-test", "prompt": "hi"}, 18)
+        self.client.submit.assert_called_once()
+        self.assertEqual(self.api.call_args_list[-1].args[1]["text"], "still works")

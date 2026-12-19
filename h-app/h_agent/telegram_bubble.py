@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-"""Live-updating single-agent reply bubble for Telegram runs."""
+"""Live-updating single-agent reply bubble and h-mesh-style rolling activity for Telegram runs."""
 
 from collections import deque
+from contextlib import suppress
+import html
 import threading
 import time
 
@@ -13,6 +15,12 @@ EMPTY_MARKUP = {"inline_keyboard": []}
 _NAMES = {"claude": "Claude", "codex": "Codex", "agy": "Agy", "grok": "Grok"}
 _HEAD_KEEP = MAX_UNITS + 256
 _TAIL_KEEP = MAX_UNITS + 64
+_OUTCOME_LABELS = {
+    "completed": "completed",
+    "cancelled": "stopped",
+    "failed": "failed",
+    "uncertain": "ended",
+}
 
 
 def _clean_tool(name):
@@ -24,16 +32,6 @@ def _clean_tool(name):
     if len(cleaned) > 48:
         return cleaned[:47] + "…"
     return cleaned
-
-
-def _done_label(count):
-    return "1 tool done" if count == 1 else f"{count} tools done"
-
-
-def _active_summary(names):
-    if len(names) <= 3:
-        return ", ".join(names)
-    return f"{names[0]}, {names[1]} (+{len(names) - 2} more)"
 
 
 class _BoundedText:
@@ -119,7 +117,7 @@ class _BoundedText:
 
 
 class LiveBubble:
-    """Tracks one run's thinking, tool steps, live text preview and safe final delivery."""
+    """Tracks one run's 👀 receipt, rolling h-mesh-style Activity, live preview and final reply."""
 
     def __init__(self, api, chat_id, provider, stop_data, *, show_activity=True, edit_interval=1.0,
                  typing_interval=4.5, max_tool_lines=MAX_TOOL_LINES, monotonic=time.monotonic):
@@ -136,14 +134,18 @@ class LiveBubble:
         self._cond = threading.Condition()
         self._io_lock = threading.Lock()
         self.message_id = None
-        self._last_text = ""
-        self._has_markup = False
+        self.answer_message_id = None
+        self._stop_message_id = None
         self._markup_clear_attempted = False
+        self._last_m1_text = ""
+        self._last_m1_html = False
+        self._last_m2_text = ""
+        self._m1_edit_broken = False
+        self._m2_edit_broken = False
         self._dirty = False
         self._flushing = False
         self._stopping = False
         self._closed = False
-        self._edit_broken = False
         self._next_edit_at = 0.0
         self._next_typing_at = 0.0
         self._ticker = None
@@ -153,28 +155,46 @@ class LiveBubble:
         self._current = None
         self._prev = None
         self._segment_closed = True
-        self._tools_after_text = False
+
+    def owns_message(self, message_id):
+        if message_id is None:
+            return False
+        with self._cond:
+            return message_id in (self.message_id, self.answer_message_id)
 
     def _call(self, method, body, *, retry=True):
         if not retry and isinstance(self.api, Telegram):
             return self.api.request(method, body, retry=False)
         return self.api(method, body)
 
-    def _send(self, text, markup=None):
+    def _send(self, text, markup=None, *, retry=True):
         body = {"chat_id": self.chat_id, "text": text, "link_preview_options": {"is_disabled": True}}
         if markup is not None:
             body["reply_markup"] = markup
-        return self._call("sendMessage", body, retry=True)
+        return self._call("sendMessage", body, retry=retry)
 
-    def _edit(self, text, markup=None, *, retry=True):
+    def _edit(self, message_id, text, markup=None, *, parse_mode=None, retry=True):
         body = {
             "chat_id": self.chat_id,
-            "message_id": self.message_id,
+            "message_id": message_id,
             "text": text,
             "link_preview_options": {"is_disabled": True},
             "reply_markup": EMPTY_MARKUP if markup is None else markup,
         }
+        if parse_mode is not None:
+            body["parse_mode"] = parse_mode
         return self._call("editMessageText", body, retry=retry)
+
+    def react_received(self, prompt_message_id):
+        """Best-effort 👀 receipt on the admitted inbound prompt (off the polling thread)."""
+        if type(prompt_message_id) is not int or prompt_message_id <= 0:
+            return
+        with suppress(TelegramError):
+            self._call("setMessageReaction", {
+                "chat_id": self.chat_id,
+                "message_id": prompt_message_id,
+                "reaction": [{"type": "emoji", "emoji": "👀"}],
+            }, retry=False)
 
     def _typing(self):
         try:
@@ -188,11 +208,11 @@ class LiveBubble:
     def _clear_markup_locked(self):
         """Clear the inline Stop button once while holding _io_lock (off the polling thread)."""
         with self._cond:
-            mid = self.message_id
-            if mid is None or not self._has_markup or self._markup_clear_attempted or self._closed:
+            mid = self._stop_message_id
+            if mid is None or self._markup_clear_attempted or self._closed:
                 return
             self._markup_clear_attempted = True
-            self._has_markup = False
+            self._stop_message_id = None
         try:
             self._call("editMessageReplyMarkup", {
                 "chat_id": self.chat_id,
@@ -200,21 +220,22 @@ class LiveBubble:
                 "reply_markup": EMPTY_MARKUP,
             }, retry=False)
         except TelegramError:
-            # Keep _has_markup True on failure so final delivery still clears it.
+            # Restore _stop_message_id on failure so final delivery still clears it.
             with self._cond:
                 if not self._closed:
-                    self._has_markup = True
+                    self._stop_message_id = mid
 
     def start(self):
         """Send the initial thinking bubble with Stop and start the background ticker."""
         self._typing()
-        initial = self._render()
-        sent = self._send(initial, self.buttons)
+        initial = f"⏳ {self.label} · thinking…"
+        sent = self._send(initial, self.buttons, retry=True)
         now = self._monotonic()
         with self._cond:
             self.message_id = sent["message_id"]
-            self._last_text = initial
-            self._has_markup = True
+            self._last_m1_text = initial
+            self._last_m1_html = False
+            self._stop_message_id = self.message_id
             self._next_edit_at = now
             self._next_typing_at = now + self.typing_interval if self.typing_interval > 0 else float("inf")
             stopping = self._stopping
@@ -233,52 +254,52 @@ class LiveBubble:
             return self._prev
         return None
 
-    def _render_locked(self):
-        buf = self._active_buffer()
-        if not self.show_activity:
-            if buf is None:
-                return f"⏳ {self.label} · thinking…"
-            return buf.preview(MAX_UNITS)
-
-        active = [step["name"] for step in self._steps if not step["done"]]
-        done = len(self._steps) - len(active)
-
-        if buf is None:
-            if not self._steps:
-                return f"⏳ {self.label} · thinking…"
-            if active:
-                header = f"🛠 {self.label} · running {_active_summary(active)}…"
+    def _render_activity_locked(self, *, final_outcome=None, has_output=False):
+        """Render h-mesh-style rolling Activity with rigorously escaped HTML and safe line windowing."""
+        label = html.escape(self.label)
+        items = [("✓", "💬 <i>input received</i>")]
+        has_active_tool = False
+        for step in self._steps:
+            if step["done"]:
+                glyph = "✓"
+            elif final_outcome == "completed":
+                glyph = "✓"
+            elif final_outcome == "cancelled":
+                glyph = "⏹"
+            elif final_outcome in ("failed", "uncertain"):
+                glyph = "✗"
             else:
-                header = f"⏳ {self.label} · thinking… ({_done_label(done)})"
+                glyph = "⏳"
+                has_active_tool = True
+            items.append((glyph, f"<code>{html.escape(step['name'])}</code>"))
+
+        if final_outcome is not None:
+            if has_output:
+                items.append(("✓", "✍️ <i>output produced</i>"))
+        elif self._active_buffer() is not None and not has_active_tool:
+            items.append(("⏳", "✍️ <i>writing reply…</i>"))
+
+        total = len(items)
+        step_word = "1 step" if total == 1 else f"{total} steps"
+        if final_outcome is None:
+            header = f"🛠 <b>Activity</b> (<code>{label}</code>)"
+        else:
+            status_word = _OUTCOME_LABELS.get(final_outcome, "completed")
+            header = f"🛠 <b>Activity</b> (<code>{label}</code>) · {status_word} ({step_word})"
+
+        keep = min(total, self.max_tool_lines)
+        while keep >= 1:
+            omitted = total - keep
             lines = [header]
-            total = len(self._steps)
-            omitted = max(0, total - self.max_tool_lines)
-            if omitted:
-                lines.append(f"… {omitted} earlier steps omitted …")
-            for idx, step in enumerate(self._steps[omitted:], start=omitted + 1):
-                glyph = "✓" if step["done"] else "⏳"
-                lines.append(f"{idx}. {glyph} {step['name']}")
+            if omitted > 0:
+                lines.append(f"<i>… {omitted} earlier steps omitted …</i>")
+            for idx, (glyph, desc) in enumerate(items[omitted:], start=omitted + 1):
+                lines.append(f"{idx}. {glyph} {desc}")
             text = "\n".join(lines)
-            if utf16_len(text) > MAX_UNITS:
-                return fit_head(text, MAX_UNITS - 1) + "…"
-            return text
-
-        header = ""
-        if active:
-            if done:
-                header = f"🛠 {self.label} · {_done_label(done)}, running {_active_summary(active)}…"
-            else:
-                header = f"🛠 {self.label} · running {_active_summary(active)}…"
-        elif self._steps and self._tools_after_text:
-            header = f"⏳ {self.label} · thinking… ({_done_label(done)})"
-
-        prefix = header + "\n\n" if header else ""
-        budget = MAX_UNITS - utf16_len(prefix)
-        return prefix + buf.preview(budget)
-
-    def _render(self):
-        with self._cond:
-            return self._render_locked()
+            if utf16_len(text) <= MAX_UNITS:
+                return text
+            keep -= 1
+        return header
 
     def _record_tool_started(self, event):
         name = _clean_tool(event.get("tool"))
@@ -294,8 +315,6 @@ class LiveBubble:
             self._step_by_id[call_id] = len(self._steps)
         self._steps.append({"call_id": call_id if has_id else None, "name": name, "done": False})
         self._segment_closed = True
-        if self._active_buffer() is not None:
-            self._tools_after_text = True
         return True
 
     def _record_tool_completed(self, event):
@@ -322,8 +341,6 @@ class LiveBubble:
             if has_id:
                 self._step_by_id[call_id] = len(self._steps)
             self._steps.append({"call_id": call_id if has_id else None, "name": step_name, "done": True})
-        if self._active_buffer() is not None:
-            self._tools_after_text = True
         return True
 
     def on_event(self, event):
@@ -345,7 +362,6 @@ class LiveBubble:
                     self._segment_closed = False
                 self._current.append(text)
                 if self._current.has_text:
-                    self._tools_after_text = False
                     changed = True
             elif kind == "assistant.message":
                 text = event.get("text")
@@ -358,7 +374,6 @@ class LiveBubble:
                 self._current.set_text(text)
                 self._segment_closed = True
                 if self._current.has_text:
-                    self._tools_after_text = False
                     changed = True
             elif kind == "tool.started":
                 changed = self._record_tool_started(event)
@@ -376,7 +391,8 @@ class LiveBubble:
             was_dirty = self._dirty
             self._dirty = True
             now = self._monotonic()
-            if not self._edit_broken and not self._flushing and now >= self._next_edit_at:
+            can_flush = (not self._m1_edit_broken) or (self.show_activity and bool(self._steps) and not self._m2_edit_broken)
+            if can_flush and not self._flushing and now >= self._next_edit_at:
                 self._flushing = True
                 flush_now = True
             elif not was_dirty:
@@ -385,54 +401,154 @@ class LiveBubble:
         if flush_now:
             self._flush_live()
 
+    def _backoff_live(self, exc):
+        with self._cond:
+            if exc.code == 429:
+                delay = max(self.edit_interval, exc.retry or 5)
+            else:
+                delay = max(self.edit_interval * 2, 2.0)
+            self._next_edit_at = max(self._next_edit_at, self._monotonic() + delay)
+            self._dirty = True
+            self._cond.notify()
+
     def _flush_live(self):
         try:
             with self._io_lock:
                 with self._cond:
-                    if self._closed or self._stopping or self._edit_broken or self.message_id is None:
+                    if self._closed or self._stopping or self.message_id is None:
                         return
                     now = self._monotonic()
                     if now < self._next_edit_at:
                         if self._dirty:
                             self._cond.notify()
                         return
-                    preview = self._render_locked()
-                    if not preview.strip() or preview == self._last_text:
-                        self._dirty = False
-                        return
-                    self._dirty = False
-                    self._next_edit_at = now + self.edit_interval
+                    in_activity = self.show_activity and bool(self._steps)
+                    buf = self._active_buffer()
 
-                try:
-                    # Live preview edits must never auto-retry or sleep on 429 in Telegram.__call__.
-                    self._edit(preview, self.buttons, retry=False)
-                except TelegramError as exc:
-                    with self._cond:
-                        if exc.code == 429:
-                            delay = max(self.edit_interval, exc.retry or 5)
-                            self._next_edit_at = max(self._next_edit_at, self._monotonic() + delay)
-                            self._dirty = True
-                            self._cond.notify()
-                        elif exc.code == 400:
-                            self._edit_broken = True
+                    if not in_activity:
+                        if self._m1_edit_broken:
                             self._dirty = False
+                            return
+                        preview = f"⏳ {self.label} · thinking…" if buf is None else buf.preview(MAX_UNITS)
+                        if not preview.strip() or (preview == self._last_m1_text and not self._last_m1_html):
+                            self._dirty = False
+                            return
+                        self._dirty = False
+                        self._next_edit_at = now + self.edit_interval
+                        m1_id = self.message_id
+                        action = ("plain", m1_id, preview)
+                    else:
+                        act_html = self._render_activity_locked()
+                        ans_preview = buf.preview(MAX_UNITS) if buf is not None else ""
+                        need_m2_create = bool(ans_preview.strip()) and self.answer_message_id is None
+                        want_m1_stop = self.answer_message_id is None and not need_m2_create
+                        m1_markup = self.buttons if want_m1_stop else EMPTY_MARKUP
+                        m1_has_stop = self._stop_message_id == self.message_id
+                        need_m1_edit = (
+                            not self._m1_edit_broken
+                            and (act_html != self._last_m1_text or not self._last_m1_html or m1_has_stop != want_m1_stop)
+                        )
+                        need_m2_edit = (
+                            self.answer_message_id is not None
+                            and not self._m2_edit_broken
+                            and bool(ans_preview.strip())
+                            and ans_preview != self._last_m2_text
+                        )
+                        if not (need_m1_edit or need_m2_create or need_m2_edit):
+                            self._dirty = False
+                            return
+                        self._dirty = False
+                        self._next_edit_at = now + self.edit_interval
+                        action = (
+                            "activity",
+                            self.message_id,
+                            self.answer_message_id,
+                            need_m1_edit,
+                            act_html,
+                            m1_markup,
+                            want_m1_stop,
+                            need_m2_create,
+                            need_m2_edit,
+                            ans_preview,
+                        )
+
+                if action[0] == "plain":
+                    _, m1_id, preview = action
+                    try:
+                        # Live preview edits must never auto-retry or sleep on 429 in Telegram.__call__.
+                        self._edit(m1_id, preview, self.buttons, retry=False)
+                    except TelegramError as exc:
+                        if exc.code == 400:
+                            with self._cond:
+                                self._m1_edit_broken = True
+                                self._dirty = False
                         else:
-                            self._next_edit_at = max(
-                                self._next_edit_at,
-                                self._monotonic() + max(self.edit_interval * 2, 2.0),
-                            )
-                            self._dirty = True
-                            self._cond.notify()
+                            self._backoff_live(exc)
+                    else:
+                        with self._cond:
+                            self._last_m1_text = preview
+                            self._last_m1_html = False
+                            self._stop_message_id = m1_id
+                            if self._dirty:
+                                self._cond.notify()
                 else:
+                    (_, m1_id, m2_id, need_m1_edit, act_html, m1_markup,
+                     want_m1_stop, need_m2_create, need_m2_edit, ans_preview) = action
+                    rate_limited = False
+                    if need_m1_edit:
+                        try:
+                            self._edit(m1_id, act_html, m1_markup, parse_mode="HTML", retry=False)
+                        except TelegramError as exc:
+                            if exc.code == 400:
+                                with self._cond:
+                                    self._m1_edit_broken = True
+                            else:
+                                self._backoff_live(exc)
+                                rate_limited = True
+                        else:
+                            with self._cond:
+                                self._last_m1_text = act_html
+                                self._last_m1_html = True
+                                if want_m1_stop:
+                                    self._stop_message_id = m1_id
+                                elif self._stop_message_id == m1_id:
+                                    self._stop_message_id = None
+
                     with self._cond:
-                        self._last_text = preview
-                        self._has_markup = True
-                        if self._dirty:
-                            self._cond.notify()
+                        stop_now = self._stopping or self._closed
+                    if not rate_limited and not stop_now:
+                        if need_m2_create:
+                            try:
+                                sent = self._send(ans_preview, self.buttons, retry=False)
+                            except TelegramError as exc:
+                                self._backoff_live(exc)
+                            else:
+                                with self._cond:
+                                    self.answer_message_id = sent["message_id"]
+                                    self._last_m2_text = ans_preview
+                                    self._stop_message_id = self.answer_message_id
+                                    if self._dirty:
+                                        self._cond.notify()
+                        elif need_m2_edit:
+                            try:
+                                self._edit(m2_id, ans_preview, self.buttons, retry=False)
+                            except TelegramError as exc:
+                                if exc.code == 400:
+                                    with self._cond:
+                                        self._m2_edit_broken = True
+                                else:
+                                    self._backoff_live(exc)
+                            else:
+                                with self._cond:
+                                    self._last_m2_text = ans_preview
+                                    self._stop_message_id = m2_id
+                                    if self._dirty:
+                                        self._cond.notify()
 
                 with self._cond:
                     clear_now = (self._stopping and not self._closed
-                                 and self._has_markup and not self._markup_clear_attempted)
+                                 and self._stop_message_id is not None
+                                 and not self._markup_clear_attempted)
                 if clear_now:
                     self._clear_markup_locked()
         finally:
@@ -447,14 +563,18 @@ class LiveBubble:
             with self._cond:
                 if self._closed:
                     return
-                if (self._stopping and self._has_markup
-                        and not self._markup_clear_attempted and self.message_id is not None):
+                if (self._stopping and self._stop_message_id is not None
+                        and not self._markup_clear_attempted):
                     do_clear = True
                 else:
                     now = self._monotonic()
                     wait = None
+                    can_flush = (
+                        not self._m1_edit_broken
+                        or (self.show_activity and bool(self._steps) and not self._m2_edit_broken)
+                    )
                     if (self._dirty and not self._flushing and not self._stopping
-                            and not self._edit_broken and self.message_id is not None):
+                            and can_flush and self.message_id is not None):
                         rem = self._next_edit_at - now
                         if rem <= 0:
                             self._flushing = True
@@ -511,29 +631,60 @@ class LiveBubble:
         if ticker is not None and ticker is not threading.current_thread():
             ticker.join(timeout=5)
 
-    def _edit_final(self, text):
+    def _edit_final(self, message_id, text):
         # telegram_api.Telegram owns bounded 429 retry for final delivery.
         try:
-            self._edit(text, EMPTY_MARKUP, retry=True)
+            self._edit(message_id, text, EMPTY_MARKUP, retry=True)
             return
         except TelegramError as exc:
             if exc.code != 400:
                 raise
-        self._send(text)
+        self._send(text, retry=True)
 
-    def finish(self, final):
-        """Stop live updates and deliver the authoritative final reply safely."""
+    def finish(self, final, *, outcome="completed", has_output=None):
+        """Stop live updates, finalize rolling Activity (when shown) and deliver final plain text."""
         self.close()
-        text = final if isinstance(final, str) and final.strip() else "Completed without text."
+        has_real_output = isinstance(final, str) and bool(final.strip())
+        text = final if has_real_output else "Completed without text."
+        show_output_step = has_real_output if has_output is None else bool(has_output)
         parts = list(chunks(text))
         first = parts[0]
         with self._io_lock:
-            if self.message_id is None:
-                self._send(first)
-            elif first != self._last_text or self._has_markup:
-                self._edit_final(first)
-                self._last_text = first
-                self._has_markup = False
+            use_activity = self.show_activity and bool(self._steps)
+            if use_activity and self.message_id is not None:
+                with self._cond:
+                    act_html = self._render_activity_locked(
+                        final_outcome=outcome,
+                        has_output=show_output_step,
+                    )
+                    need_act = (
+                        act_html != self._last_m1_text
+                        or not self._last_m1_html
+                        or self._stop_message_id == self.message_id
+                    )
+                if need_act:
+                    with suppress(TelegramError):
+                        self._edit(self.message_id, act_html, EMPTY_MARKUP, parse_mode="HTML", retry=True)
+                        self._last_m1_text = act_html
+                        self._last_m1_html = True
+                        if self._stop_message_id == self.message_id:
+                            self._stop_message_id = None
+                if self.answer_message_id is not None:
+                    if first != self._last_m2_text or self._stop_message_id == self.answer_message_id:
+                        self._edit_final(self.answer_message_id, first)
+                        self._last_m2_text = first
+                        if self._stop_message_id == self.answer_message_id:
+                            self._stop_message_id = None
+                else:
+                    self._send(first, retry=True)
+            else:
+                if self.message_id is None:
+                    self._send(first, retry=True)
+                elif first != self._last_m1_text or self._last_m1_html or self._stop_message_id == self.message_id:
+                    self._edit_final(self.message_id, first)
+                    self._last_m1_text = first
+                    self._last_m1_html = False
+                    self._stop_message_id = None
             for part in parts[1:]:
                 if part.strip():
-                    self._send(part)
+                    self._send(part, retry=True)

@@ -145,18 +145,22 @@ empty history. The bot remembers the last chat number across restarts. For
 example, after deleting Chat 2, the next new session is Chat 3.
 
 This version accepts text in private chats. A second prompt during a run gets
-a busy reply. Other chats can still run. While a run is active, the bot keeps a
-single live reply bubble with the active CLI, refreshes Telegram's typing
-indicator off the polling thread, lists ordered active and completed tool steps
-(trimmed with a sliding window on long runs), and keeps a bounded tool status
-section above streamed text without wiping earlier output. Tap **🛠 Activity**
-or use `/activity off` to mute live tool details for your private chat while
-keeping streamed text and optional voice unchanged. Long live streams show the
-latest tail while running, then leave clean final text split at paragraph, line
-or word boundaries within Telegram's UTF-16 limit. Live edits throttle and back
-off on Telegram 429 rate limits without stacking competing retries. Tapping
-**Stop** or sending `/cancel` clears the button off the polling thread and
-preserves any streamed partial text with a stopped footer without sending
+a busy reply. Other chats can still run. Once a prompt is admitted, the bot
+adds a best-effort **👀** reaction to your message (off the polling thread,
+even when Activity is muted) and refreshes Telegram's typing indicator while
+working. For tool runs with Activity enabled (the default), the bot maintains a
+compact rolling **🛠 Activity** timeline showing receipt, active/completed tool
+steps (trimmed with a sliding window on long runs) and output completion, and
+delivers the answer in a clean separate plain-text bubble below so the
+completed tool progress stays visible. No-tool answers—and all runs when
+Activity is muted via **🛠 Activity** or `/activity off`—stay in a single
+plain-text bubble with no activity clutter, while streamed text and optional
+voice remain independent. Long live streams show the latest tail while running,
+then leave clean lossless plain text split at paragraph, line or word
+boundaries within Telegram's UTF-16 limit. Live edits throttle and back off on
+Telegram 429 rate limits without auto-retrying stale drafts in transport.
+Tapping **Stop** or sending `/cancel` clears the button off the polling thread
+and preserves any streamed partial text with a stopped footer without sending
 partial cancelled text to voice or session memory. Errors and unknown outcomes
 replace drafts instead of leaving unverified text behind. When local voice
 replies are enabled, the bot shows Telegram's recording-voice indicator while

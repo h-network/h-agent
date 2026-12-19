@@ -92,14 +92,19 @@ class LiveBubbleTests(unittest.TestCase):
         deadline = time.monotonic() + 1.0
         while time.monotonic() < deadline:
             edits = [b["text"] for m, b in api.calls if m == "editMessageText"]
+            sends = [b["text"] for m, b in api.calls if m == "sendMessage"]
             typings = [b for m, b in api.calls if m == "sendChatAction" and b["action"] == "typing"]
-            if any("exec_command" in t and "first" in t for t in edits) and len(typings) >= 2:
+            if any("exec_command" in t for t in edits) and "first" in sends and len(typings) >= 2:
                 break
             time.sleep(0.01)
         bubble.finish("done")
-        edits = [b["text"] for m, b in api.calls if m == "editMessageText"]
+        edits = [b for m, b in api.calls if m == "editMessageText"]
+        sends = [b for m, b in api.calls if m == "sendMessage"]
         typings = [b for m, b in api.calls if m == "sendChatAction" and b["action"] == "typing"]
-        self.assertTrue(any("exec_command" in t and "first" in t for t in edits), edits)
+        self.assertTrue(any("exec_command" in b["text"] and b.get("parse_mode") == "HTML" for b in edits), edits)
+        self.assertTrue(any(b["text"] == "first" and "parse_mode" not in b for b in sends), sends)
+        self.assertEqual(edits[-1]["text"], "done")
+        self.assertNotIn("parse_mode", edits[-1])
         self.assertGreaterEqual(len(typings), 2)
         # No late edit or chat action after final delivery.
         count_after = len(api.calls)
@@ -183,34 +188,67 @@ class LiveBubbleTests(unittest.TestCase):
                             typing_interval=0, max_tool_lines=3, monotonic=clock)
         bubble.start()
         bubble.on_event({"type": "tool.started", "tool": "Read", "call_id": "c1"})
-        self.assertEqual(api.calls[-1][1]["text"], "🛠 Claude · running Read…\n1. ⏳ Read")
+        self.assertEqual(api.calls[-1][1].get("parse_mode"), "HTML")
+        self.assertEqual(
+            api.calls[-1][1]["text"],
+            "🛠 <b>Activity</b> (<code>Claude</code>)\n"
+            "1. ✓ 💬 <i>input received</i>\n"
+            "2. ⏳ <code>Read</code>",
+        )
 
         # Duplicate tool.started with same call_id does not duplicate the step.
         bubble.on_event({"type": "tool.started", "tool": "Read", "call_id": "c1"})
         self.assertEqual(len(api.calls), 3)
 
         bubble.on_event({"type": "tool.started", "tool": "Grep", "call_id": "c2"})
-        self.assertEqual(api.calls[-1][1]["text"],
-                         "🛠 Claude · running Read, Grep…\n1. ⏳ Read\n2. ⏳ Grep")
+        self.assertEqual(
+            api.calls[-1][1]["text"],
+            "🛠 <b>Activity</b> (<code>Claude</code>)\n"
+            "1. ✓ 💬 <i>input received</i>\n"
+            "2. ⏳ <code>Read</code>\n"
+            "3. ⏳ <code>Grep</code>",
+        )
 
         bubble.on_event({"type": "tool.completed", "tool": "Read", "call_id": "c1"})
-        self.assertEqual(api.calls[-1][1]["text"],
-                         "🛠 Claude · running Grep…\n1. ✓ Read\n2. ⏳ Grep")
+        self.assertEqual(
+            api.calls[-1][1]["text"],
+            "🛠 <b>Activity</b> (<code>Claude</code>)\n"
+            "1. ✓ 💬 <i>input received</i>\n"
+            "2. ✓ <code>Read</code>\n"
+            "3. ⏳ <code>Grep</code>",
+        )
 
         bubble.on_event({"type": "tool.completed", "tool": "Grep", "call_id": "c2"})
-        self.assertEqual(api.calls[-1][1]["text"],
-                         "⏳ Claude · thinking… (2 tools done)\n1. ✓ Read\n2. ✓ Grep")
+        self.assertEqual(
+            api.calls[-1][1]["text"],
+            "🛠 <b>Activity</b> (<code>Claude</code>)\n"
+            "1. ✓ 💬 <i>input received</i>\n"
+            "2. ✓ <code>Read</code>\n"
+            "3. ✓ <code>Grep</code>",
+        )
 
-        # Sliding window omits earlier steps when tool count exceeds max_tool_lines.
-        bubble.on_event({"type": "tool.started", "tool": "Edit\nsecret", "call_id": "c3"})
+        # Sliding window omits earlier steps and rigorously escapes HTML metacharacters in tool names.
+        bubble.on_event({"type": "tool.started", "tool": "Edit<tag>&\"x\"\nsecret", "call_id": "c3"})
         bubble.on_event({"type": "tool.completed", "tool": "Edit", "call_id": "c3"})
         bubble.on_event({"type": "tool.started", "tool": "Bash", "call_id": "c4"})
         text = api.calls[-1][1]["text"]
-        self.assertIn("… 1 earlier steps omitted …", text)
-        self.assertIn("2. ✓ Grep", text)
-        self.assertIn("3. ✓ Edit secret", text)
-        self.assertIn("4. ⏳ Bash", text)
-        bubble.finish("All set.")
+        self.assertIn("<i>… 2 earlier steps omitted …</i>", text)
+        self.assertIn("3. ✓ <code>Grep</code>", text)
+        self.assertIn("4. ✓ <code>Edit&lt;tag&gt;&amp;&quot;x&quot; secret</code>", text)
+        self.assertIn("5. ⏳ <code>Bash</code>", text)
+
+        # Finish finalizes M1 Activity in place and sends a clean separate plain-text answer M2.
+        bubble.finish("All <b>set</b> & done.")
+        final_act, final_ans = api.calls[-2:]
+        self.assertEqual(final_act[0], "editMessageText")
+        self.assertEqual(final_act[1]["message_id"], 11)
+        self.assertEqual(final_act[1]["parse_mode"], "HTML")
+        self.assertEqual(final_act[1]["reply_markup"], EMPTY_MARKUP)
+        self.assertIn("· completed (6 steps)", final_act[1]["text"])
+        self.assertIn("6. ✓ ✍️ <i>output produced</i>", final_act[1]["text"])
+        self.assertEqual(final_ans[0], "sendMessage")
+        self.assertNotIn("parse_mode", final_ans[1])
+        self.assertEqual(final_ans[1]["text"], "All <b>set</b> & done.")
 
     def test_tools_preserve_streamed_text_and_separate_next_segment(self):
         clock = FakeClock()
@@ -221,24 +259,48 @@ class LiveBubbleTests(unittest.TestCase):
         bubble.on_event({"type": "assistant.delta", "text": "Checking files."})
         self.assertEqual(api.calls[-1][1]["text"], "Checking files.")
 
-        # Tool start shows header ABOVE preserved text instead of wiping it.
+        # Tool start transitions M1 into rolling Activity HTML (clearing Stop) and preserves text in M2 with Stop.
         bubble.on_event({"type": "tool.started", "tool": "Bash", "call_id": "c1"})
-        self.assertEqual(api.calls[-1][1]["text"], "🛠 Grok · running Bash…\n\nChecking files.")
+        act_call, ans_call = api.calls[-2:]
+        self.assertEqual(act_call[0], "editMessageText")
+        self.assertEqual(act_call[1]["message_id"], 11)
+        self.assertEqual(act_call[1]["parse_mode"], "HTML")
+        self.assertEqual(act_call[1]["reply_markup"], EMPTY_MARKUP)
+        self.assertIn("2. ⏳ <code>Bash</code>", act_call[1]["text"])
+        self.assertEqual(ans_call[0], "sendMessage")
+        self.assertEqual(ans_call[1]["text"], "Checking files.")
+        self.assertNotIn("parse_mode", ans_call[1])
+        self.assertEqual(ans_call[1]["reply_markup"], bubble.buttons)
+        self.assertTrue(bubble.owns_message(11))
+        self.assertTrue(bubble.owns_message(bubble.answer_message_id))
 
-        # Tool completion transitions header cleanly without wiping text.
+        # Tool completion updates M1 in place without touching M2.
         bubble.on_event({"type": "tool.completed", "tool": "Bash", "call_id": "c1"})
-        self.assertEqual(api.calls[-1][1]["text"], "⏳ Grok · thinking… (1 tool done)\n\nChecking files.")
+        self.assertEqual(api.calls[-1][0], "editMessageText")
+        self.assertEqual(api.calls[-1][1]["message_id"], 11)
+        self.assertIn("2. ✓ <code>Bash</code>", api.calls[-1][1]["text"])
+        self.assertIn("3. ⏳ ✍️ <i>writing reply…</i>", api.calls[-1][1]["text"])
 
-        # Leading whitespace delta after tool does not blank the bubble.
+        # Leading whitespace delta after tool does not blank M2.
         count = len(api.calls)
         bubble.on_event({"type": "assistant.delta", "text": "\n"})
         self.assertEqual(len(api.calls), count)
 
-        # New post-tool answer replaces the pre-tool commentary cleanly (no concatenation).
+        # New post-tool answer replaces pre-tool commentary in M2 cleanly (no concatenation, no third bubble).
         bubble.on_event({"type": "assistant.delta", "text": "All tests pass."})
+        self.assertEqual(api.calls[-1][0], "editMessageText")
+        self.assertEqual(api.calls[-1][1]["message_id"], bubble.answer_message_id)
         self.assertEqual(api.calls[-1][1]["text"], "All tests pass.")
+        self.assertNotIn("parse_mode", api.calls[-1][1])
+
         bubble.finish("All tests pass.")
-        self.assertEqual(api.calls[-1][1]["text"], "All tests pass.")
+        final_act, final_ans = api.calls[-2:]
+        self.assertEqual(final_act[1]["message_id"], 11)
+        self.assertIn("· completed (3 steps)", final_act[1]["text"])
+        self.assertEqual(final_ans[1]["message_id"], bubble.answer_message_id)
+        self.assertEqual(final_ans[1]["text"], "All tests pass.")
+        self.assertEqual(final_ans[1]["reply_markup"], EMPTY_MARKUP)
+        self.assertEqual(len([c for c in api.calls if c[0] == "sendMessage"]), 2)
 
     def test_long_live_stream_shows_tail_and_final_splits_losslessly(self):
         clock = FakeClock()
@@ -253,18 +315,24 @@ class LiveBubbleTests(unittest.TestCase):
         self.assertTrue(live.endswith("😀TAIL_END"))
         self.assertLessEqual(utf16_len(live), MAX_UNITS)
 
-        # Active tool header + long body still fits strictly within MAX_UNITS.
+        # Tool starts during long stream: M1 becomes Activity HTML, M2 keeps tail preview <= MAX_UNITS.
         bubble.on_event({"type": "tool.started", "tool": "read_file", "call_id": "t1"})
-        live_with_tool = api.calls[-1][1]["text"]
-        self.assertTrue(live_with_tool.startswith("🛠 Agy · running read_file…\n\n…"))
-        self.assertTrue(live_with_tool.endswith("😀TAIL_END"))
-        self.assertLessEqual(utf16_len(live_with_tool), MAX_UNITS)
+        act_call, ans_call = api.calls[-2:]
+        self.assertEqual(act_call[1]["parse_mode"], "HTML")
+        self.assertIn("<code>read_file</code>", act_call[1]["text"])
+        self.assertTrue(ans_call[1]["text"].startswith("…"))
+        self.assertTrue(ans_call[1]["text"].endswith("😀TAIL_END"))
+        self.assertLessEqual(utf16_len(ans_call[1]["text"]), MAX_UNITS)
 
         bubble.finish(long_text)
-        final_edit, follow_up = api.calls[-2:]
+        final_act, final_edit, follow_up = api.calls[-3:]
+        self.assertEqual(final_act[1]["message_id"], 11)
         self.assertEqual(final_edit[0], "editMessageText")
+        self.assertEqual(final_edit[1]["message_id"], bubble.answer_message_id)
         self.assertEqual(final_edit[1]["reply_markup"], EMPTY_MARKUP)
+        self.assertNotIn("parse_mode", final_edit[1])
         self.assertEqual(follow_up[0], "sendMessage")
+        self.assertNotIn("parse_mode", follow_up[1])
         self.assertEqual(final_edit[1]["text"] + follow_up[1]["text"], long_text)
 
     def test_rate_limit_backoff_on_live_edit_and_no_competing_final_retry(self):
@@ -553,28 +621,83 @@ class LiveBubbleTests(unittest.TestCase):
         bubble.on_event({"type": "tool.started", "call_id": "1", "tool": "Read"})
         bubble.on_event({"type": "tool.completed", "call_id": "2", "tool": "Write"})
         text = api.calls[-1][1]["text"]
-        self.assertIn("running Read…", text)
-        self.assertIn("1. ⏳ Read", text)
-        self.assertIn("2. ✓ Write", text)
+        self.assertIn("2. ⏳ <code>Read</code>", text)
+        self.assertIn("3. ✓ <code>Write</code>", text)
 
         # Completing id=1 now marks Read done.
         bubble.on_event({"type": "tool.completed", "call_id": "1", "tool": "Read"})
         text = api.calls[-1][1]["text"]
-        self.assertIn("thinking… (2 tools done)", text)
-        self.assertIn("1. ✓ Read", text)
-        self.assertIn("2. ✓ Write", text)
+        self.assertIn("2. ✓ <code>Read</code>", text)
+        self.assertIn("3. ✓ <code>Write</code>", text)
 
         # Fallback still works when IDs are omitted (matching by name, never wrong name).
         bubble.on_event({"type": "tool.started", "tool": "Grep"})
         bubble.on_event({"type": "tool.completed", "tool": "Bash"})
         text = api.calls[-1][1]["text"]
-        self.assertIn("3. ⏳ Grep", text)
-        self.assertIn("4. ✓ Bash", text)
+        self.assertIn("4. ⏳ <code>Grep</code>", text)
+        self.assertIn("5. ✓ <code>Bash</code>", text)
         bubble.on_event({"type": "tool.completed", "tool": "Grep"})
         text = api.calls[-1][1]["text"]
-        self.assertIn("3. ✓ Grep", text)
-        self.assertIn("thinking… (4 tools done)", text)
+        self.assertIn("4. ✓ <code>Grep</code>", text)
         bubble.finish("done")
+
+    def test_tool_run_terminal_outcomes_cancelled_failed_and_no_tool_avoids_clutter(self):
+        clock = FakeClock()
+        api = FakeApi()
+        # No-tool run stays single plain-text bubble with zero HTML Activity clutter.
+        plain = LiveBubble(api, 11, "claude", "stop:p", edit_interval=0.0, typing_interval=0, monotonic=clock)
+        plain.start()
+        plain.on_event({"type": "assistant.delta", "text": "Hi"})
+        plain.finish("Hi there")
+        self.assertEqual(len([c for c in api.calls if c[0] == "sendMessage"]), 1)
+        self.assertFalse(any("parse_mode" in b for _, b in api.calls))
+
+        # Tool run cancelled mid-tool marks unfinished step with ⏹ and delivers clean stopped text.
+        api2 = FakeApi()
+        cancelled = LiveBubble(api2, 11, "claude", "stop:c", edit_interval=0.0, typing_interval=0, monotonic=clock)
+        cancelled.start()
+        cancelled.on_event({"type": "tool.started", "call_id": "1", "tool": "Bash"})
+        cancelled.finish("⏹ Stopped.", outcome="cancelled", has_output=False)
+        final_act, final_msg = api2.calls[-2:]
+        self.assertIn("· stopped (2 steps)", final_act[1]["text"])
+        self.assertIn("2. ⏹ <code>Bash</code>", final_act[1]["text"])
+        self.assertNotIn("output produced", final_act[1]["text"])
+        self.assertEqual(final_msg[1]["text"], "⏹ Stopped.")
+
+        # Tool run failed mid-tool marks unfinished step with ✗.
+        api3 = FakeApi()
+        failed = LiveBubble(api3, 11, "claude", "stop:f", edit_interval=0.0, typing_interval=0, monotonic=clock)
+        failed.start()
+        failed.on_event({"type": "tool.started", "call_id": "1", "tool": "Bash"})
+        failed.finish("Run failed · vendor_error", outcome="failed", has_output=False)
+        final_act, final_msg = api3.calls[-2:]
+        self.assertIn("· failed (2 steps)", final_act[1]["text"])
+        self.assertIn("2. ✗ <code>Bash</code>", final_act[1]["text"])
+        self.assertEqual(final_msg[1]["text"], "Run failed · vendor_error")
+
+    def test_react_received_uses_no_retry_and_suppresses_errors(self):
+        stop = threading.Event()
+        waited = []
+        stop.wait = lambda delay=None: (waited.append(delay) or False)
+        tg = Telegram("123:dummy-token", stop)
+        seen = []
+
+        def stub_request(method, body):
+            seen.append((method, dict(body)))
+            if method == "setMessageReaction":
+                raise TelegramError(429, retry=10)
+            return {}
+
+        tg._request = stub_request
+        bubble = LiveBubble(tg, 11, "claude", "stop:r", edit_interval=0.0, typing_interval=0)
+        bubble.react_received(42)
+        bubble.react_received(None)
+        bubble.react_received(0)
+        self.assertEqual(waited, [])
+        self.assertEqual(seen, [(
+            "setMessageReaction",
+            {"chat_id": 11, "message_id": 42, "reaction": [{"type": "emoji", "emoji": "👀"}]},
+        )])
 
 
 if __name__ == "__main__":
