@@ -246,8 +246,16 @@ It defaults to `AGENT_SKIP_PERMISSIONS=0`.
 
 The optional [Telegram client](examples/telegram/README.md) connects private
 chats to one provider and workspace through the SDK. Watch replies arrive,
-stop a run, change model or effort, and control how much context the agent
-uses. Each approved chat has its own conversation. No public webhook required.
+stop a run, change model or effort, and switch recall on or off. Each approved
+chat has its own conversation. No public webhook required.
+
+```sh
+h-agent telegram setup    # Enter the BotFather token and your private chat ID
+h-agent telegram          # Start the bot and its local service together
+```
+
+Telegram requires Node.js 22+, npm and Python 3.10+. Use a dedicated account
+and workspace. Approved users can ask the agent to execute shell commands.
 
 <details>
 <summary>More commands, including accounts, profiles, MCP and logs</summary>
@@ -274,6 +282,7 @@ h-agent mcp list                                   # also: remove
 h-agent codex mcp list          # a CLI's own mcp command
 h-agent probeProvider http://localhost:8000
 h-agent probeProvider http://localhost:8000 my-model
+h-agent probeProvider --list-models http://localhost:8000  # discovery only
 h-agent --log                   # print the capture log
 h-agent --log claude            # only claude's entries
 h-agent --help

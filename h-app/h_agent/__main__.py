@@ -77,7 +77,10 @@ def read_request(args, env):
 
 def main(argv):
     if sys.version_info < (3, 10):
-        sys.exit("h-agent run, session and serve require Python 3.10 or newer")
+        sys.exit("h-agent run, session, serve and telegram require Python 3.10 or newer")
+    if argv[0] == "telegram":
+        from h_agent.telegram import main as telegram
+        return telegram(argv[1:])
     if argv[0] == "serve":
         from h_agent.server import main as serve
         return serve(argv[1:])

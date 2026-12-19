@@ -547,13 +547,42 @@ for vendor in codex grok; do
     download_verified "$base_download_url/$script" "$tmpdir/$script"
 done
 mkdir -p "$tmpdir/h_agent"
-for module in __init__ __main__ runner claude codex agy grok server jobs worker sessions history policy profiles; do
+for module in __init__ __main__ runner claude codex agy grok server jobs worker sessions history policy profiles telegram; do
     file=h_agent/$module.py
     download_file "$base_download_url/$file" "$tmpdir/$file"
     if [ ! -s "$tmpdir/$file" ] || ! head -n 1 "$tmpdir/$file" | grep -q '^# SPDX-License-Identifier:'; then
         echo "error: unexpected download for $file" >&2
         exit 1
     fi
+done
+
+# Keep the optional Telegram client and its SDK on the launcher's exact ref.
+# A flat mirror can also serve examples/ and sdk/ beside the launcher.
+source_url=${base_download_url%/h-app}
+telegram_src=$tmpdir/telegram
+mkdir -p "$telegram_src/examples/telegram" "$telegram_src/sdk/src"
+for file in examples/telegram/{bot,config,h-agent-telegram,keyboard,telegram}.mjs \
+            sdk/{package,package-lock,tsconfig}.json sdk/src/{errors,index,sse,types}.ts; do
+    target=$telegram_src/$file
+    download_file "$source_url/$file" "$target"
+    case "$file" in
+        *.json)
+            case "$file" in
+                sdk/package.json) marker='"name": "@h-network/h-agent"' ;;
+                sdk/package-lock.json) marker='"lockfileVersion":' ;;
+                sdk/tsconfig.json) marker='"compilerOptions":' ;;
+            esac
+            if grep -Fq "$marker" "$target" && tail -n 1 "$target" | grep -qx '}' &&
+                { ! command -v "$jq_bin" >/dev/null 2>&1 || "$jq_bin" -e 'type == "object"' "$target" >/dev/null; }; then
+                continue
+            fi ;;
+        *)
+            if head -n 2 "$target" | grep -q '^// SPDX-License-Identifier:'; then
+                continue
+            fi ;;
+    esac
+    echo "error: unexpected download for $file" >&2
+    exit 1
 done
 
 cli_ok=()
@@ -573,6 +602,11 @@ fi
 install -d "$bindir"
 install -d "$bindir/h_agent"
 install -m 0644 "$tmpdir"/h_agent/*.py "$bindir/h_agent/"
+telegram_dir=$bindir/h_agent/telegram
+install -d "$telegram_dir/examples/telegram" "$telegram_dir/sdk/src"
+install -m 0644 "$telegram_src"/examples/telegram/*.mjs "$telegram_dir/examples/telegram/"
+install -m 0644 "$telegram_src"/sdk/*.json "$telegram_dir/sdk/"
+install -m 0644 "$telegram_src"/sdk/src/*.ts "$telegram_dir/sdk/src/"
 install -m 0644 "$tmpdir"/h-agent-lean-*.sh "$tmpdir"/h-agent-lean-grok-*.md "$tmpdir"/h-agent-local-*.sh "$tmpdir"/h-agent-mcp-*.sh "$bindir/"
 install -m 0755 "$download" "$bindir/h-agent"
 install -m 0755 "$tmpdir/seedAccount" "$bindir/seedAccount"

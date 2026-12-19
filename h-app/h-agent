@@ -20,6 +20,7 @@ usage: h-agent [claude|agy|codex|grok] [args...]
        h-agent run <cli> [--json | --stream] [--session NAME] [options] [PROMPT|-]
        h-agent session list [--json] | h-agent session forget NAME
        h-agent serve --help
+       h-agent telegram [setup | --help]
        h-agent account <prepare|login|status> <cli> NAME
        h-agent profile <list|check>
        h-agent fork [claude|codex|grok] [session-id]
@@ -35,6 +36,8 @@ usage: h-agent [claude|agy|codex|grok] [args...]
   session  list or forget local conversations
   serve    optional authenticated HTTP API with local conversation files
            run, session and serve require Python 3.10+
+  telegram private one-agent Telegram bot (Python 3.10+, Node 22+, npm)
+           use 'h-agent telegram setup' once, then 'h-agent telegram'
   claude   --dangerously-skip-permissions, Bash by default
   agy      --dangerously-skip-permissions
   codex    --dangerously-bypass-approvals-and-sandbox
@@ -188,6 +191,7 @@ provider_root() {
 probe_provider_usage() {
     cat <<'HELP'
 usage: h-agent probeProvider [--cli claude|codex|grok] <url> [model-id]
+       h-agent probeProvider --list-models <url>   (no inference)
 
 Discover models, then check the selected model on the Claude, Codex and
 Grok API routes. Use --cli for a single route. Requires curl and jq.
@@ -239,9 +243,10 @@ probe_provider_route() {
 }
 
 probe_provider() {
-    local vendors=(claude codex grok)
+    local vendors=(claude codex grok) list_only=0
     case "${1:-}" in
         -h|--help|help) probe_provider_usage; return 0 ;;
+        --list-models) [ "$#" -eq 2 ] || { probe_provider_usage >&2; return 2; }; list_only=1; shift ;;
         --cli)
             case "${2:-}" in
                 claude|codex|grok) vendors=("$2"); shift 2 ;;
@@ -280,6 +285,10 @@ probe_provider() {
     if [ -z "$models" ]; then
         echo 'NOT USABLE — could not list models from /v1/models or /api/tags' >&2
         return 1
+    fi
+    if [ "$list_only" = 1 ]; then
+        printf '%s\n' "$models"
+        return 0
     fi
     printf 'serves (from %s):\n' "$route"
     printf '%s\n' "$models" | sed 's/^/  /'
@@ -609,7 +618,7 @@ self_dir=${BASH_SOURCE[0]%/*}
 if [ "$self_dir" = "${BASH_SOURCE[0]}" ]; then self_dir=.; fi
 self_dir=$(CDPATH='' cd -- "$self_dir" && pwd) || exit 1
 case "${1:-}" in
-    run|session|serve)
+    run|session|serve|telegram)
         if ! command -v python3 >/dev/null 2>&1; then
             echo "error: h-agent $1 needs Python 3.10 or newer" >&2
             exit 127

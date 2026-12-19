@@ -54,6 +54,13 @@ export TEST_PROBE_LOG=$tmp/curl.log
 fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
 assert_has() { grep -Fq -- "$2" <<<"$1" || fail "missing: $2"; }
 
+output=$("$root/h-agent" probeProvider --list-models http://localhost:8000/v1/)
+test "$output" = $'served-model\nsecond-model' || fail 'list-only output'
+output=$(TEST_PROBE_CASE=ollama "$root/h-agent" probeProvider --list-models http://localhost)
+test "$output" = ollama-model || fail 'list-only Ollama fallback'
+if grep -q -- '-X POST ' "$TEST_PROBE_LOG"; then fail 'model discovery attempted inference'; fi
+: >"$TEST_PROBE_LOG"
+
 output=$(AGENT_PROVIDER_TOKEN=secret "$root/h-agent" probeProvider http://localhost:8000/v1/ served-model)
 assert_has "$output" 'serves (from /v1/models):'
 assert_has "$output" 'Verified API routes for 3 of 4 CLIs (model: served-model)'

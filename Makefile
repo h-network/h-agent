@@ -1,6 +1,8 @@
 PREFIX ?= /usr/local
 bindir ?= $(PREFIX)/bin
 DESTDIR ?=
+telegram_dir = $(DESTDIR)$(bindir)/h_agent/telegram
+telegram_files = $(wildcard examples/telegram/*.mjs sdk/src/*.ts) sdk/package.json sdk/package-lock.json sdk/tsconfig.json
 
 .PHONY: all install uninstall test
 
@@ -11,6 +13,10 @@ install:
 	install -d "$(DESTDIR)$(bindir)"
 	install -d "$(DESTDIR)$(bindir)/h_agent"
 	install -m 0644 h-app/h_agent/*.py "$(DESTDIR)$(bindir)/h_agent/"
+	install -d "$(telegram_dir)/examples/telegram" "$(telegram_dir)/sdk/src"
+	install -m 0644 examples/telegram/*.mjs "$(telegram_dir)/examples/telegram/"
+	install -m 0644 sdk/package.json sdk/package-lock.json sdk/tsconfig.json "$(telegram_dir)/sdk/"
+	install -m 0644 sdk/src/*.ts "$(telegram_dir)/sdk/src/"
 	install -m 0644 h-app/h-agent-lean-*.sh h-app/h-agent-lean-grok-*.md h-app/h-agent-local-*.sh h-app/h-agent-mcp-*.sh "$(DESTDIR)$(bindir)/"
 	install -m 0755 h-app/h-agent "$(DESTDIR)$(bindir)/h-agent"
 	install -m 0755 h-app/seedAccount "$(DESTDIR)$(bindir)/seedAccount"
@@ -21,6 +27,8 @@ install:
 	install -m 0755 h-app/h-agent-capture "$(DESTDIR)$(bindir)/h-agent-capture"
 
 uninstall:
+	rm -f $(foreach file,$(telegram_files),"$(telegram_dir)/$(file)")
+	-rmdir "$(telegram_dir)/examples/telegram" "$(telegram_dir)/examples" "$(telegram_dir)/sdk/src" "$(telegram_dir)/sdk" "$(telegram_dir)"
 	rm -f $(foreach file,$(wildcard h-app/h_agent/*.py),"$(DESTDIR)$(bindir)/h_agent/$(notdir $(file))")
 	-rmdir "$(DESTDIR)$(bindir)/h_agent"
 	rm -f $(foreach file,$(wildcard h-app/h-agent-lean-*.sh h-app/h-agent-lean-grok-*.md h-app/h-agent-local-*.sh h-app/h-agent-mcp-*.sh),"$(DESTDIR)$(bindir)/$(notdir $(file))")

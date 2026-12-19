@@ -71,6 +71,7 @@ jobs:
         run: |
           node --test test/*.test.mjs
           python3 -B test/installed.py
+          python3 -B test/managed.py
       - name: Exercise Chromium, Node and the example against an installed service
         run: |
           npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright-core@1.55.0
