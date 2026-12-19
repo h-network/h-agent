@@ -255,8 +255,13 @@ h-agent telegram setup    # Enter the BotFather token and your private chat ID
 h-agent telegram          # Start the bot and its local service together
 ```
 
-The bot uses Python 3.10+ and its standard library. Use a dedicated account
-and workspace. Unattended commands are off by default. Enabling them during
+Text chat uses Python 3.10+ and its standard library. Want to listen?
+Choose **yes** to [local voice replies](examples/telegram/README.md#local-voice-replies)
+during setup. The bot sends the full text first, then a voice note with
+Bryce at 1.2×. Tap **Voice** to mute it for your chat.
+
+Use a dedicated account and workspace. Unattended commands are off by
+default. Enabling them during
 setup lets all approved users run commands with your OS account’s access.
 Telegram cannot answer interactive CLI permission prompts.
 

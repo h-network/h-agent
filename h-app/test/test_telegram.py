@@ -68,7 +68,7 @@ class TelegramSetupTests(unittest.TestCase):
                                            "http://localhost:8000", "test", workspace)))
             with patch("sys.stdin.isatty", return_value=True), \
                     patch("getpass.getpass", return_value="") as hidden, \
-                    patch("builtins.input", side_effect=["11, 22", "", "n", "", "", ""]):
+                    patch("builtins.input", side_effect=["11, 22", "", "n", "", "", "", ""]):
                 saved = telegram.setup(old)
             self.assertNotIn("123:dummy", hidden.call_args.args[0])
             self.assertEqual(saved["TELEGRAM_BOT_TOKEN"], "123:dummy")
@@ -79,19 +79,53 @@ class TelegramSetupTests(unittest.TestCase):
     @patch("h_agent.telegram.shutil.which", return_value="/usr/bin/claude")
     def test_explicit_permission_opt_in_and_cli_list(self, _which):
         with tempfile.TemporaryDirectory() as workspace, patch("sys.stdin.isatty", return_value=False):
-            answers = ["123:dummy", "11", "claude", "n", workspace, "claude, codex", "wrong", "y"]
+            answers = ["123:dummy", "11", "claude", "n", workspace, "claude, codex", "wrong", "y", ""]
             with patch("builtins.input", side_effect=answers):
                 data = telegram.setup({})
             self.assertEqual(data["AGENT_SKIP_PERMISSIONS"], "1")
             self.assertEqual(data["H_AGENT_TELEGRAM_CLIS"], "claude,codex")
-            with patch("builtins.input", side_effect=[""] * 7):
+            with patch("builtins.input", side_effect=[""] * 8):
                 self.assertEqual(telegram.setup(data), data)
-            with patch("builtins.input", side_effect=[""] * 6 + ["no"]):
+            with patch("builtins.input", side_effect=[""] * 6 + ["no", ""]):
                 self.assertEqual(telegram.setup(data)["AGENT_SKIP_PERMISSIONS"], "0")
-            for bad in [{"AGENT_SKIP_PERMISSIONS": "true"}, {"H_AGENT_TELEGRAM_CLIS": "grok"},
+            for bad in [{"H_AGENT_TELEGRAM_VOICE": "y"}, {"AGENT_SKIP_PERMISSIONS": "true"}, {"H_AGENT_TELEGRAM_CLIS": "grok"},
                         {"H_AGENT_TELEGRAM_CLIS": "claude,unknown"}]:
                 with self.assertRaises(ValueError):
                     telegram.validate(dict(data, **bad))
+
+    @patch("h_agent.telegram.telegram_voice.install")
+    @patch("h_agent.telegram.shutil.which", return_value="/usr/bin/claude")
+    def test_voice_setup_opt_in_and_saved_default(self, _which, install):
+        with tempfile.TemporaryDirectory() as workspace, patch("sys.stdin.isatty", return_value=False):
+            answers = ["123:dummy", "11", "claude", "n", workspace, "claude", "n", ""]
+            with patch("builtins.input", side_effect=answers) as prompt:
+                data = telegram.setup({})
+            self.assertIn("voice replies with Bryce at 1.2×? [y/N]", prompt.call_args.args[0])
+            self.assertEqual(data["H_AGENT_TELEGRAM_VOICE"], "0")
+            install.assert_not_called()
+            with patch("builtins.input", side_effect=[""] * 7 + ["yes"]):
+                data = telegram.setup(data)
+            self.assertEqual(data["H_AGENT_TELEGRAM_VOICE"], "1")
+            install.assert_called_once_with()
+            with patch("builtins.input", side_effect=[""] * 8) as prompt:
+                self.assertEqual(telegram.setup(data), data)
+            self.assertIn("[Y/n]", prompt.call_args.args[0])
+            install.reset_mock()
+            with patch("builtins.input", side_effect=[""] * 7 + ["n"]):
+                self.assertEqual(telegram.setup(data)["H_AGENT_TELEGRAM_VOICE"], "0")
+            install.assert_not_called()
+
+    @patch("h_agent.telegram.telegram_voice.install", side_effect=ValueError("private diagnostic"))
+    @patch("h_agent.telegram.shutil.which", return_value="/usr/bin/claude")
+    def test_voice_setup_failure_offers_text_without_reentering_credentials(self, _which, _install):
+        with tempfile.TemporaryDirectory() as workspace, patch("sys.stdin.isatty", return_value=False):
+            answers = ["123:dummy", "11", "claude", "n", workspace, "claude", "n", "y"]
+            with patch("builtins.input", side_effect=answers + [""]):
+                data = telegram.setup({})
+            self.assertEqual(data["H_AGENT_TELEGRAM_VOICE"], "0")
+            self.assertEqual(data["TELEGRAM_BOT_TOKEN"], "123:dummy")
+            with patch("builtins.input", side_effect=answers + ["n"]), self.assertRaisesRegex(ValueError, "cancelled"):
+                telegram.setup({})
 
     def test_legacy_config_keeps_vendor_checks_and_single_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -103,6 +137,7 @@ class TelegramSetupTests(unittest.TestCase):
             data = telegram.read_config(path)
             self.assertEqual(data["AGENT_SKIP_PERMISSIONS"], "0")
             self.assertEqual(data["H_AGENT_TELEGRAM_CLIS"], "claude")
+            self.assertEqual(data["H_AGENT_TELEGRAM_VOICE"], "0")
 
     def test_codex_setup_only_initializes_new_standalone_workspaces(self):
         with tempfile.TemporaryDirectory() as tmp, patch("h_agent.telegram.shutil.which", return_value="git"), \

@@ -7,8 +7,8 @@ approved private chat gets its own list of saved conversations.
 ## Quick start
 
 Install h-agent, your chosen vendor CLI and Python 3.10+. The Telegram
-client uses only the Python standard library. It requires no Node.js, npm,
-pip packages, Redis or public webhook.
+text client uses only the Python standard library. You can skip the optional
+voice download. No Node.js, npm, Redis or public webhook is required.
 Use a dedicated account with a restricted workspace. Anyone you approve can
 ask the agent to run commands. The working directory alone provides no
 filesystem isolation. Telegram receives your messages even with local inference.
@@ -71,6 +71,37 @@ change them. The current conversation survives the upgrade. Earlier sessions
 discarded from the old client's state cannot be recovered through this menu.
 No SDK build is needed. From a checkout, use `./h-app/h-agent` instead.
 
+### Local voice replies
+
+Run `h-agent telegram setup` and answer **y** at the last question.
+
+```text
+Enable local voice replies with Bryce at 1.2×? [y/N]
+```
+
+On first setup, **Enter** keeps text only and skips all speech downloads.
+On subsequent runs, Enter keeps the saved choice. Restart the bot with
+`h-agent telegram` after changing it. This option applies to the managed bot.
+
+Choosing **yes** uses Python's pip to install Piper and FFmpeg in a private
+directory and downloads the [Bryce Medium English voice](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/bryce/medium).
+Allow about 425 MiB of disk space. Setup checks the model files and tests
+synthesis before saving your choice. The files live under
+`~/.local/share/h-agent/telegram-voice/` (or `$XDG_DATA_HOME/h-agent/telegram-voice/`).
+Disabling voice keeps them for reuse. If pip or compatible wheels are
+unavailable, setup offers to save the other settings with text replies only.
+
+Each private chat starts with voice on when enabled. Tap **🔊 Voice** or use
+`/voice off` to mute your chat. The choice survives restarts and CLI changes.
+The bot sends the complete text first. For successful replies it then reads
+up to 600 characters as a voice note, with a short notice for longer answers.
+The bot accepts text input only. It never reads out drafts or tool activity.
+
+Speech runs locally on CPU, one clip at a time. The speech process exits
+after each clip. No cloud speech service receives the reply. Telegram
+receives both the text and the audio. If synthesis fails, the text stays
+available.
+
 ## Keyboard
 
 For example, a hosted setup with all four CLIs enabled might show the
@@ -101,6 +132,7 @@ clears CLI-specific model, effort and optional profile choices.
 | `/sessions` | Reopen a named chat, rename it or confirm deletion of the active transcript. Deleting a conversation leaves workspace files intact. |
 | `/rename Research` | Set a private display name for this session. The underlying session ID stays the same. |
 | `/new` | Confirm a fresh conversation. The old one stays in Sessions. CLI, tuning and memory settings carry over. |
+| `/voice`, `/voice on`, `/voice off` | Toggle or set spoken replies for this private chat when enabled in setup. |
 | `/usage` | Show the last run's numeric counters and sums of reported token counters per CLI for this session since bot startup. Partial counts and overlapping counters are possible. |
 | `/settings`, `/status` | Show active session, CLI, activity, model, effort, profile, memory and command policy. |
 | `/profile` | Choose a service-granted tuning profile if available and not fixed by the operator. |

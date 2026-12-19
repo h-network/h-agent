@@ -18,7 +18,7 @@ import sys
 import tempfile
 import threading
 
-from . import history, profiles
+from . import history, profiles, telegram_voice
 from .runner import LAUNCHER, PROVIDERS
 from .policy import Policy
 from .server import Server, credentials
@@ -29,7 +29,7 @@ from .telegram_client import Client
 
 KEYS = ("TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_CHAT_IDS", "H_AGENT_PROVIDER",
         "AGENT_PROVIDER_URL", "AGENT_PROVIDER_MODEL", "WORKSPACE",
-        "AGENT_SKIP_PERMISSIONS", "H_AGENT_TELEGRAM_CLIS")
+        "AGENT_SKIP_PERMISSIONS", "H_AGENT_TELEGRAM_CLIS", "H_AGENT_TELEGRAM_VOICE")
 
 
 def config_path():
@@ -54,6 +54,7 @@ def read_config(path):
     # Older installs approved one CLI and always kept vendor permission checks.
     if result:
         result.setdefault("AGENT_SKIP_PERMISSIONS", "0")
+        result.setdefault("H_AGENT_TELEGRAM_VOICE", "0")
         result.setdefault("H_AGENT_TELEGRAM_CLIS", result.get("H_AGENT_PROVIDER", ""))
     return result
 
@@ -85,6 +86,8 @@ def validate(data):
         raise ValueError("Choose an installed CLI (claude, codex, agy or grok).")
     if data["AGENT_SKIP_PERMISSIONS"] not in ("0", "1"):
         raise ValueError("Invalid unattended execution setting. Run h-agent telegram setup.")
+    if data["H_AGENT_TELEGRAM_VOICE"] not in ("0", "1"):
+        raise ValueError("Invalid voice setting. Run h-agent telegram setup.")
     enabled_clis(data, provider)
     if not Path(data["WORKSPACE"]).is_absolute():
         raise ValueError("Expected an absolute workspace path.")
@@ -194,8 +197,11 @@ def setup(old):
     print("Unattended mode lets all approved chats run commands as your OS user without approval.")
     print("This can change files outside the workspace. Telegram cannot answer CLI prompts.")
     unattended = yes_no("Allow unattended command execution?", old.get("AGENT_SKIP_PERMISSIONS") == "1")
+    print("Optional local speech uses Piper and FFmpeg. First setup needs pip and about 425 MiB of disk space.")
+    voice = yes_no("Enable local voice replies with Bryce at 1.2×?", old.get("H_AGENT_TELEGRAM_VOICE") == "1")
     data = {
         "TELEGRAM_BOT_TOKEN": token,
+        "H_AGENT_TELEGRAM_VOICE": "1" if voice else "0",
         "AGENT_SKIP_PERMISSIONS": "1" if unattended else "0",
         "H_AGENT_TELEGRAM_CLIS": enabled,
         "TELEGRAM_ALLOWED_CHAT_IDS": ",".join(x.strip() for x in ids.split(",")),
@@ -206,6 +212,14 @@ def setup(old):
     }
     validate(data)
     prepare_workspace(Path(data["WORKSPACE"]), enabled_clis(data, provider))
+    if voice:
+        try:
+            telegram_voice.install()
+        except (OSError, ValueError):
+            print("Local speech installation failed. Check pip, network access and free disk space.", file=sys.stderr)
+            if not yes_no("Save these settings with text replies only?", True):
+                raise ValueError("Setup cancelled. No settings saved.") from None
+            data["H_AGENT_TELEGRAM_VOICE"] = "0"
     return data
 
 
@@ -252,8 +266,12 @@ def run(client, data, agent):
     token = data["TELEGRAM_BOT_TOKEN"]
     stop = threading.Event()
     api = Telegram(token, stop)
+    voice = data.get("H_AGENT_TELEGRAM_VOICE") == "1"
+    if voice and not telegram_voice.directory().is_dir():
+        print("Voice files missing. Using text only. Rerun h-agent telegram setup to reinstall.", file=sys.stderr)
+        voice = False
     bot = Bot(api, client, providers, agent, allowed, token.split(":")[0],
-              permissions=data.get("AGENT_SKIP_PERMISSIONS"))
+              permissions=data.get("AGENT_SKIP_PERMISSIONS"), voice=voice)
     print(f"Telegram · {agent['provider']} · {data.get('WORKSPACE', 'external service')} · Ctrl+C to stop",
           flush=True)
     try:

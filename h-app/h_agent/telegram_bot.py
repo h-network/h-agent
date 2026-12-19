@@ -13,7 +13,7 @@ import tempfile
 import threading
 import time
 
-from . import telegram_ui as ui
+from . import telegram_ui as ui, telegram_voice
 from .jobs import Problem, TERMINALS
 from .telegram_api import TelegramError, chunks
 
@@ -24,6 +24,7 @@ UNCERTAIN = "Run outcome unknown. Check the workspace before repeating the reque
 @dataclass
 class Task:
     button: str = field(default_factory=lambda: "stop:" + ui.nonce())
+    voice_text: str | None = None
     message_id: int | None = None
     run_id: str | None = None
     cancelled: threading.Event = field(default_factory=threading.Event)
@@ -31,7 +32,8 @@ class Task:
 
 
 class Bot:
-    def __init__(self, api, client, providers, agent, allowed, bot_id, *, permissions=None):
+    def __init__(self, api, client, providers, agent, allowed, bot_id, *, permissions=None, voice=False):
+        self.voice = voice
         self.api = api
         self.client = client
         self.providers = providers
@@ -136,7 +138,7 @@ class Bot:
             args = text.split(maxsplit=1)
             if key == "cli" and len(args) == 2:
                 key = "cli:" + args[1].strip().lower()
-            if key and key not in ("recall", "rename") and not key.startswith("cli:"):
+            if key and key not in ("recall", "rename", "voice") and not key.startswith("cli:"):
                 return self.control(cid, chat, key)
             if cid in self.active:
                 return self.send(cid, BUSY)
@@ -147,6 +149,13 @@ class Bot:
             if key:
                 if key == "recall":
                     chat["history_turns"] = None if chat.get("history_turns") == 0 else 0
+                elif key == "voice":
+                    if not self.voice:
+                        return self.send(cid, "Voice replies are disabled. Enable them in h-agent telegram setup.")
+                    choice = args[1].strip().lower() if text.startswith("/") and len(args) == 2 else ""
+                    if choice not in ("", "on", "off"):
+                        return self.send(cid, "Use /voice on or /voice off.")
+                    chat["voice"] = choice == "on" if choice else not chat.get("voice", True)
                 elif key == "rename":
                     if chat["session"] is None:
                         return self.send(cid, "Open a conversation in Sessions or start one with /new first.")
@@ -159,7 +168,7 @@ class Bot:
                 else:
                     provider = key.partition(":")[2]
                     if provider not in self.providers:
-                        return self.send(cid, "CLI unavailable.", ui.keyboard(self.providers, chat))
+                        return self.send(cid, "CLI unavailable.", ui.keyboard(self.providers, chat, self.voice))
                     self.switch(chat, provider)
             elif chat["session"] is None:
                 self.new_session(chat)
@@ -202,6 +211,8 @@ class Bot:
             text = (f"{ui.CLIS[chat['provider']]} · {activity}\nSession · {label}\n"
                     f"Model · {display['model']}\nEffort · {display['effort']}\nMemory · {display['memory']}\n"
                     f"Profile · {chat.get('profile') or 'Default'}\nUnattended execution · {self.permissions}")
+            if self.voice:
+                text += "\nVoice · " + ("Bryce at 1.2×" if chat.get("voice", True) else "Off")
             if key == "settings":
                 text += "\nChange command permissions at the service. Telegram cannot approve CLI prompts."
                 if info.get("profiles") and "profile" not in self.agent:
@@ -226,7 +237,9 @@ class Bot:
                     "Switch CLI to stay in this conversation. Memory controls how many exchanges it sees. "
                     "Off still saves replies. Open Sessions to resume earlier chats. Use /rename Name to label one.\n"
                     "Tap Stop or send /cancel during a run. See /settings for permissions.")
-        self.send(cid, text, ui.keyboard(self.providers, chat))
+            if self.voice:
+                text += "\nTap Voice or send /voice to toggle spoken replies in this chat."
+        self.send(cid, text, ui.keyboard(self.providers, chat, self.voice))
 
     def tap(self, cid, chat, query):
         def answer(text=""):
@@ -320,6 +333,14 @@ class Bot:
                 self.send(cid, first)
             for part in parts:
                 self.send(cid, part)
+            if task.voice_text and not task.cancelled.is_set():
+                try:
+                    audio = telegram_voice.render(task.voice_text, task.cancelled)
+                    if audio and not task.cancelled.is_set():
+                        self.api("sendVoice", {"chat_id": cid, "voice": audio})
+                except (OSError, ValueError, TelegramError):
+                    if not task.cancelled.is_set():
+                        self.send(cid, "Voice reply unavailable. The full answer is above. Use /voice off to mute.")
         except Exception:
             print("Could not deliver the run outcome.", file=sys.stderr)
         finally:
@@ -346,8 +367,11 @@ class Bot:
         for event in self.client.events(task.run_id):
             kind = event["type"]
             if kind in TERMINALS:
+                task.run_id = None
                 self.record_usage(cid, turn, event)
                 if kind == "run.completed":
+                    if self.voice and self.state[str(cid)].get("voice", True) and event["response"].strip():
+                        task.voice_text = event["response"]
                     return event["response"] or "Completed without text."
                 if kind == "run.cancelled":
                     return "Stopped."

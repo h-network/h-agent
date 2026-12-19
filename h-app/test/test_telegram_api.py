@@ -36,6 +36,30 @@ class TelegramTransportTests(unittest.TestCase):
         self.connect.assert_called_with("api.telegram.org", timeout=10)
         self.assertEqual(self.conn.close.call_count, 2)
 
+    def test_voice_is_binary_multipart_and_retries_only_explicit_rate_limit(self):
+        from email import policy
+        from email.parser import BytesParser
+
+        self.conn.getresponse.side_effect = [
+            response(429, {"parameters": {"retry_after": 2}}),
+            response(200, {"ok": True, "result": {"message_id": 17}}),
+        ]
+        audio = bytes(range(256)) + b"\r\n"
+        self.assertEqual(self.api("sendVoice", {"chat_id": 11, "voice": audio}), {"message_id": 17})
+        self.stop.wait.assert_called_once_with(2)
+        self.assertEqual(self.conn.request.call_count, 2)
+        for request in self.conn.request.call_args_list:
+            method, path, body, headers = request.args
+            self.assertEqual((method, path), ("POST", "/bot123:dummy-secret/sendVoice"))
+            raw = b"Content-Type: " + headers["Content-Type"].encode() + b"\r\n\r\n" + body
+            msg = BytesParser(policy=policy.default).parsebytes(raw)
+            chat, voice = msg.iter_parts()
+            self.assertEqual(chat.get_param("name", header="content-disposition"), "chat_id")
+            self.assertEqual(chat.get_payload(), "11")
+            self.assertEqual(voice.get_param("name", header="content-disposition"), "voice")
+            self.assertEqual(voice.get_content_type(), "audio/ogg")
+            self.assertEqual(voice.get_payload(decode=True), audio)
+
     def test_no_retry_or_diagnostics_on_ambiguous_network_error(self):
         self.conn.getresponse.side_effect = OSError("network failure on /bot123:dummy-secret/")
         with self.assertRaises(TelegramError) as caught:

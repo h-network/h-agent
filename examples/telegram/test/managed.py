@@ -32,7 +32,7 @@ if os.path.basename(sys.argv[0]) == 'claude':
                    FAKE_VENDOR_LOG=str(root / "vendor.log"), TEST_ENV_CHECK=str(root / "checks"),
                    PYTHONPATH=str(fakebin), AGENT_MCP="0", AGENT_CAPTURE="0")
         cmd = [str(prefix / "bin/h-agent"), "telegram"]
-        setup = subprocess.run([*cmd, "setup"], input=FAKE_TOKEN + "\n510\n\n\n\n\n\n", cwd=root,
+        setup = subprocess.run([*cmd, "setup"], input=FAKE_TOKEN + "\n510\n\n\n\n\n\n\n", cwd=root,
                                env=env, text=True, capture_output=True, timeout=40)
         assert FAKE_TOKEN not in setup.stdout + setup.stderr
         assert setup.returncode == 0, setup.stdout + setup.stderr
@@ -40,7 +40,7 @@ if os.path.basename(sys.argv[0]) == 'claude':
         assert settings.stat().st_mode & 0o777 == 0o600
         assert (root / "home/telegram-workspace").is_dir()
         saved = settings.read_bytes()
-        for answers, valid in [("\n" * 7, True), ("\n-123\n\n\n\n\n\n", False)]:
+        for answers, valid in [("\n" * 8, True), ("\n-123\n\n\n\n\n\n\n", False)]:
             repeated = subprocess.run([*cmd, "setup"], input=answers, cwd=root, env=env,
                                       text=True, capture_output=True, timeout=40)
             assert FAKE_TOKEN not in repeated.stdout + repeated.stderr
@@ -56,7 +56,7 @@ if os.path.basename(sys.argv[0]) == 'claude':
         assert first["env"]["AGENT_SKIP_PERMISSIONS"] == "0"
         assert "--dangerously-skip-permissions" not in first["argv"]
         env["AGENT_SKIP_PERMISSIONS"] = "0"
-        subprocess.run([*cmd, "setup"], input="\n" * 6 + "y\n", cwd=root, env=env,
+        subprocess.run([*cmd, "setup"], input="\n" * 6 + "y\nn\n", cwd=root, env=env,
                        text=True, capture_output=True, check=True, timeout=40)
         exercise(prefix, env, root, "switch")
         third, fourth = [json.loads(row) for row in (root / "vendor.log").read_text().splitlines()[2:]]

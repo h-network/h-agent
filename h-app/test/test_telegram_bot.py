@@ -23,8 +23,8 @@ class BotTests(unittest.TestCase):
         self.bot = self.make_bot()
         self.chat = {"type": "private", "id": 11}
 
-    def make_bot(self):
-        return Bot(self.api, self.client, {"claude": self.info, "codex": self.info}, {"provider": "claude"}, {11, 22}, "123")
+    def make_bot(self, voice=False):
+        return Bot(self.api, self.client, {"claude": self.info, "codex": self.info}, {"provider": "claude"}, {11, 22}, "123", voice=voice)
 
     def send(self, text, uid=1):
         self.bot.handle({"update_id": uid, "message": {"chat": self.chat, "from": {"id": 11}, "text": text}})
@@ -32,6 +32,55 @@ class BotTests(unittest.TestCase):
     def tap(self, data, mid=88, sender=11):
         self.bot.handle({"callback_query": {"from": {"id": sender}, "id": "test", "data": data,
                                           "message": {"chat": self.chat, "message_id": mid}}})
+
+    def test_voice_requires_setup_and_mute_is_private_and_persistent(self):
+        self.send("/voice on")
+        self.assertIn("setup", self.api.call_args.args[1]["text"])
+        self.assertNotIn("voice", self.bot.state["11"])
+        self.bot = self.make_bot(voice=True)
+        self.send("/status")
+        self.assertIn("🔊 Voice · On", str(self.api.call_args.args[1]["reply_markup"]))
+        self.send("🔊 Voice · On", 2)
+        self.send("🔊 Voice · On", 2)  # Telegram redelivery
+        self.bot = self.make_bot(voice=True)
+        self.send("/status", 3)
+        self.assertIn("🔊 Voice · Off", str(self.api.call_args.args[1]["reply_markup"]))
+        self.bot.handle({"update_id": 4, "message": {"chat": {"type": "private", "id": 22},
+                                                     "from": {"id": 22}, "text": "/status"}})
+        self.assertIn("🔊 Voice · On", str(self.api.call_args.args[1]["reply_markup"]))
+        self.send("/voice on", 5)
+        self.assertTrue(self.bot.state["11"]["voice"])
+        self.client.submit.assert_not_called()
+
+    @patch("h_agent.telegram_bot.telegram_voice.render", return_value=b"ogg")
+    def test_only_successful_final_text_is_spoken_and_text_arrives_first(self, render):
+        self.bot = self.make_bot(voice=True)
+        self.send("/start")
+        turn = {"provider": "claude", "conversation_id": "tg-test", "prompt": "private"}
+        self.client.submit.return_value = "id"
+        for final in [{"type": "run.failed", "error": {"code": "storage_failed"}, "response": "unsaved"},
+                      {"type": "run.cancelled"}, {"type": "run.completed", "response": ""}]:
+            self.client.events.return_value = [final]
+            self.bot.execute(11, Task(), turn, 1)
+        self.send("/voice off", 2)
+        self.client.events.return_value = [{"type": "assistant.delta", "text": "draft"},
+                                           {"type": "run.completed", "response": "hello"}]
+        self.bot.execute(11, Task(), turn, 3)
+        render.assert_not_called()
+        self.send("/voice on", 4)
+        task = Task()
+        self.bot.execute(11, task, turn, 5)
+        render.assert_called_once_with("hello", task.cancelled)
+        text, audio = self.api.call_args_list[-2:]
+        self.assertEqual(text.args[1]["text"], "hello")
+        self.assertEqual(audio.args, ("sendVoice", {"chat_id": 11, "voice": b"ogg"}))
+        render.side_effect = ValueError("sensitive diagnostic")
+        self.bot.execute(11, Task(), turn, 6)
+        self.assertIn("Voice reply unavailable", self.api.call_args.args[1]["text"])
+        self.assertNotIn("sensitive diagnostic", str(self.api.call_args_list))
+        render.side_effect = lambda text, cancelled: (cancelled.set() or b"late")
+        self.bot.execute(11, Task(), turn, 7)
+        self.assertEqual(self.api.call_args.args[1]["text"], "hello")
 
     def test_callback_scope_and_expiry(self):
         self.send("/model")

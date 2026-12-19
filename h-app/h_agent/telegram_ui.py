@@ -9,7 +9,7 @@ CLIS = {"claude": "🤖 Claude", "codex": "⚙️ Codex", "agy": "💫 Agy", "gr
 _LABELS = {
     "memory": "🧠 Memory", "sessions": "📂 Sessions", "settings": "⚙️ Settings", "help": "❓ Help",
     "model": "🎛 Model", "effort": "⚡ Effort", "recall": "🧠 Recall",
-    "usage": "📊 Usage", "status": "📍 Status", "new": "✨ New chat",
+    "voice": "🔊 Voice", "usage": "📊 Usage", "status": "📍 Status", "new": "✨ New chat",
 }
 _ROWS = (("model", "effort"), ("memory", "usage"), ("sessions", "new"), ("settings", "help"))
 _PAGE_SIZE = 7
@@ -48,8 +48,12 @@ def settings(info, chat):
     }
 
 
-def keyboard(providers, chat):
+def keyboard(providers, chat, voice=False):
     values = settings(providers[chat["provider"]], chat)
+    rows = _ROWS
+    if voice:
+        values["voice"] = "On" if chat.get("voice", True) else "Off"
+        rows = _ROWS[:-1] + (("voice", "settings", "help"),)
     cli_row = [{"text": CLIS[name] + (" ●" if name == chat["provider"] else "")}
                for name in providers]
 
@@ -61,7 +65,7 @@ def keyboard(providers, chat):
 
     return {
         "resize_keyboard": True, "is_persistent": True,
-        "keyboard": [cli_row] + [[{"text": label(key)} for key in row] for row in _ROWS],
+        "keyboard": [cli_row] + [[{"text": label(key)} for key in row] for row in rows],
     }
 
 

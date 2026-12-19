@@ -36,7 +36,7 @@ usage: h-agent [claude|agy|codex|grok] [args...]
   session  list or forget local conversations
   serve    optional authenticated HTTP API with local conversation files
            run, session and serve require Python 3.10+
-  telegram private one-agent Telegram bot (Python 3.10+ standard library)
+  telegram private one-agent Telegram bot (Python 3.10+, optional local voice)
            use 'h-agent telegram setup' once, then 'h-agent telegram'
   claude   --dangerously-skip-permissions, Bash by default
   agy      --dangerously-skip-permissions

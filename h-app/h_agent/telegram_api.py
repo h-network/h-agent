@@ -4,6 +4,7 @@
 from contextlib import closing
 from http.client import HTTPException, HTTPSConnection
 import json
+import secrets
 import sys
 
 
@@ -13,8 +14,18 @@ COMMANDS = {
     "sessions": "Resume, rename or delete a conversation", "rename": "Rename this session with /rename Name",
     "settings": "Show session and command permissions", "profile": "Choose a granted tuning profile",
     "model": "Choose a model", "effort": "Choose reasoning effort", "recall": "Toggle prior context",
+    "voice": "Toggle local voice replies for this chat",
     "usage": "Show last run and session usage", "new": "Start a fresh conversation", "cancel": "Stop this run",
 }
+
+
+def voice_upload(chat_id, audio):
+    boundary = secrets.token_hex(24)
+    prefix = (f'--{boundary}\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n{chat_id:d}\r\n'
+              f'--{boundary}\r\nContent-Disposition: form-data; name="voice"; filename="reply.ogg"\r\n'
+              'Content-Type: audio/ogg\r\n\r\n')
+    payload = prefix.encode() + audio + f"\r\n--{boundary}--\r\n".encode()
+    return payload, {"Content-Type": f"multipart/form-data; boundary={boundary}"}
 
 
 class TelegramError(Exception):
@@ -36,8 +47,11 @@ class Telegram:
             # polling. HTTPSConnection verifies TLS and never follows redirects.
             timeout = 35 if method == "getUpdates" else 10
             with closing(HTTPSConnection("api.telegram.org", timeout=timeout)) as conn:
-                conn.request("POST", f"/bot{self._token}/{method}", json.dumps(body).encode(),
-                             {"Content-Type": "application/json"})
+                if method == "sendVoice":
+                    payload, headers = voice_upload(body["chat_id"], body["voice"])
+                else:
+                    payload, headers = json.dumps(body).encode(), {"Content-Type": "application/json"}
+                conn.request("POST", f"/bot{self._token}/{method}", payload, headers)
                 response = conn.getresponse()
                 code = response.status
                 data = json.loads(response.read())
@@ -72,7 +86,7 @@ class Telegram:
         except TelegramError as error:
             # Only explicit flood-control rejections are safe to replay. A
             # network failure can mean Telegram already delivered the message.
-            if (method not in ("sendMessage", "editMessageText") or not error.retry
+            if (method not in ("sendMessage", "editMessageText", "sendVoice") or not error.retry
                     or error.retry > 60 or self._stop.wait(error.retry)):
                 raise
         return self._request(method, body)
