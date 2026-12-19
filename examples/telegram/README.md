@@ -113,7 +113,7 @@ pickers do not spend an inference turn.
 [      🎛 Model · Default     ] [ ⚡ Effort · High ]
 [      🧠 Memory · 3 turns    ] [ 📊 Usage         ]
 [      📂 Sessions            ] [ ✨ New chat      ]
-[      ⚙️ Settings            ] [ ❓ Help          ]
+[ 🛠 Activity · On ] [ ⚙️ Settings ] [ ❓ Help     ]
 ```
 
 Try asking Claude to summarize an incident. Tap **Memory** and choose
@@ -132,9 +132,10 @@ clears CLI-specific model, effort and optional profile choices.
 | `/sessions` | Reopen a named chat, rename it or confirm deletion of the active transcript. Deleting a conversation leaves workspace files intact. |
 | `/rename Research` | Set a private display name for this session. The underlying session ID stays the same. |
 | `/new` | Confirm a fresh conversation. The old one stays in Sessions. CLI, tuning and memory settings carry over. |
+| `/activity`, `/activity on`, `/activity off` | Toggle or set live tool activity in the reply bubble for this private chat (independent of streamed text and voice). |
 | `/voice`, `/voice on`, `/voice off` | Toggle or set spoken replies for this private chat when enabled in setup. |
 | `/usage` | Show the last run's numeric counters and sums of reported token counters per CLI for this session since bot startup. Partial counts and overlapping counters are possible. |
-| `/settings`, `/status` | Show active session, CLI, activity, model, effort, profile, memory and command policy. |
+| `/settings`, `/status` | Show active session, CLI, activity, model, effort, tool activity toggle, profile, memory and command policy. |
 | `/profile` | Choose a service-granted tuning profile if available and not fixed by the operator. |
 | `/cancel` | Request cancellation, just like **Stop**. This cannot undo commands already executed. |
 
@@ -144,10 +145,25 @@ empty history. The bot remembers the last chat number across restarts. For
 example, after deleting Chat 2, the next new session is Chat 3.
 
 This version accepts text in private chats. A second prompt during a run gets
-a busy reply. Other chats can still run. Streaming varies by provider. Some
-return a whole message at once. The final result replaces the draft and long
-answers split into plain-text messages. Tool activity omits raw arguments and
-tool output. The assistant's answer can still include sensitive information.
+a busy reply. Other chats can still run. While a run is active, the bot keeps a
+single live reply bubble with the active CLI, refreshes Telegram's typing
+indicator off the polling thread, lists ordered active and completed tool steps
+(trimmed with a sliding window on long runs), and keeps a bounded tool status
+section above streamed text without wiping earlier output. Tap **🛠 Activity**
+or use `/activity off` to mute live tool details for your private chat while
+keeping streamed text and optional voice unchanged. Long live streams show the
+latest tail while running, then leave clean final text split at paragraph, line
+or word boundaries within Telegram's UTF-16 limit. Live edits throttle and back
+off on Telegram 429 rate limits without stacking competing retries. Tapping
+**Stop** or sending `/cancel` clears the button off the polling thread and
+preserves any streamed partial text with a stopped footer without sending
+partial cancelled text to voice or session memory. Errors and unknown outcomes
+replace drafts instead of leaving unverified text behind. When local voice
+replies are enabled, the bot shows Telegram's recording-voice indicator while
+Bryce synthesizes the audio note. Streaming varies by provider; some return a
+whole message at once. Tool activity shows tool names and states only—never raw
+arguments, output or reasoning. The assistant's answer can still include
+sensitive information.
 
 ## Configuration and recovery
 

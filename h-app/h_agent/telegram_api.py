@@ -14,6 +14,7 @@ COMMANDS = {
     "sessions": "Resume, rename or delete a conversation", "rename": "Rename this session with /rename Name",
     "settings": "Show session and command permissions", "profile": "Choose a granted tuning profile",
     "model": "Choose a model", "effort": "Choose reasoning effort", "recall": "Toggle prior context",
+    "activity": "Toggle live tool activity for this chat",
     "voice": "Toggle local voice replies for this chat",
     "usage": "Show last run and session usage", "new": "Start a fresh conversation", "cancel": "Stop this run",
 }
@@ -26,6 +27,56 @@ def voice_upload(chat_id, audio):
               'Content-Type: audio/ogg\r\n\r\n')
     payload = prefix.encode() + audio + f"\r\n--{boundary}--\r\n".encode()
     return payload, {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+
+
+def _clean_str(text):
+    try:
+        text.encode("utf-8")
+        return text
+    except UnicodeEncodeError:
+        return "".join("\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in text)
+
+
+def _sanitize(value):
+    if isinstance(value, str):
+        return _clean_str(value)
+    if isinstance(value, list):
+        return [_sanitize(item) for item in value]
+    if isinstance(value, dict):
+        return {(_clean_str(k) if isinstance(k, str) else k): _sanitize(v) for k, v in value.items()}
+    return value
+
+
+def utf16_len(text):
+    """Count UTF-16 code units as Telegram measures message length."""
+    return sum(2 if ord(ch) > 0xffff else 1 for ch in text)
+
+
+def fit_head(text, limit):
+    """Keep the longest prefix within limit UTF-16 code units."""
+    if limit <= 0 or not text:
+        return ""
+    units = end = 0
+    while end < len(text):
+        units += 2 if ord(text[end]) > 0xffff else 1
+        if units > limit:
+            break
+        end += 1
+    return text[:end]
+
+
+def fit_tail(text, limit):
+    """Keep the longest suffix within limit UTF-16 code units."""
+    if limit <= 0 or not text:
+        return ""
+    units = 0
+    start = len(text)
+    while start > 0:
+        units += 2 if ord(text[start - 1]) > 0xffff else 1
+        if units > limit:
+            break
+        start -= 1
+    return text[start:]
 
 
 class TelegramError(Exception):
@@ -50,7 +101,7 @@ class Telegram:
                 if method == "sendVoice":
                     payload, headers = voice_upload(body["chat_id"], body["voice"])
                 else:
-                    payload, headers = json.dumps(body).encode(), {"Content-Type": "application/json"}
+                    payload, headers = json.dumps(_sanitize(body)).encode(), {"Content-Type": "application/json"}
                 conn.request("POST", f"/bot{self._token}/{method}", payload, headers)
                 response = conn.getresponse()
                 code = response.status
@@ -65,9 +116,9 @@ class Telegram:
                 if type(data.get("error_code")) is int and 400 <= data["error_code"] <= 599:
                     code = data["error_code"]
                 description = data.get("description")
-                if (method == "editMessageText" and code == 400 and isinstance(description, str)
-                        and "message is not modified" in description.lower()):
-                    # The last streamed draft can already match the final answer.
+                if (method in ("editMessageText", "editMessageReplyMarkup") and code == 400
+                        and isinstance(description, str) and "message is not modified" in description.lower()):
+                    # The last streamed draft or markup can already match the target state.
                     return {}
                 params = data.get("parameters")
                 if code == 429 and isinstance(params, dict):
@@ -86,8 +137,8 @@ class Telegram:
         except TelegramError as error:
             # Only explicit flood-control rejections are safe to replay. A
             # network failure can mean Telegram already delivered the message.
-            if (method not in ("sendMessage", "editMessageText", "sendVoice") or not error.retry
-                    or error.retry > 60 or self._stop.wait(error.retry)):
+            if (method not in ("sendMessage", "editMessageText", "sendVoice")
+                    or not error.retry or error.retry > 60 or self._stop.wait(error.retry)):
                 raise
         return self._request(method, body)
 
@@ -128,21 +179,30 @@ def poll(api, handle, stop):
             offset = update["update_id"] + 1
 
 
-def chunks(text):
+def chunks(text, limit=4000):
     """Keep each part below Telegram's limit even when counted as UTF-16."""
     start = 0
+    half = limit // 2
     while start < len(text):
         end = start
-        units = split = 0
+        units = para = line = space = 0
         while end < len(text):
             char = text[end]
             units += 2 if ord(char) > 0xffff else 1
-            if units > 4000:
+            if units > limit:
                 break
             end += 1
-            if char == "\n" and units >= 2000:
-                split = end
-        if end < len(text) and split:
-            end = split
+            if units >= half:
+                if char == "\n":
+                    if end - start >= 2 and text[end - 2] == "\n":
+                        para = end
+                    line = end
+                elif char in (" ", "\t"):
+                    space = end
+        if end < len(text):
+            for split in (para, line, space):
+                if split and text[split:].strip():
+                    end = split
+                    break
         yield text[start:end]
         start = end

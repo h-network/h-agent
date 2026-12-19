@@ -27,13 +27,20 @@ class TelegramUITests(unittest.TestCase):
         labels = [button["text"] for row in keyboard["keyboard"] for button in row]
         self.assertEqual(list(map(ui.command, labels)),
                          ["cli:claude", "cli:codex", "model", "effort", "memory", "usage", "sessions", "new",
-                          "settings", "help"])
+                          "activity", "settings", "help"])
         self.assertEqual(labels[:2], ["🤖 Claude ●", "⚙️ Codex"])
         labels = labels[2:]
         self.assertTrue(labels[0].endswith("🟠" * 21 + "…"))
         self.assertIn("high", labels[1])
         self.assertIn("Off", labels[2])
-        self.assertEqual(ui.settings(INFO, {}), {"model": "Default", "effort": "Default", "memory": "3 turns"})
+        self.assertEqual(labels[6], "🛠 Activity · On")
+        self.assertEqual(ui.settings(INFO, {}),
+                         {"model": "Default", "effort": "Default", "memory": "3 turns", "activity": "On"})
+        voice_kb = ui.keyboard({"claude": INFO}, {"provider": "claude", "activity": False}, voice=True)
+        voice_labels = [button["text"] for row in voice_kb["keyboard"] for button in row]
+        self.assertIn("🛠 Activity · Off", voice_labels)
+        self.assertIn("🔊 Voice · On", voice_labels)
+        self.assertEqual(ui.command("🛠 Activity · Off"), "activity")
 
     def test_commands_and_path_prompts(self):
         self.assertEqual(ui.command("/MODEL@my_bot"), "model")

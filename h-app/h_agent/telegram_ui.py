@@ -8,10 +8,10 @@ import secrets
 CLIS = {"claude": "🤖 Claude", "codex": "⚙️ Codex", "agy": "💫 Agy", "grok": "🚀 Grok"}
 _LABELS = {
     "memory": "🧠 Memory", "sessions": "📂 Sessions", "settings": "⚙️ Settings", "help": "❓ Help",
-    "model": "🎛 Model", "effort": "⚡ Effort", "recall": "🧠 Recall",
+    "model": "🎛 Model", "effort": "⚡ Effort", "recall": "🧠 Recall", "activity": "🛠 Activity",
     "voice": "🔊 Voice", "usage": "📊 Usage", "status": "📍 Status", "new": "✨ New chat",
 }
-_ROWS = (("model", "effort"), ("memory", "usage"), ("sessions", "new"), ("settings", "help"))
+_ROWS = (("model", "effort"), ("memory", "usage"), ("sessions", "new"), ("activity", "settings", "help"))
 _PAGE_SIZE = 7
 
 
@@ -45,6 +45,7 @@ def settings(info, chat):
         "model": info["model"].get("fixed") or chat.get("model") or "Default",
         "effort": chat.get("effort") or "Default",
         "memory": "Off" if not turns else f"{turns} turn" + ("s" if turns != 1 else ""),
+        "activity": "On" if chat.get("activity", True) else "Off",
     }
 
 
@@ -53,7 +54,7 @@ def keyboard(providers, chat, voice=False):
     rows = _ROWS
     if voice:
         values["voice"] = "On" if chat.get("voice", True) else "Off"
-        rows = _ROWS[:-1] + (("voice", "settings", "help"),)
+        rows = _ROWS[:-1] + (("activity", "voice"), ("settings", "help"))
     cli_row = [{"text": CLIS[name] + (" ●" if name == chat["provider"] else "")}
                for name in providers]
 

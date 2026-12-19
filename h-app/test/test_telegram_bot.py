@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
@@ -71,16 +72,21 @@ class BotTests(unittest.TestCase):
         task = Task()
         self.bot.execute(11, task, turn, 5)
         render.assert_called_once_with("hello", task.cancelled)
-        text, audio = self.api.call_args_list[-2:]
+        text, action, audio = self.api.call_args_list[-3:]
         self.assertEqual(text.args[1]["text"], "hello")
+        self.assertEqual(action.args, ("sendChatAction", {"chat_id": 11, "action": "record_voice"}))
         self.assertEqual(audio.args, ("sendVoice", {"chat_id": 11, "voice": b"ogg"}))
         render.side_effect = ValueError("sensitive diagnostic")
         self.bot.execute(11, Task(), turn, 6)
         self.assertIn("Voice reply unavailable", self.api.call_args.args[1]["text"])
         self.assertNotIn("sensitive diagnostic", str(self.api.call_args_list))
+        self.api.reset_mock()
         render.side_effect = lambda text, cancelled: (cancelled.set() or b"late")
         self.bot.execute(11, Task(), turn, 7)
-        self.assertEqual(self.api.call_args.args[1]["text"], "hello")
+        methods = [c.args[0] for c in self.api.call_args_list]
+        self.assertNotIn("sendVoice", methods)
+        edits = [c.args[1]["text"] for c in self.api.call_args_list if c.args[0] == "editMessageText"]
+        self.assertEqual(edits[-1], "hello")
 
     def test_callback_scope_and_expiry(self):
         self.send("/model")
@@ -280,3 +286,107 @@ class BotTests(unittest.TestCase):
             turn = thread.call_args.kwargs["args"][2]
         self.assertNotEqual(turn["conversation_id"], "tg-old")
         self.assertEqual(self.make_bot().state["11"]["sessions"], {turn["conversation_id"]: "Chat 8"})
+
+    def test_live_bubble_sequence_tools_cancel_storage_failed_and_whitespace(self):
+        self.client.submit.return_value = "run-1"
+        turn = {"provider": "claude", "conversation_id": "tg-test", "prompt": "check"}
+
+        # Cancelled run preserves streamed partial text, clears Stop off the polling thread, and skips voice.
+        self.bot = self.make_bot(voice=True)
+        self.send("/status")
+        self.api.reset_mock()
+        task = Task()
+        self.bot.active[11] = task
+        cleared = threading.Event()
+        original_api = self.api.side_effect
+
+        def track_api(method, body):
+            if method == "editMessageReplyMarkup":
+                cleared.set()
+            return {"message_id": 88}
+
+        self.api.side_effect = track_api
+
+        def cancel_mid_stream(_run_id):
+            yield {"type": "assistant.delta", "text": "Partial answer"}
+            self.bot.cancel(task)
+            self.assertTrue(cleared.wait(timeout=1.0))
+            yield {"type": "assistant.delta", "text": " ignored"}
+            yield {"type": "run.cancelled"}
+
+        self.client.events.side_effect = cancel_mid_stream
+        with patch("h_agent.telegram_bot.telegram_voice.render") as render:
+            self.bot.execute(11, task, turn, 1)
+            render.assert_not_called()
+        self.api.side_effect = original_api
+        methods = [c.args[0] for c in self.api.call_args_list]
+        self.assertIn("editMessageReplyMarkup", methods)
+        self.assertNotIn("sendVoice", methods)
+        self.assertEqual(self.api.call_args_list[-1].args[0], "editMessageText")
+        self.assertEqual(self.api.call_args_list[-1].args[1]["text"], "Partial answer\n\n⏹ Stopped.")
+        self.assertEqual(self.api.call_args_list[-1].args[1]["reply_markup"], {"inline_keyboard": []})
+
+        # Cancelled before start does not submit a run or attach Stop.
+        self.api.reset_mock()
+        self.client.submit.reset_mock()
+        pre_cancelled = Task()
+        pre_cancelled.cancelled.set()
+        self.bot.execute(11, pre_cancelled, turn, 2)
+        self.client.submit.assert_not_called()
+        self.assertEqual(len(self.api.call_args_list), 1)
+        self.assertEqual(self.api.call_args_list[0].args[1]["text"], "⏹ Stopped.")
+        self.assertNotIn("reply_markup", self.api.call_args_list[0].args[1])
+
+        # storage_failed preserves response; whitespace-only completion or storage_failed degrades safely.
+        self.client.events.side_effect = None
+        for event, expected in [
+            ({"type": "run.failed", "error": {"code": "storage_failed"}, "response": "Kept"},
+             "Could not save this exchange.\n\nKept"),
+            ({"type": "run.failed", "error": {"code": "storage_failed"}, "response": "   \n"},
+             "Run failed · storage_failed"),
+            ({"type": "run.completed", "response": "   \n\t"}, "Completed without text."),
+        ]:
+            self.api.reset_mock()
+            self.client.events.return_value = [event]
+            self.bot.execute(11, Task(), turn, 3)
+            self.assertEqual(self.api.call_args_list[-1].args[1]["text"], expected)
+
+    @patch("h_agent.telegram_bot.telegram_voice.render", return_value=b"ogg")
+    def test_activity_toggle_is_private_persistent_and_independent_of_text_and_voice(self, render):
+        self.bot = self.make_bot(voice=True)
+        self.send("/status")
+        self.assertIn("Activity · On", self.api.call_args.args[1]["text"])
+        self.assertIn("🛠 Activity · On", str(self.api.call_args.args[1]["reply_markup"]))
+        self.send("/activity invalid", 2)
+        self.assertIn("Use /activity on or /activity off.", self.api.call_args.args[1]["text"])
+        self.send("🛠 Activity · On", 3)
+        self.send("🛠 Activity · On", 3)  # Telegram redelivery
+        self.bot = self.make_bot(voice=True)
+        self.send("/status", 4)
+        self.assertIn("Activity · Off", self.api.call_args.args[1]["text"])
+        self.assertIn("🛠 Activity · Off", str(self.api.call_args.args[1]["reply_markup"]))
+        # Chat 22 stays unaffected (default On).
+        self.bot.handle({"update_id": 5, "message": {"chat": {"type": "private", "id": 22},
+                                                     "from": {"id": 22}, "text": "/status"}})
+        self.assertIn("Activity · On", self.api.call_args.args[1]["text"])
+
+        # With Activity Off in chat 11, tool events are muted while streamed text and voice still work.
+        self.api.reset_mock()
+        self.client.submit.return_value = "run-muted"
+        self.client.events.return_value = [
+            {"type": "tool.started", "tool": "Bash", "call_id": "c1"},
+            {"type": "tool.completed", "tool": "Bash", "call_id": "c1"},
+            {"type": "assistant.delta", "text": "streamed"},
+            {"type": "run.completed", "response": "final answer"},
+        ]
+        turn = {"provider": "claude", "conversation_id": "tg-test", "prompt": "run"}
+        self.bot.execute(11, Task(), turn, 6)
+        texts = [c.args[1]["text"] for c in self.api.call_args_list if c.args[0] in ("sendMessage", "editMessageText")]
+        self.assertFalse(any("Bash" in t or "🛠" in t for t in texts), texts)
+        self.assertIn("streamed", texts)
+        self.assertEqual(texts[-1], "final answer")
+        render.assert_called_once()
+        self.assertEqual(self.api.call_args_list[-1].args, ("sendVoice", {"chat_id": 11, "voice": b"ogg"}))
+
+        self.send("/activity on", 7)
+        self.assertTrue(self.bot.state["11"]["activity"])

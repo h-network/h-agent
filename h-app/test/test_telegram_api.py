@@ -6,7 +6,7 @@ from threading import Event
 import unittest
 from unittest.mock import Mock, call, patch
 
-from h_agent.telegram_api import COMMANDS, Telegram, TelegramError, chunks, poll
+from h_agent.telegram_api import COMMANDS, Telegram, TelegramError, chunks, fit_head, fit_tail, poll, utf16_len
 
 
 def response(status, data):
@@ -102,12 +102,19 @@ class TelegramTransportTests(unittest.TestCase):
     def test_only_unchanged_edit_is_treated_as_success(self):
         same = response(400, {"ok": False, "description": "Bad Request: message is not modified: same markup"})
         missing = response(400, {"ok": False, "description": "Bad Request: message to edit not found"})
-        self.conn.getresponse.side_effect = [same, missing, same]
+        self.conn.getresponse.side_effect = [same, same, missing, same]
         self.assertEqual(self.api("editMessageText", {}), {})
+        self.assertEqual(self.api("editMessageReplyMarkup", {}), {})
         for method in ("editMessageText", "sendMessage"):
             with self.assertRaises(TelegramError) as caught:
                 self.api(method, {})
             self.assertEqual(caught.exception.code, 400)
+
+    def test_lone_surrogates_are_sanitized_before_json_encoding(self):
+        self.conn.getresponse.return_value = response(200, {"ok": True, "result": {"message_id": 1}})
+        self.api("sendMessage", {"chat_id": 11, "text": "bad\ud800end"})
+        payload = json.loads(self.conn.request.call_args.args[2].decode("utf-8"))
+        self.assertEqual(payload["text"], "bad\ufffdend")
 
     def test_shutdown_interrupts_retry_wait(self):
         self.conn.getresponse.return_value = response(429, {"parameters": {"retry_after": 1}})
@@ -169,3 +176,25 @@ class TelegramPollingTests(unittest.TestCase):
         self.assertTrue(all(0 < len(part.encode("utf-16-le")) <= 8000 for part in parts))
         self.assertEqual("".join(parts), text)
         self.assertEqual(list(chunks("")), [])
+
+    def test_chunks_prefer_paragraph_line_and_word_boundaries_losslessly(self):
+        para = "a" * 2400 + "\n\n"
+        rest = "b" * 2000
+        parts = list(chunks(para + rest))
+        self.assertEqual(parts, [para, rest])
+
+        words = "word " * 1000
+        wparts = list(chunks(words))
+        self.assertEqual("".join(wparts), words)
+        self.assertTrue(wparts[0].endswith(" "))
+        self.assertTrue(all(utf16_len(p) <= 4000 for p in wparts))
+
+        # Trailing whitespace after a line break does not produce a whitespace-only chunk.
+        padded = "a" * 3000 + "\n" + " " * 1200
+        pparts = list(chunks(padded))
+        self.assertEqual("".join(pparts), padded)
+        self.assertEqual(len(pparts), 2)
+
+        self.assertEqual(fit_head("a😀b", 3), "a😀")
+        self.assertEqual(fit_tail("a😀b", 3), "😀b")
+        self.assertEqual(utf16_len("a😀b"), 4)

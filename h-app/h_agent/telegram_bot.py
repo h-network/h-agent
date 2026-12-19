@@ -16,6 +16,7 @@ import time
 from . import telegram_ui as ui, telegram_voice
 from .jobs import Problem, TERMINALS
 from .telegram_api import TelegramError, chunks
+from .telegram_bubble import LiveBubble
 
 BUSY = "Still working. Use Stop or /cancel before starting another run."
 UNCERTAIN = "Run outcome unknown. Check the workspace before repeating the request."
@@ -27,6 +28,7 @@ class Task:
     voice_text: str | None = None
     message_id: int | None = None
     run_id: str | None = None
+    bubble: LiveBubble | None = None
     cancelled: threading.Event = field(default_factory=threading.Event)
     done: threading.Event = field(default_factory=threading.Event)
 
@@ -138,7 +140,7 @@ class Bot:
             args = text.split(maxsplit=1)
             if key == "cli" and len(args) == 2:
                 key = "cli:" + args[1].strip().lower()
-            if key and key not in ("recall", "rename", "voice") and not key.startswith("cli:"):
+            if key and key not in ("recall", "rename", "voice", "activity") and not key.startswith("cli:"):
                 return self.control(cid, chat, key)
             if cid in self.active:
                 return self.send(cid, BUSY)
@@ -149,6 +151,11 @@ class Bot:
             if key:
                 if key == "recall":
                     chat["history_turns"] = None if chat.get("history_turns") == 0 else 0
+                elif key == "activity":
+                    choice = args[1].strip().lower() if text.startswith("/") and len(args) == 2 else ""
+                    if choice not in ("", "on", "off"):
+                        return self.send(cid, "Use /activity on or /activity off.")
+                    chat["activity"] = choice == "on" if choice else not chat.get("activity", True)
                 elif key == "voice":
                     if not self.voice:
                         return self.send(cid, "Voice replies are disabled. Enable them in h-agent telegram setup.")
@@ -210,6 +217,7 @@ class Bot:
             label = chat["sessions"].get(chat["session"], "No active chat")
             text = (f"{ui.CLIS[chat['provider']]} · {activity}\nSession · {label}\n"
                     f"Model · {display['model']}\nEffort · {display['effort']}\nMemory · {display['memory']}\n"
+                    f"Activity · {display['activity']}\n"
                     f"Profile · {chat.get('profile') or 'Default'}\nUnattended execution · {self.permissions}")
             if self.voice:
                 text += "\nVoice · " + ("Bryce at 1.2×" if chat.get("voice", True) else "Off")
@@ -236,6 +244,7 @@ class Bot:
             text = (f"Connected to {chat['provider']}. Send a message to get started.\n"
                     "Switch CLI to stay in this conversation. Memory controls how many exchanges it sees. "
                     "Off still saves replies. Open Sessions to resume earlier chats. Use /rename Name to label one.\n"
+                    "Tap Activity or send /activity to toggle live tool progress. "
                     "Tap Stop or send /cancel during a run. See /settings for permissions.")
             if self.voice:
                 text += "\nTap Voice or send /voice to toggle spoken replies in this chat."
@@ -296,6 +305,8 @@ class Bot:
 
     def cancel(self, task):
         task.cancelled.set()
+        if task.bubble is not None:
+            task.bubble.mark_stopping()
         if task.run_id:
             self.client.cancel(task.run_id)
 
@@ -309,31 +320,29 @@ class Bot:
             task.done.wait(max(0, deadline - time.monotonic()))
 
     def execute(self, cid, task, turn, uid):
-        buttons = {"inline_keyboard": [[{"text": "⏹ Stop", "callback_data": task.button}]]}
+        show_activity = bool(self.state.get(str(cid), {}).get("activity", True))
+        bubble = LiveBubble(self.api, cid, turn["provider"], task.button, show_activity=show_activity)
+        task.bubble = bubble
         try:
-            task.message_id = self.send(cid, "Working…", buttons)["message_id"]
-            final = "Stopped."
+            if task.cancelled.is_set():
+                self.send(cid, "⏹ Stopped.")
+                return
+            task.message_id = bubble.start()
+            final = "⏹ Stopped."
             if not task.cancelled.is_set():
                 try:
                     task.run_id = self.client.submit(turn, f"{turn['conversation_id']}-{uid}")
                     if task.cancelled.is_set():
                         self.cancel(task)
-                    final = self.stream(cid, task, buttons, turn)
+                    final = self.stream(cid, task, bubble, turn)
                 except Problem as exc:
                     final = UNCERTAIN if task.run_id else "Request rejected · " + exc.code
                 except Exception:
                     final = UNCERTAIN
-            parts = chunks(final)
-            first = next(parts)
-            try:
-                self.send(cid, first, edit=task.message_id)
-            except TelegramError as exc:
-                if exc.code != 400:
-                    raise
-                self.send(cid, first)
-            for part in parts:
-                self.send(cid, part)
+            bubble.finish(final)
             if task.voice_text and not task.cancelled.is_set():
+                with suppress(TelegramError):
+                    self.api("sendChatAction", {"chat_id": cid, "action": "record_voice"})
                 try:
                     audio = telegram_voice.render(task.voice_text, task.cancelled)
                     if audio and not task.cancelled.is_set():
@@ -344,6 +353,7 @@ class Bot:
         except Exception:
             print("Could not deliver the run outcome.", file=sys.stderr)
         finally:
+            bubble.close()
             self.active.pop(cid, None)
             task.done.set()
 
@@ -361,35 +371,24 @@ class Bot:
             totals[provider] = counts
         self.usage[key] = (provider + " · " + ui.usage_text(event), totals)
 
-    def stream(self, cid, task, buttons, turn):
-        draft = last = ""
-        next_edit = 0
+    def stream(self, cid, task, bubble, turn):
         for event in self.client.events(task.run_id):
             kind = event["type"]
             if kind in TERMINALS:
                 task.run_id = None
                 self.record_usage(cid, turn, event)
                 if kind == "run.completed":
-                    if self.voice and self.state[str(cid)].get("voice", True) and event["response"].strip():
-                        task.voice_text = event["response"]
-                    return event["response"] or "Completed without text."
+                    response = event.get("response")
+                    if isinstance(response, str) and response.strip():
+                        if self.voice and self.state.get(str(cid), {}).get("voice", True):
+                            task.voice_text = response
+                        return response
+                    return "Completed without text."
                 if kind == "run.cancelled":
-                    return "Stopped."
-                if event["error"]["code"] == "storage_failed" and event.get("response"):
-                    return "Could not save this exchange.\n\n" + event["response"]
+                    return bubble.cancelled_text()
+                response = event.get("response")
+                if event["error"]["code"] == "storage_failed" and isinstance(response, str) and response.strip():
+                    return "Could not save this exchange.\n\n" + response
                 return "Run failed · " + event["error"]["code"]
-            if kind == "assistant.delta":
-                draft += event["text"]
-            elif kind == "assistant.message":
-                draft = event["text"]
-            elif kind != "tool.started":
-                continue
-            if time.monotonic() < next_edit:
-                continue
-            text = ("🔧 Running " + (event.get("tool") or "tool") + "…" if kind == "tool.started"
-                    else next(chunks(draft), ""))
-            if text.strip() and text != last:
-                last, next_edit = text, time.monotonic() + 1
-                with suppress(TelegramError):
-                    self.send(cid, text, buttons, edit=task.message_id)
+            bubble.on_event(event)
         return UNCERTAIN
