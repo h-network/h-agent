@@ -39,6 +39,28 @@ class TelegramSetupTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             telegram.choose_model("http://localhost", "old")
 
+    def test_inference_prompt_only_asks_for_url_if_enabled(self):
+        url = "http://localhost:8000"
+        with patch("builtins.input", side_effect=[""]) as prompt:
+            self.assertEqual(telegram.inference_url(""), "")
+            prompt.assert_called_once_with("Use local inference? [y/N]: ")
+        with patch("builtins.input", side_effect=["invalid", "YES", url]) as prompt:
+            self.assertEqual(telegram.inference_url(""), url)
+            self.assertEqual(prompt.call_args.args[0], "Local inference URL: ")
+        with patch("builtins.input", side_effect=["", ""]) as prompt:
+            self.assertEqual(telegram.inference_url(url), url)
+            self.assertIn("[Y/n]", prompt.call_args_list[0].args[0])
+        with patch("builtins.input", side_effect=["y", ""]), self.assertRaises(ValueError):
+            telegram.inference_url("")
+
+    def test_setup_checks_runtime_before_prompting_for_secrets(self):
+        with patch("h_agent.telegram.read_config", return_value={}), \
+                patch("h_agent.telegram.shutil.which", return_value=None), \
+                patch("h_agent.telegram.setup") as prompts, \
+                patch("h_agent.telegram.signal.signal"), patch.dict("os.environ"):
+            self.assertEqual(telegram.main(["setup"]), 1)
+            prompts.assert_not_called()
+
     @patch("h_agent.telegram.shutil.which", return_value="/usr/bin/claude")
     def test_rerun_can_switch_from_local_to_hosted(self, _which):
         with tempfile.TemporaryDirectory() as workspace:
@@ -46,7 +68,7 @@ class TelegramSetupTests(unittest.TestCase):
                                            "http://localhost:8000", "test", workspace)))
             with patch("sys.stdin.isatty", return_value=True), \
                     patch("getpass.getpass", return_value="") as hidden, \
-                    patch("builtins.input", side_effect=["11, 22", "", "hosted", ""]):
+                    patch("builtins.input", side_effect=["11, 22", "", "n", ""]):
                 saved = telegram.setup(old)
             self.assertNotIn("123:dummy", hidden.call_args.args[0])
             self.assertEqual(saved["TELEGRAM_BOT_TOKEN"], "123:dummy")

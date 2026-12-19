@@ -99,6 +99,20 @@ def choose_model(url, previous):
     return models[int(choice) - 1]
 
 
+def inference_url(previous):
+    default = "Y/n" if previous else "y/N"
+    while True:
+        answer = input(f"Use local inference? [{default}]: ").strip().lower()
+        if answer in ("n", "no") or (not answer and not previous):
+            return ""
+        if answer in ("y", "yes", ""):
+            url = ask("Local inference URL", previous)
+            if not url:
+                raise ValueError("A local inference URL is required when you choose yes.")
+            return url
+        print("Please enter y or n.")
+
+
 def setup(old):
     print("Private Telegram bot · Enter keeps the displayed or saved setting.")
     print("Approved users can ask the agent to run commands. Use an isolated account.")
@@ -108,11 +122,7 @@ def setup(old):
     ids = ask("Private Telegram chat IDs (comma-separated)", old.get("TELEGRAM_ALLOWED_CHAT_IDS", ""))
     default = next((name for name in PROVIDERS if shutil.which(name)), "claude")
     provider = ask("Agent CLI (claude, codex, agy, grok)", old.get("H_AGENT_PROVIDER", default))
-    url = ""
-    if provider != "agy":
-        url = ask("Inference URL or hosted for your CLI login", old.get("AGENT_PROVIDER_URL") or "hosted")
-        if url == "hosted":
-            url = ""
+    url = "" if provider == "agy" else inference_url(old.get("AGENT_PROVIDER_URL", ""))
     model = choose_model(url, old.get("AGENT_PROVIDER_MODEL")) if url else ""
     workspace = ask("Workspace", old.get("WORKSPACE") or str(Path.home() / "telegram-workspace"))
     data = {
@@ -218,8 +228,8 @@ def main(argv):
         path = config_path()
         data = read_config(path)
         if args.action == "setup":
-            data = setup(data)
             prepare_client()
+            data = setup(data)
             save_config(path, data)
             print(f"Saved {path}. Start with h-agent telegram")
             return 0

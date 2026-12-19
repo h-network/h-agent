@@ -26,12 +26,15 @@ h-agent telegram
 
 Setup defaults to the first installed CLI, its usual login and a dedicated
 `~/telegram-workspace` directory. Press Enter to accept a default.
-For **local inference**, enter the vLLM or Ollama URL instead of `hosted`.
+At **Use local inference? [y/N]**, press Enter to use your CLI login.
+Choose **y** to enter a local vLLM or Ollama URL.
 Setup uses `curl` and `jq` to discover models without sending a prompt.
 It selects a single model automatically or asks you to pick from a list.
 This requires a compatible backend for Claude, Codex or Grok. Set
 `AGENT_PROVIDER_TOKEN` during both setup and launch if the endpoint needs
-a key. Use `hosted` to switch back to your CLI login.
+a key. On a rerun, **[Y/n]** keeps local inference enabled by default.
+Press Enter again to keep the saved URL or answer **n** at the inference
+question to switch back to your CLI login.
 
 The first setup builds the [SDK](../../sdk/README.md) with the pinned
 TypeScript compiler in a private cache. The build needs npm registry access
