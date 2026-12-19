@@ -66,6 +66,11 @@ jobs:
         run: |
           npm ci
           npm test
+      - name: Test the Telegram client and its installed service integration
+        working-directory: examples/telegram
+        run: |
+          node --test test/*.test.mjs
+          python3 -B test/installed.py
       - name: Exercise Chromium, Node and the example against an installed service
         run: |
           npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright-core@1.55.0

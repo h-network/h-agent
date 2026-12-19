@@ -12,7 +12,7 @@ Switch assistants mid-conversation and choose how much history to share.
 ![Agents: claude codex agy grok](assets/badges/agents.svg)
 ![Runtime: Bash 4+](assets/badges/bash.svg)
 
-[Install](#install) · [Quick start](#use) · [Sessions](docs/sessions.md) · [Local inference](#local-inference-with-vllm-or-ollama) · [REST API](api/v1/README.md) · [TypeScript SDK](sdk/README.md) · [Web demo](examples/web/README.md)
+[Install](#install) · [Quick start](#use) · [Sessions](docs/sessions.md) · [Local inference](#local-inference-with-vllm-or-ollama) · [REST API](api/v1/README.md) · [TypeScript SDK](sdk/README.md) · [Web demo](examples/web/README.md) · [Telegram](examples/telegram/README.md)
 
 [![Example workflow. Three assistants share one conversation, each with a different amount of history.](assets/demo/walkthrough.gif)](assets/demo/poc.mp4?raw=true)
 
@@ -84,8 +84,8 @@ also support [local inference](#local-inference-with-vllm-or-ollama).
 <summary>Install from develop, choose versions or build from source</summary>
 
 To run the [REST v1 service](api/v1/README.md) from `develop`, use its
-matching installer and source revision. The [TypeScript SDK](sdk/README.md)
-and [web demo](examples/web/README.md) have separate setup instructions.
+matching installer and source revision. The [TypeScript SDK](sdk/README.md),
+[web demo](examples/web/README.md) and [Telegram client](examples/telegram/README.md) have separate setup instructions.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/develop/install.sh | \
@@ -241,6 +241,13 @@ jobs, streaming, cancellation and scoped conversations. Use the
 [TypeScript SDK](sdk/README.md) and [browser demo](examples/web/README.md).
 The service requires an explicit workspace and launch authorization.
 It defaults to `AGENT_SKIP_PERMISSIONS=0`.
+
+### Talk to one agent from Telegram
+
+The optional [Telegram client](examples/telegram/README.md) connects private
+chats to one provider and workspace through the SDK. Watch replies arrive,
+stop a run, change model or effort, and control how much context the agent
+uses. Each approved chat has its own conversation. No public webhook required.
 
 <details>
 <summary>More commands, including accounts, profiles, MCP and logs</summary>
