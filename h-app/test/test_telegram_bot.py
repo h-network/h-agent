@@ -187,3 +187,47 @@ class BotTests(unittest.TestCase):
         self.choose("Delete conversation")
         self.assertIn("Action failed", self.api.call_args.args[1]["text"])
         self.assertEqual(self.bot.state["11"]["session"], "tg-old")
+
+    def test_delete_chat_two_does_not_replace_it_or_resume_chat_one(self):
+        self.send("/status")
+        self.send("/new", 2)
+        self.choose("Start fresh")
+        chat = self.bot.state["11"]
+        deleted = chat["session"]
+        self.assertEqual(chat["sessions"][deleted], "Chat 2")
+        self.send("/sessions", 3)
+        self.choose("Delete current")
+        self.choose("Delete conversation")
+        self.client.forget.assert_called_once_with(deleted)
+        self.assertEqual(list(chat["sessions"].values()), ["Chat 1"])
+        self.assertIsNone(chat["session"])
+        self.assertIn("Chat 2", self.api.call_args_list[-2].args[1]["text"])
+        self.assertIn("No active chat", self.api.call_args.args[1]["text"])
+        self.bot = self.make_bot()
+        self.send("/sessions", 4)
+        self.assertNotIn("Chat 2", str(self.api.call_args))
+        self.assertNotIn("Delete current", str(self.api.call_args))
+        self.choose("Chat 1")
+        self.assertIn("Session · Chat 1", self.api.call_args.args[1]["text"])
+        self.send("/new", 5)
+        self.choose("Start fresh")
+        self.assertIn("Session · Chat 3", self.api.call_args.args[1]["text"])
+
+    def test_delete_last_session_stays_empty_until_prompt(self):
+        path = self.bot.path
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"11": {"session": "tg-old", "sessions": {"tg-old": "Chat 7"}}}))
+        self.bot = self.make_bot()
+        self.send("/delete")
+        self.choose("Delete conversation")
+        self.bot = self.make_bot()
+        for uid, command in enumerate(("/status", "/usage", "/rename Test", "/delete", "/sessions"), 2):
+            self.send(command, uid)
+            self.assertEqual(self.bot.state["11"]["sessions"], {})
+        self.assertIn("No saved conversations", self.api.call_args.args[1]["text"])
+        self.client.submit.assert_not_called()
+        with patch("h_agent.telegram_bot.threading.Thread") as thread:
+            self.send("Start here", 8)
+            turn = thread.call_args.kwargs["args"][2]
+        self.assertNotEqual(turn["conversation_id"], "tg-old")
+        self.assertEqual(self.make_bot().state["11"]["sessions"], {turn["conversation_id"]: "Chat 8"})

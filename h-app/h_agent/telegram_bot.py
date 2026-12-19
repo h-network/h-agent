@@ -51,7 +51,17 @@ class Bot:
         for chat in self.state.values():
             # A bearer scope can cover many Telegram users. Never populate this
             # index from the service's scope-wide list of conversations.
-            chat.setdefault("sessions", {chat["session"]: "Chat 1"})
+            if "sessions" not in chat:
+                chat["sessions"] = {chat["session"]: "Chat 1"}
+            # Older indexes used the current list length to assign names.
+            # Remember the highest existing number before any deletion.
+            if "last_chat_number" not in chat:
+                number = len(chat["sessions"])
+                for label in chat["sessions"].values():
+                    match = re.fullmatch(r"Chat ([0-9]+)", label)
+                    if match:
+                        number = max(number, int(match[1]))
+                chat["last_chat_number"] = number
             if chat.pop("recall", True) is False:
                 chat["history_turns"] = 0
             if chat.get("provider") not in self.providers:
@@ -76,9 +86,10 @@ class Bot:
     @staticmethod
     def new_session(chat):
         sessions = chat.setdefault("sessions", {})
-        number = len(sessions) + 1
+        number = chat.get("last_chat_number", 0) + 1
         while f"Chat {number}" in sessions.values():
             number += 1
+        chat["last_chat_number"] = number
         chat["session"] = "tg-" + ui.nonce()
         sessions[chat["session"]] = f"Chat {number}"
 
@@ -137,6 +148,8 @@ class Bot:
                 if key == "recall":
                     chat["history_turns"] = None if chat.get("history_turns") == 0 else 0
                 elif key == "rename":
+                    if chat["session"] is None:
+                        return self.send(cid, "Open a conversation in Sessions or start one with /new first.")
                     name = args[1].strip() if len(args) == 2 else ""
                     if not (1 <= len(name) <= 48 and name.isprintable()):
                         return self.send(cid, "Use /rename Name with up to 48 characters.")
@@ -148,6 +161,8 @@ class Bot:
                     if provider not in self.providers:
                         return self.send(cid, "CLI unavailable.", ui.keyboard(self.providers, chat))
                     self.switch(chat, provider)
+            elif chat["session"] is None:
+                self.new_session(chat)
             self.save()
             if key:
                 return self.control(cid, chat, "status")
@@ -170,6 +185,8 @@ class Bot:
             if not task:
                 return self.send(cid, "No active run.")
             return self.cancel(task)
+        if key in ("usage", "delete") and chat["session"] is None:
+            return self.send(cid, "No active chat. Open Sessions or send a message to start fresh.")
         if key == "usage":
             last, totals = self.usage.get((cid, chat["session"]), ("No runs in this session since startup.", {}))
             lines = [last]
@@ -181,7 +198,8 @@ class Bot:
             return
         if key in ("status", "settings"):
             activity = "Working" if cid in self.active else "Idle"
-            text = (f"{ui.CLIS[chat['provider']]} · {activity}\nSession · {chat['sessions'][chat['session']]}\n"
+            label = chat["sessions"].get(chat["session"], "No active chat")
+            text = (f"{ui.CLIS[chat['provider']]} · {activity}\nSession · {label}\n"
                     f"Model · {display['model']}\nEffort · {display['effort']}\nMemory · {display['memory']}\n"
                     f"Profile · {chat.get('profile') or 'Default'}\nUnattended execution · {self.permissions}")
             if key == "settings":
@@ -236,10 +254,11 @@ class Bot:
         elif action.get("delete"):
             sid = chat["session"]
             self.client.forget(sid)
-            del chat["sessions"][sid]
+            label = chat["sessions"].pop(sid)
             self.usage.pop((cid, sid), None)
-            self.new_session(chat)
-            closed = "Conversation deleted. Started a fresh chat."
+            # Never silently send the next prompt into a different history.
+            chat["session"] = None
+            closed = f"Deleted “{label}”. Open Sessions or send a message to start fresh."
         elif "value" in action:
             field, value = menu["field"], action["value"]
             if field == "cli":

@@ -91,16 +91,20 @@ def picker(field, info, chat, page=0, *, providers=()):
         return {"text": label, "callback_data": data}
 
     if field == "new":
-        text = "Start a fresh conversation? Reopen this one from Sessions."
+        text = "Start a fresh conversation?"
+        if chat.get("session"):
+            text += " Reopen this one from Sessions."
         rows.append([button("✨ Start fresh", reset=True)])
     elif field == "delete":
         text = f"Delete the saved conversation “{chat['sessions'][chat['session']]}”? This cannot be undone."
         rows.append([button("Delete conversation", delete=True)])
     else:
         if field == "sessions":
-            text = "Resume a conversation. Use /rename Name to rename the current one."
             choices = list(reversed(chat["sessions"].items()))
             selected = chat["session"]
+            text = "Resume a conversation." if choices else "No saved conversations."
+            if selected:
+                text += " Use /rename Name to rename the current one."
         elif field == "cli":
             text = "Choose a CLI for this conversation. Your memory setting carries over."
             choices = [(name, CLIS[name]) for name in providers]
@@ -129,7 +133,10 @@ def picker(field, info, chat, page=0, *, providers=()):
         if nav:
             rows.append(nav)
         if field == "sessions":
-            rows.append([button("Rename current", open="rename"), button("Delete current", open="delete")])
+            if selected:
+                rows.append([button("Rename current", open="rename"), button("Delete current", open="delete")])
+            else:
+                rows.append([button("✨ Start fresh", reset=True)])
     rows.append([button("Cancel", dismiss=True)])
     return {"text": text, "markup": {"inline_keyboard": rows}, "field": field,
             "id": menu_id, "actions": actions}

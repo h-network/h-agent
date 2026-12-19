@@ -106,6 +106,11 @@ clears CLI-specific model, effort and optional profile choices.
 | `/profile` | Choose a service-granted tuning profile if available and not fixed by the operator. |
 | `/cancel` | Request cancellation, just like **Stop**. This cannot undo commands already executed. |
 
+After deleting a session, the bot shows **No active chat**. Open **Sessions**
+to resume another conversation, or send a message to start a new one with
+empty history. The bot remembers the last chat number across restarts. For
+example, after deleting Chat 2, the next new session is Chat 3.
+
 This version accepts text in private chats. A second prompt during a run gets
 a busy reply. Other chats can still run. Streaming varies by provider. Some
 return a whole message at once. The final result replaces the draft and long

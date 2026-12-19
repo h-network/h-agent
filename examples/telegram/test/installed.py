@@ -107,7 +107,11 @@ class FakeTelegram:
             self.send("/sessions")
             self.tap(self.wait("Resume"), "Delete current")
             self.tap(self.wait("cannot be undone"), "Delete conversation")
-            self.wait("Conversation deleted")
+            self.wait("Deleted “Incident”")
+            self.wait("No active chat")
+            self.send("/sessions")
+            remaining = self.wait("Resume")["reply_markup"]["inline_keyboard"]
+            assert [b["text"] for row in remaining for b in row] == ["Chat 2", "✨ Start fresh", "Cancel"]
             return
         if scenario != "external":
             self.update_id = 99 if scenario == "initial" else 199
