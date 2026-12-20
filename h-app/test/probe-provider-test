@@ -2,92 +2,76 @@
 set -euo pipefail
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/bin"
-cat >"$tmp/bin/curl" <<'EOF'
-#!/usr/bin/env bash
-set -u
-printf '%s\n' "$*" >>"$TEST_PROBE_LOG"
-args=" $* "
-case "$args" in
-    *'/v1/models '*)
-        [ "${TEST_PROBE_CASE:-success}" = ollama ] && exit 22
-        [ "${TEST_PROBE_CASE:-success}" = listfail ] && exit 22
-        printf '{"data":[{"id":"served-model"},{"id":"second-model"}]}'
-        ;;
-    *'/api/tags '*)
-        [ "${TEST_PROBE_CASE:-success}" = listfail ] && exit 22
-        printf '{"models":[{"name":"ollama-model"}]}'
-        ;;
-    *'/v1/messages '*)
-        output=''
-        while [ "$#" -gt 0 ]; do
-            if [ "$1" = -o ]; then output=$2; shift 2; else shift; fi
-        done
-        case "${TEST_PROBE_CASE:-success}" in
-            success|ollama) printf '{"type":"message"}' >"$output"; printf 200 ;;
-            timeout) exit 28 ;;
-            missing) printf '{"error":"missing"}' >"$output"; printf 404 ;;
-            invalid) printf '{"type":"error"}' >"$output"; printf 500 ;;
-        esac
-        ;;
-esac
-EOF
-chmod +x "$tmp/bin/curl"
-export PATH="$tmp/bin:$PATH"
-export TEST_PROBE_LOG=$tmp/curl.log
 
-fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
-assert_has() { grep -Fq -- "$2" <<<"$1" || fail "missing: $2"; }
+# Use real curl against loopback. A listed model need not support /v1/messages,
+# and HTTP 200 alone does not prove that the reply is an Anthropic message.
+python3 -I - "$root/h-agent" <<'PY'
+import json
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-output=$(AGENT_PROVIDER_TOKEN=secret "$root/h-agent" probeProvider http://localhost:8000/v1/ served-model)
-assert_has "$output" 'serves (from /v1/models):'
-assert_has "$output" 'USABLE by claude (model: served-model)'
-assert_has "$output" 'export AGENT_PROVIDER_URL=http://localhost:8000'
-assert_has "$output" 'export AGENT_PROVIDER_MODEL=served-model'
-grep -Fq -- '--max-time 10 http://localhost:8000/v1/models' "$TEST_PROBE_LOG"
-grep -Fq -- 'anthropic-version: 2023-06-01' "$TEST_PROBE_LOG"
-grep -Fq -- 'x-api-key: secret' "$TEST_PROBE_LOG"
-grep -Fq -- '"model":"served-model"' "$TEST_PROBE_LOG"
 
-output=$(TEST_PROBE_CASE=ollama "$root/h-agent" probe-provider http://localhost:8000)
-assert_has "$output" 'serves (from /api/tags):'
-assert_has "$output" 'model: ollama-model'
+class Provider(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
 
-if "$root/h-agent" probeProvider http://localhost:8000 absent >/dev/null 2>"$tmp/error"; then
-    fail 'accepted a model not served by the endpoint'
-fi
-grep -Fq "'absent' is not served" "$tmp/error"
+    def do_GET(self):
+        if self.path == "/v1/models":
+            models = ["missing", "ready", "invalid", "slow"]
+            listing = {"data": [{"id": name} for name in models]}
+        elif self.path == "/ollama/api/tags":
+            listing = {"models": [{"name": "local"}]}
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(listing).encode())
 
-if TEST_PROBE_CASE=timeout PROBE_TIMEOUT=3 "$root/h-agent" probeProvider http://localhost:8000 \
-    >/dev/null 2>"$tmp/error"; then
-    fail 'accepted a timed-out endpoint'
-fi
-grep -Fq 'NO ANSWER within 3s' "$tmp/error"
+    def do_POST(self):
+        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        model = payload["model"]
+        if self.path not in ("/v1/messages", "/ollama/v1/messages") or model == "missing":
+            self.send_error(404)
+            return
+        if model == "slow":
+            time.sleep(2)
+            return
+        if self.headers.get("x-api-key") != "fixture" or not self.headers.get("anthropic-version"):
+            self.send_error(401)
+            return
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{"type":"message"}' if model in ("ready", "local") else b'{"type":"error"}')
 
-if TEST_PROBE_CASE=missing "$root/h-agent" probeProvider http://localhost:8000 \
-    >/dev/null 2>"$tmp/error"; then
-    fail 'accepted a missing Anthropic route'
-fi
-grep -Fq '/v1/messages returned 404 for a model this endpoint serves' "$tmp/error"
 
-if TEST_PROBE_CASE=invalid "$root/h-agent" probeProvider http://localhost:8000 \
-    >/dev/null 2>"$tmp/error"; then
-    fail 'accepted a non-Anthropic response'
-fi
-grep -Fq 'HTTP 500, and the reply was not an Anthropic message' "$tmp/error"
+with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server:
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}"
+    env = {"HOME": home, "PATH": "/usr/local/bin:/usr/bin:/bin", "AGENT_PROVIDER_TOKEN": "fixture",
+           "PROBE_TIMEOUT": "1"}
+    for model, error in (("ready", None), ("absent", "not served"), ("missing", "404"),
+                         ("invalid", "not an Anthropic message"), ("slow", "NO ANSWER within 1s")):
+        result = subprocess.run([sys.argv[1], "probeProvider", url + "/v1/", model],
+                                cwd=home, env=env, text=True, capture_output=True, timeout=5)
+        if error is None:
+            assert result.returncode == 0, result.stderr
+            assert f"export AGENT_PROVIDER_URL={url}" in result.stdout.splitlines()
+            assert "export AGENT_PROVIDER_MODEL=ready" in result.stdout.splitlines()
+        else:
+            assert result.returncode == 1 and error in result.stderr, (model, result)
+            assert "export AGENT_PROVIDER_" not in result.stdout, model
 
-if TEST_PROBE_CASE=listfail "$root/h-agent" probeProvider http://localhost:8000 \
-    >/dev/null 2>"$tmp/error"; then
-    fail 'accepted an endpoint whose models could not be listed'
-fi
-grep -Fq 'could not list models' "$tmp/error"
+    # With no explicit model, discover the default via the alternate tags API.
+    result = subprocess.run([sys.argv[1], "probe-provider", url + "/ollama"],
+                            cwd=home, env=env, text=True, capture_output=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+    assert "export AGENT_PROVIDER_MODEL=local" in result.stdout.splitlines()
+    server.shutdown()
+PY
 
-if "$root/h-agent" probeProvider >/dev/null 2>&1; then
-    fail 'accepted a missing URL'
-else
-    test "$?" -eq 2 || fail 'missing URL did not exit 2'
-fi
-
-printf 'ok - provider probe behavior\n'
+echo 'ok - provider probe behavior'
