@@ -219,7 +219,8 @@ Use the terminal result for persistence. The runner exits 0 after success
 and any local commit, 1 on failure, 2 for invalid input, 127 for a missing
 executable and 130 on cancellation. Diagnostics go to stderr. SIGINT or
 SIGTERM cancels the run: the CLI's process group gets SIGTERM, then SIGKILL
-if it is still running three seconds later. Nothing is stored.
+if it is still running three seconds later. A cancelled run adds no session
+row. Once the commit starts, a late signal does not undo it.
 
 ```sh
 h-agent run --session research "What causes this failure?"
