@@ -516,6 +516,7 @@ base_download_url=${url%/h-agent}
 seedprofile_url=${H_AGENT_SEEDPROFILE_URL:-$base_download_url/seedProfile}
 setupconfigdir_url=${H_AGENT_SETUPCONFIGDIR_URL:-$base_download_url/setupConfigDir}
 profilelib_url=${H_AGENT_PROFILELIB_URL:-$base_download_url/h-agent-profile-lib.sh}
+launchprofile_url=${H_AGENT_LAUNCHPROFILE_URL:-$base_download_url/h-agent-launch-profile.sh}
 capture_url=${H_AGENT_CAPTURE_URL:-$base_download_url/h-agent-capture}
 
 download_verified() {
@@ -531,6 +532,7 @@ download_verified "$url" "$download"
 download_verified "$seedprofile_url" "$tmpdir/seedProfile"
 download_verified "$setupconfigdir_url" "$tmpdir/setupConfigDir"
 download_verified "$profilelib_url" "$tmpdir/h-agent-profile-lib.sh"
+download_verified "$launchprofile_url" "$tmpdir/h-agent-launch-profile.sh"
 download_verified "$capture_url" "$tmpdir/h-agent-capture"
 
 cli_ok=()
@@ -552,6 +554,7 @@ install -m 0755 "$download" "$bindir/h-agent"
 install -m 0755 "$tmpdir/seedProfile" "$bindir/seedProfile"
 install -m 0755 "$tmpdir/setupConfigDir" "$bindir/setupConfigDir"
 install -m 0755 "$tmpdir/h-agent-profile-lib.sh" "$bindir/h-agent-profile-lib.sh"
+install -m 0755 "$tmpdir/h-agent-launch-profile.sh" "$bindir/h-agent-launch-profile.sh"
 install -m 0755 "$tmpdir/h-agent-capture" "$bindir/h-agent-capture"
 
 echo "installed h-agent to $bindir/h-agent"

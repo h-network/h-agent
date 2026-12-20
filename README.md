@@ -73,10 +73,11 @@ curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/main/install.sh |
 
 Set `H_AGENT_VERSION` to install another Git ref, `H_AGENT_REPOSITORY` to use a
 fork, or `H_AGENT_INSTALL_URL` to download `h-agent` itself from a custom URL.
-`seedProfile`, `setupConfigDir`, their shared library, and `h-agent-capture`
+`seedProfile`, `setupConfigDir`, their shared library,
+`h-agent-launch-profile.sh`, and `h-agent-capture`
 download as siblings of that URL by default (same directory, their own
-filenames); override them individually with `H_AGENT_SEEDPROFILE_URL`,
-`H_AGENT_SETUPCONFIGDIR_URL`, `H_AGENT_PROFILELIB_URL`, and
+filenames). Override them individually with `H_AGENT_SEEDPROFILE_URL`,
+`H_AGENT_SETUPCONFIGDIR_URL`, `H_AGENT_PROFILELIB_URL`, `H_AGENT_LAUNCHPROFILE_URL`, and
 `H_AGENT_CAPTURE_URL` if they live elsewhere.
 Set `H_AGENT_INSTALL_CLIS=0` to install only the h-agent scripts, without any
 CLI. When `DESTDIR` is set, the installer stages only those scripts and never
@@ -292,6 +293,41 @@ API key:
 PROBE_TIMEOUT=180 AGENT_PROVIDER_TOKEN=local-secret \
   h-agent probeProvider http://localhost:8000/v1
 ```
+
+### Interactive launch profiles
+
+For interactive sessions, including resume and fork, set `AGENT_LAUNCH_PROFILE`
+to a file name without the `.json` suffix. Headless launches ignore these
+profiles. To try a profile for one session, create a file like this one.
+
+```sh
+profiles="${XDG_CONFIG_HOME:-$HOME/.config}/h-agent/profiles"
+mkdir -p "$profiles"
+printf '%s\n' '{"effort":"medium","skip_permissions":false}' >"$profiles/review.json"
+AGENT_LAUNCH_PROFILE=review h-agent claude
+```
+
+With the selector unset or set to `default`, h-agent uses `default.json` if
+present. Otherwise it uses the built-in settings without requiring `jq`.
+Each file overrides only the built-in settings. Named profiles never inherit
+from `default.json`. Explicit CLI and environment choices take precedence,
+including zero and empty values.
+
+| JSON field | Built-in setting |
+| --- | --- |
+| `model` | Leave the model to the CLI |
+| `effort` | `"high"` |
+| `skip_permissions` | `true` for externally sandboxed sessions |
+| `memory`, `subagents`, `web_search` | `false` requests disabling each feature where supported. `true` leaves native behavior in place |
+| `auto_compact` | Target 600000 tokens where supported |
+| `context_window` | Unset. Supply the known model window in tokens for percentage-based controls such as Grok's |
+
+Files require `jq` and one JSON object. Use single-line strings for model
+and effort, booleans for switches, and positive integers for token counts.
+Names may contain letters, digits, underscores, hyphens and dots, with no
+leading dot or `..`. Missing named files, invalid fields and unknown keys
+stop the launch. Keep credentials out of these files. Launch profiles leave
+login directories, MCP, capture hooks and idle compaction settings alone.
 
 ### Named profiles
 

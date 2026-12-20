@@ -70,4 +70,36 @@ for name in default shared; do
     test "$("$root/setupConfigDir" "$name" 2>/dev/null)" = $'unset CLAUDE_CONFIG_DIR\nunset CODEX_HOME'
 done
 
+# Launch behavior is independent of the saved login profiles above.
+# shellcheck source=h-app/h-agent-launch-profile.sh
+source "$root/h-agent-launch-profile.sh"
+unset XDG_CONFIG_HOME AGENT_LAUNCH_PROFILE AGENT_EFFORT AGENT_SKIP_PERMISSIONS
+PATH=/nonexistent hap_resolve_launch_profile
+test "$hap_effort:$hap_skip_permissions:$hap_auto_compact" = high:1:600000
+test "$hap_memory:$hap_subagents:$hap_web_search:$hap_model:$hap_context_window" = 0:0:0::
+
+export XDG_CONFIG_HOME="$tmp/config"
+profiles=$XDG_CONFIG_HOME/h-agent/profiles
+mkdir -p "$profiles"
+echo '{"memory":true,"skip_permissions":false}' >"$profiles/default.json"
+hap_resolve_launch_profile
+test "$hap_memory:$hap_skip_permissions" = 1:0
+cat >"$profiles/work.json" <<'JSON'
+{"model":"lab=v2","effort":"medium","web_search":true,"subagents":true,
+ "auto_compact":400000,"context_window":500000}
+JSON
+export AGENT_LAUNCH_PROFILE=work
+hap_resolve_launch_profile
+test "$hap_model:$hap_effort:$hap_web_search:$hap_subagents" = lab=v2:medium:1:1
+test "$hap_auto_compact:$hap_context_window:$hap_memory:$hap_skip_permissions" = 400000:500000:0:1
+AGENT_EFFORT='' AGENT_SKIP_PERMISSIONS=0 hap_resolve_launch_profile
+test "$hap_effort:$hap_skip_permissions" = :0
+
+AGENT_LAUNCH_PROFILE=../work expect_status 2 hap_resolve_launch_profile
+AGENT_LAUNCH_PROFILE=missing expect_status 2 hap_resolve_launch_profile
+for invalid in '{' '{} {}' '{"unknown":1}' '{"memory":0}' '{"auto_compact":0}' '{"context_window":1.5}'; do
+    echo "$invalid" >"$profiles/work.json"
+    expect_status 2 hap_resolve_launch_profile
+done
+
 echo 'ok - profile management behavior'

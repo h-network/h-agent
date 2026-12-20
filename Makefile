@@ -13,6 +13,7 @@ install:
 	install -m 0755 h-app/seedProfile "$(DESTDIR)$(bindir)/seedProfile"
 	install -m 0755 h-app/setupConfigDir "$(DESTDIR)$(bindir)/setupConfigDir"
 	install -m 0755 h-app/h-agent-profile-lib.sh "$(DESTDIR)$(bindir)/h-agent-profile-lib.sh"
+	install -m 0755 h-app/h-agent-launch-profile.sh "$(DESTDIR)$(bindir)/h-agent-launch-profile.sh"
 	install -m 0755 h-app/h-agent-capture "$(DESTDIR)$(bindir)/h-agent-capture"
 
 uninstall:
@@ -20,6 +21,7 @@ uninstall:
 	rm -f "$(DESTDIR)$(bindir)/seedProfile"
 	rm -f "$(DESTDIR)$(bindir)/setupConfigDir"
 	rm -f "$(DESTDIR)$(bindir)/h-agent-profile-lib.sh"
+	rm -f "$(DESTDIR)$(bindir)/h-agent-launch-profile.sh"
 	rm -f "$(DESTDIR)$(bindir)/h-agent-capture"
 
 test:
