@@ -329,13 +329,26 @@ splitting `HOME` entirely rather than pointing an env var elsewhere.
 
 ## Develop
 
-Run `make test` from the repository root to run the offline scripts in
-`h-app/test/offline/`. GitHub Actions uses the same command in
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) and runs ShellCheck separately.
+Run `make test` from the repository root for the fast regression suite in
+`h-app/test/ci/`. It uses Bash, Make, GNU coreutils, curl, jq, Perl with
+`JSON::PP`, and Python 3 for a local HTTP server. No vendor downloads or
+credentials are needed. [GitHub Actions](.github/workflows/ci.yml) runs
+the same command and checks the launcher and CI scripts with ShellCheck.
 
-The tests use Bash, Make, GNU coreutils, curl, jq, Perl with `JSON::PP`, and
-Python 3 for a local HTTP server. They require no vendor credentials. Verify
-live vendor installations and model responses separately.
+Run `make test-offline` only in a disposable lab environment. The name
+“offline” means the script `h-app/test/offline/lab-test` runs outside CI.
+It downloads and runs real vendor installers by default. To use
+preinstalled CLI binaries on `PATH`, set `H_AGENT_INSTALL_CLIS=0`.
+
+The lab runs the real Claude CLI against an Anthropic-compatible lab endpoint
+without a cloud login. Supply both the endpoint URL and a model it serves.
+Replace the placeholders before running this example.
+
+```sh
+AGENT_PROVIDER_URL='https://lab.example.invalid' \
+AGENT_PROVIDER_MODEL='your-lab-model' \
+make test-offline
+```
 
 ## License
 
