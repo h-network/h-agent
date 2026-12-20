@@ -687,25 +687,46 @@ has_option() {
 }
 
 # Succeeds when a Codex -c/--config override before -- sets the key or a key
-# below it, or when --enable/--disable names the feature.
+# below it, or when --enable/--disable names the feature. Codex accepts an
+# attached short value (-ckey=value) and whitespace around the key.
 codex_sets() {
-    local key=$1 feature=${2:-} arg next=0 value
+    local key=$1 feature=${2:-} arg next=0 value name
     shift 2
     for arg in "$@"; do
         if [ "$next" = 1 ]; then
             next=0
-            case "$arg" in "$key"=*|"$key".*) return 0 ;; esac
-            if [ -n "$feature" ] && [ "$arg" = "$feature" ]; then return 0; fi
-            continue
+            value=$arg
+        else
+            case "$arg" in
+                --) return 1 ;;
+                -c|--config|--enable|--disable) next=1; continue ;;
+                --config=*|--enable=*|--disable=*|-c=*) value=${arg#*=} ;;
+                -c?*) value=${arg#-c} ;;
+                *) continue ;;
+            esac
         fi
-        case "$arg" in
-            --) return 1 ;;
-            -c|--config|--enable|--disable) next=1 ;;
-            -c=*|--config=*|--enable=*|--disable=*)
-                value=${arg#*=}
-                case "$value" in "$key"=*|"$key".*) return 0 ;; esac
-                if [ -n "$feature" ] && [ "$value" = "$feature" ]; then return 0; fi ;;
-        esac
+        name=${value%%=*}
+        name=${name#"${name%%[![:space:]]*}"}
+        name=${name%"${name##*[![:space:]]}"}
+        case "$name" in "$key"|"$key".*) [ "$name" = "$value" ] || return 0 ;; esac
+        if [ -n "$feature" ] && [ "$name" = "$feature" ]; then return 0; fi
+    done
+    return 1
+}
+
+# Like has_option for Codex, where a short option can also carry its value
+# attached (-sread-only, -aon-request, -mmodel).
+codex_has_option() {
+    local names=$1 arg name
+    shift
+    for arg in "$@"; do
+        [ "$arg" = -- ] && return 1
+        for name in $names; do
+            case "$name" in
+                --*) case "$arg" in "$name"|"$name"=*) return 0 ;; esac ;;
+                -?) case "$arg" in "$name"|"$name"?*) return 0 ;; esac ;;
+            esac
+        done
     done
     return 1
 }
@@ -809,7 +830,7 @@ if [ "$profile" = 1 ]; then
             has_option '--mode --dangerously-skip-permissions' "$@" && skip=0
             has_option --effort "$@" && effort='' ;;
         codex)
-            if has_option '-a --ask-for-approval -s --sandbox --dangerously-bypass-approvals-and-sandbox --approve-for-me' "$@" ||
+            if codex_has_option '-a --ask-for-approval -s --sandbox --dangerously-bypass-approvals-and-sandbox --approve-for-me' "$@" ||
                 codex_sets approval_policy '' "$@" || codex_sets sandbox_mode '' "$@"; then
                 skip=0
             fi
@@ -919,7 +940,7 @@ case "$cli" in
         [ -n "$effort" ] && flags+=(-c "model_reasoning_effort=\"$effort\"")
         [ "${#mcp_codex_flags[@]}" -gt 0 ] && flags+=("${mcp_codex_flags[@]}")
         if [ "$profile" = 1 ]; then
-            if [ -n "$hap_model" ] && ! has_option '-m --model' "$@" && ! codex_sets model '' "$@"; then
+            if [ -n "$hap_model" ] && ! codex_has_option '-m --model' "$@" && ! codex_sets model '' "$@"; then
                 flags+=(--model "$hap_model")
             fi
             if [ "$hap_memory" = 0 ] && ! codex_sets features.memories memories "$@"; then
@@ -930,7 +951,7 @@ case "$cli" in
                 codex_sets features.multi_agent multi_agent "$@" || flags+=(-c features.multi_agent=false)
                 codex_sets features.multi_agent_v2 multi_agent_v2 "$@" || flags+=(-c features.multi_agent_v2=false)
             fi
-            if [ "$hap_web_search" = 0 ] && ! has_option --search "$@" && ! codex_sets web_search '' "$@"; then
+            if [ "$hap_web_search" = 0 ] && ! codex_has_option --search "$@" && ! codex_sets web_search '' "$@"; then
                 flags+=(-c 'web_search="disabled"')
             fi
             if positive_int "$hap_auto_compact" && ! codex_sets model_auto_compact_token_limit '' "$@" &&

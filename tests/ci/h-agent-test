@@ -354,6 +354,19 @@ for args in '-a on-request' '-s read-only' '-c approval_policy=on-request' '-c s
 done
 output=$("$root/h-agent" codex -c model_reasoning_effort=low)
 [ "$(count "$output" 'model_reasoning_effort')" = 1 ] || fail 'codex effort duplicated'
+# Codex also accepts attached short values and spaces around a -c key.
+for args in '-sread-only' '-aon-request' '-csandbox_mode="read-only"' '-c=sandbox_mode="read-only"' \
+    '-c|sandbox_mode = "read-only"' '--config| approval_policy = "on-request"'; do
+    IFS='|' read -r -a split <<<"$args"
+    output=$("$root/h-agent" codex "${split[@]}")
+    assert_lacks "$output" '--dangerously-bypass-approvals-and-sandbox'
+done
+output=$("$root/h-agent" codex '-cmodel_reasoning_effort=low' -c ' web_search = "live"' -mgpt-x)
+[ "$(count "$output" 'model_reasoning_effort')" = 1 ] || fail 'codex attached effort duplicated'
+assert_lacks "$output" 'web_search="disabled"'
+echo '{"model":"lab-model"}' >"$profiles/model.json"
+output=$(AGENT_LAUNCH_PROFILE=model "$root/h-agent" codex -mgpt-x)
+assert_lacks "$output" 'ARG=lab-model'
 output=$("$root/h-agent" codex exec hello)
 assert_has "$output" 'ARG=--dangerously-bypass-approvals-and-sandbox'
 
