@@ -325,6 +325,47 @@ if AGENT_LAUNCH_PROFILE=missing "$root/h-agent" claude >/dev/null 2>&1; then fai
 output=$(AGENT_EFFORT='' AGENT_LAUNCH_PROFILE=lab "$root/h-agent" claude)
 assert_lacks "$output" 'ARG=--effort'
 
+# Help, version and subcommands never read a profile; a rejected profile
+# stops before MCP registration.
+for args in 'claude --version' 'codex --version' 'agy --help' 'grok --version' 'claude doctor'; do
+    # shellcheck disable=SC2086
+    AGENT_LAUNCH_PROFILE=missing "$root/h-agent" $args >/dev/null 2>&1 || fail "profile read for: $args"
+done
+mkdir -p "$tmp/spy"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"%s/agy-calls"\n' "$tmp" >"$tmp/spy/agy"
+chmod +x "$tmp/spy/agy"
+status=0
+PATH="$tmp/spy:$PATH" AGENT_LAUNCH_PROFILE=missing "$root/h-agent" agy >/dev/null 2>&1 || status=$?
+[ "$status" = 2 ] || fail 'missing profile did not stop agy'
+if grep -q mcp "$tmp/agy-calls" 2>/dev/null; then fail 'MCP registered before profile validation'; fi
+
+# Explicit native permission and effort choices replace the profile's.
+count() { grep -c -- "$2" <<<"$1" || true; }
+output=$("$root/h-agent" claude --permission-mode plan --effort low)
+assert_lacks "$output" '--dangerously-skip-permissions'
+[ "$(count "$output" 'ARG=--effort')" = 1 ] || fail 'claude effort duplicated'
+output=$("$root/h-agent" agy --mode plan --effort low)
+assert_lacks "$output" '--dangerously-skip-permissions'
+[ "$(count "$output" 'ARG=--effort')" = 1 ] || fail 'agy effort duplicated'
+for args in '-a on-request' '-s read-only' '-c approval_policy=on-request' '-c sandbox_mode=read-only'; do
+    # shellcheck disable=SC2086
+    output=$("$root/h-agent" codex $args)
+    assert_lacks "$output" '--dangerously-bypass-approvals-and-sandbox'
+done
+output=$("$root/h-agent" codex -c model_reasoning_effort=low)
+[ "$(count "$output" 'model_reasoning_effort')" = 1 ] || fail 'codex effort duplicated'
+output=$("$root/h-agent" codex exec hello)
+assert_has "$output" 'ARG=--dangerously-bypass-approvals-and-sandbox'
+
+# A target that does not fit a known context window keeps native thresholds.
+echo '{"context_window":128000}' >"$profiles/small.json"
+export AGENT_LAUNCH_PROFILE=small
+assert_lacks "$("$root/h-agent" claude)" '--autocompact'
+assert_lacks "$("$root/h-agent" codex)" 'model_auto_compact_token_limit'
+assert_has "$("$root/h-agent" agy)" 'AGYAC='
+assert_has "$("$root/h-agent" grok)" 'GROKPCT='
+unset AGENT_LAUNCH_PROFILE
+
 # --help shows the banner.
 assert_has_sub "$("$root/h-agent" --help 2>&1)" 'h-network/h-agent'
 

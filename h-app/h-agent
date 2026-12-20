@@ -672,16 +672,6 @@ if [ "${AGENT_CAPTURE:-1}" != 0 ] && { [ "$cli" = claude ] || [ "$cli" = codex ]
     fi
 fi
 
-mcp_claude_flags=()
-mcp_codex_flags=()
-apply_mcp "$cli"
-
-# Reasoning effort: default high, per-launch override via AGENT_EFFORT (a
-# per-launch flag/override beats any effort set in settings). AGENT_EFFORT=''
-# falls back to each CLI's own default. claude and agy take --effort; codex
-# takes it as a -c config override and Grok takes --reasoning-effort.
-effort="${AGENT_EFFORT-high}"
-
 # Succeeds when an argument before -- is one of the given options, alone or
 # in its --option=value form.
 has_option() {
@@ -724,6 +714,8 @@ codex_sets() {
 # mode, codex exec and other vendor subcommands are not interactive.
 interactive_launch() {
     local arg skip_next=0 first=''
+    # Help and version requests never open a session.
+    ! has_option '-h --help -v -V --version' "$@" || return 1
     case "$cli" in
         claude) ! has_option '-p --print' "$@" || return 1 ;;
         agy) ! has_option '-p --print --prompt' "$@" || return 1 ;;
@@ -775,7 +767,8 @@ interactive_launch() {
 }
 
 # Interactive launches take behaviour defaults from the launch profile.
-# Explicit native arguments and vendor variables keep precedence.
+# Explicit native arguments and vendor variables keep precedence. A
+# rejected profile stops before any MCP registration below.
 profile=0
 if interactive_launch "$@"; then
     profile_dir=${BASH_SOURCE[0]%/*}
@@ -784,13 +777,46 @@ if interactive_launch "$@"; then
     . "$profile_dir/h-agent-launch-profile.sh" || exit 2
     hap_resolve_launch_profile || exit 2
     profile=1
-    effort=$hap_effort
-    skip=$hap_skip_permissions
     # A local endpoint chooses the model itself.
     [ -z "${AGENT_PROVIDER_URL:-}" ] || hap_model=''
 fi
 # Token counts up to 999,999,999 keep the arithmetic below in range.
 positive_int() { [[ ${1:-} =~ ^[1-9][0-9]{0,8}$ ]]; }
+# Succeeds when a token count stays below a known context window.
+fits_window() {
+    ! positive_int "$hap_context_window" || [ "$1" -lt "$hap_context_window" ]
+}
+
+
+mcp_claude_flags=()
+mcp_codex_flags=()
+apply_mcp "$cli"
+
+# Reasoning effort: default high, per-launch override via AGENT_EFFORT (a
+# per-launch flag/override beats any effort set in settings). AGENT_EFFORT=''
+# falls back to each CLI's own default. claude and agy take --effort; codex
+# takes it as a -c config override and Grok takes --reasoning-effort.
+effort="${AGENT_EFFORT-high}"
+if [ "$profile" = 1 ]; then
+    effort=$hap_effort
+    skip=$hap_skip_permissions
+    # An explicit native permission or effort choice replaces the profile's.
+    case "$cli" in
+        claude)
+            has_option '--permission-mode --dangerously-skip-permissions --allow-dangerously-skip-permissions' "$@" && skip=0
+            has_option --effort "$@" && effort='' ;;
+        agy)
+            has_option '--mode --dangerously-skip-permissions' "$@" && skip=0
+            has_option --effort "$@" && effort='' ;;
+        codex)
+            if has_option '-a --ask-for-approval -s --sandbox --dangerously-bypass-approvals-and-sandbox --approve-for-me' "$@" ||
+                codex_sets approval_policy '' "$@" || codex_sets sandbox_mode '' "$@"; then
+                skip=0
+            fi
+            codex_sets model_reasoning_effort '' "$@" && effort='' ;;
+    esac
+fi
+
 
 flags=()
 case "$cli" in
@@ -831,7 +857,8 @@ case "$cli" in
             # so a 633,000 window compacts at about 600,000 tokens. A flag
             # leaves /autocompact free to change it during the session.
             if positive_int "$hap_auto_compact" && [ -z "${CLAUDE_CODE_AUTO_COMPACT_WINDOW+x}" ] &&
-                ! has_option --autocompact "$@" && [ $((hap_auto_compact + 33000)) -ge 100000 ]; then
+                ! has_option --autocompact "$@" && [ $((hap_auto_compact + 33000)) -ge 100000 ] &&
+                fits_window $((hap_auto_compact + 33000)); then
                 flags+=(--autocompact "$((hap_auto_compact + 33000))")
             fi
         fi
@@ -844,7 +871,8 @@ case "$cli" in
             if [ -n "$hap_model" ] && ! has_option --model "$@"; then
                 flags+=(--model "$hap_model")
             fi
-            if positive_int "$hap_auto_compact" && [ -z "${AGY_CLI_AUTO_COMPACT_OVERRIDE+x}" ]; then
+            if positive_int "$hap_auto_compact" && [ -z "${AGY_CLI_AUTO_COMPACT_OVERRIDE+x}" ] &&
+                fits_window "$hap_auto_compact"; then
                 export AGY_CLI_AUTO_COMPACT_OVERRIDE=$hap_auto_compact
             fi
         fi
@@ -905,7 +933,8 @@ case "$cli" in
             if [ "$hap_web_search" = 0 ] && ! has_option --search "$@" && ! codex_sets web_search '' "$@"; then
                 flags+=(-c 'web_search="disabled"')
             fi
-            if positive_int "$hap_auto_compact" && ! codex_sets model_auto_compact_token_limit '' "$@"; then
+            if positive_int "$hap_auto_compact" && ! codex_sets model_auto_compact_token_limit '' "$@" &&
+                fits_window "$hap_auto_compact"; then
                 flags+=(-c "model_auto_compact_token_limit=$hap_auto_compact")
             fi
         fi
