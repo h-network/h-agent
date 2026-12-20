@@ -99,6 +99,8 @@ assert_has "$output" 'ARG=--effort'
 assert_has "$output" 'ARG=high'
 output=$(HOME="$tmp/effhome" "$root/h-agent" codex 2>/dev/null)
 assert_has_sub "$output" 'model_reasoning_effort="high"'
+output=$(AGENT_EFFORT=xhigh HOME="$tmp/effhome" "$root/h-agent" codex 2>/dev/null)
+assert_has_sub "$output" 'model_reasoning_effort="xhigh"'
 output=$(AGENT_EFFORT='' HOME="$tmp/effhome" "$root/h-agent" codex 2>/dev/null)
 if grep -Fq 'model_reasoning_effort' <<<"$output"; then
     fail 'empty AGENT_EFFORT still set codex effort'
@@ -131,6 +133,11 @@ assert_has_sub "$output" 'SessionEnd='
 assert_has_sub "$output" 'PreToolUse='
 assert_has_sub "$output" 'matcher="^Bash'
 assert_has_sub "$output" 'h-agent-capture codex'
+for event in UserPromptSubmit PostToolUse Stop; do
+    if grep -Fq "$event" <<<"$output"; then
+        fail "codex capture should not register $event"
+    fi
+done
 # the three hook events are combined into a single -c value (not three)
 test "$(grep -Fc 'ARG=hooks={' <<<"$output")" -eq 1 || fail 'codex capture hooks should be one combined -c'
 # disabling capture removes the overrides and the flag
@@ -179,11 +186,16 @@ assert_has_sub "$output" 'git status'
 if grep -Fq 'ls -la' <<<"$output"; then
     fail '--log codex (no perl) leaked claude entries'
 fi
-# filtering by AGENT_NAME instance label works
+# filtering by AGENT_NAME instance label works (perl and no-perl paths)
 output=$(AGENT_CAPTURE_FILE="$caplog" "$root/h-agent" --log researcher)
 assert_has_sub "$output" 'ls -la'
 if grep -Fq 'git status' <<<"$output"; then
     fail '--log researcher leaked other instances'
+fi
+output=$(H_AGENT_PERL=perl-not-installed AGENT_CAPTURE_FILE="$caplog" "$root/h-agent" --log coder)
+assert_has_sub "$output" 'git status'
+if grep -Fq 'ls -la' <<<"$output"; then
+    fail '--log coder (no perl) leaked other instances'
 fi
 # a missing log is an error, not a crash
 if AGENT_CAPTURE_FILE="$tmp/absent.jsonl" "$root/h-agent" --log >/dev/null 2>&1; then
