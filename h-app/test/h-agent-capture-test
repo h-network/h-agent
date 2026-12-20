@@ -15,13 +15,14 @@ payload+='"tool_name":"Bash","tool_use_id":"t1",'
 payload+='"tool_input":{"command":"echo hi"},'
 payload+='"prompt":"SECRET-PROMPT","tool_response":{"stdout":"SECRET-OUTPUT"}}'
 
-# 1. Valid payload: command + metadata captured; prompt/output dropped; exit 0.
+# 1. Valid payload: command + metadata + AGENT_NAME captured; prompt/output
+#    dropped; exit 0.
 log="$tmp/commands.jsonl"
-printf '%s' "$payload" | AGENT_CAPTURE_FILE="$log" "$cap" claude \
+printf '%s' "$payload" | AGENT_NAME=researcher AGENT_CAPTURE_FILE="$log" "$cap" claude \
     || fail 'nonzero exit on valid payload'
 jq -e '.event == "PreToolUse" and .agent == "claude" and .tool_name == "Bash" and
        .tool_use_id == "t1" and .session_id == "s1" and .cwd == "/work" and
-       .command == "echo hi"' "$log" >/dev/null || fail 'bash metadata not captured'
+       .command == "echo hi" and .name == "researcher"' "$log" >/dev/null || fail 'bash metadata not captured'
 grep -Fq 'SECRET-PROMPT' "$log" && fail 'prompt leaked into log'
 grep -Fq 'SECRET-OUTPUT' "$log" && fail 'tool output leaked into log'
 
@@ -54,29 +55,17 @@ printf '%s' "$payload" | AGENT_CAPTURE_FILE="$slog" "$cap" 'cla/ude; rm -rf' \
 jq -e '.agent | test("^[A-Za-z0-9._-]+$")' "$slog" >/dev/null \
     || fail 'agent name not sanitized'
 
-# 7. Without perl (forced via H_AGENT_PERL): exit 0, a minimal payload-free line,
-#    and no part of the payload is leaked.
+# 7. Without perl (forced via H_AGENT_PERL): exit 0, a minimal payload-free line
+#    that still records AGENT_NAME, and no part of the payload is leaked.
 nlog="$tmp/noperl.jsonl"
-printf '%s' "$payload" | H_AGENT_PERL=perl-not-installed AGENT_CAPTURE_FILE="$nlog" "$cap" claude \
+printf '%s' "$payload" | H_AGENT_PERL=perl-not-installed AGENT_NAME=coder AGENT_CAPTURE_FILE="$nlog" "$cap" claude \
     || fail 'nonzero exit without perl'
-jq -e '.agent == "claude" and .event == null' "$nlog" >/dev/null \
-    || fail 'no-perl fallback did not yield a minimal line'
+jq -e '.agent == "claude" and .event == null and .name == "coder"' "$nlog" >/dev/null \
+    || fail 'no-perl fallback did not yield a minimal named line'
 grep -Fq 'echo hi' "$nlog" && fail 'no-perl fallback leaked the command'
 grep -Fq 'SECRET-PROMPT' "$nlog" && fail 'no-perl fallback leaked the prompt'
 
-# 8. AGENT_NAME is recorded as the "name" field (perl path and fallback).
-alog="$tmp/named.jsonl"
-printf '%s' "$payload" | AGENT_NAME=researcher AGENT_CAPTURE_FILE="$alog" "$cap" claude \
-    || fail 'nonzero exit with AGENT_NAME set'
-jq -e '.name == "researcher" and .agent == "claude"' "$alog" >/dev/null \
-    || fail 'AGENT_NAME not recorded'
-nalog="$tmp/named-noperl.jsonl"
-printf '%s' "$payload" | H_AGENT_PERL=perl-not-installed AGENT_NAME=coder \
-    AGENT_CAPTURE_FILE="$nalog" "$cap" claude || fail 'nonzero exit without perl + AGENT_NAME'
-jq -e '.name == "coder"' "$nalog" >/dev/null \
-    || fail 'AGENT_NAME not recorded in no-perl fallback'
-
-# 9. agy: a JSON control response is printed on stdout FIRST (always), then the
+# 8. agy: a JSON control response is printed on stdout FIRST (always), then the
 #    event is logged using agy's own schema (toolCall.args.CommandLine,
 #    conversationId). PreToolUse must allow; other events emit {}.
 agy_payload='{"conversationId":"c-7","workspacePaths":["/w"],"toolCall":{"name":"run_command","args":{"CommandLine":"ls -la"}},"stepIdx":3}'
