@@ -58,6 +58,10 @@ Environment:
                           (default: ~/.local/state/h-agent/commands.jsonl)
   AGENT_MCP               1 (default) injects registered MCP servers; 0 skips
   AGENT_MCP_FILE          registry path (default: ~/.config/h-agent/mcp.json)
+  AGENT_LAUNCH_PROFILE    interactive launch profile name (default: default), read from
+                          ${XDG_CONFIG_HOME:-~/.config}/h-agent/profiles/<name>.json;
+                          sets model, effort, memory, subagents, web search and the
+                          auto-compact target (600000) unless given natively
   AGENT_NAME              instance label recorded as "name" in each log entry
                           (for distinguishing agents spun up by a framework)
 
@@ -678,6 +682,116 @@ apply_mcp "$cli"
 # takes it as a -c config override and Grok takes --reasoning-effort.
 effort="${AGENT_EFFORT-high}"
 
+# Succeeds when an argument before -- is one of the given options, alone or
+# in its --option=value form.
+has_option() {
+    local names=$1 arg name
+    shift
+    for arg in "$@"; do
+        [ "$arg" = -- ] && return 1
+        for name in $names; do
+            case "$arg" in "$name"|"$name"=*) return 0 ;; esac
+        done
+    done
+    return 1
+}
+
+# Succeeds when a Codex -c/--config override before -- sets the key or a key
+# below it, or when --enable/--disable names the feature.
+codex_sets() {
+    local key=$1 feature=${2:-} arg next=0 value
+    shift 2
+    for arg in "$@"; do
+        if [ "$next" = 1 ]; then
+            next=0
+            case "$arg" in "$key"=*|"$key".*) return 0 ;; esac
+            if [ -n "$feature" ] && [ "$arg" = "$feature" ]; then return 0; fi
+            continue
+        fi
+        case "$arg" in
+            --) return 1 ;;
+            -c|--config|--enable|--disable) next=1 ;;
+            -c=*|--config=*|--enable=*|--disable=*)
+                value=${arg#*=}
+                case "$value" in "$key"=*|"$key".*) return 0 ;; esac
+                if [ -n "$feature" ] && [ "$value" = "$feature" ]; then return 0; fi ;;
+        esac
+    done
+    return 1
+}
+
+# Succeeds for an interactive TUI launch, including resume and fork. Print
+# mode, codex exec and other vendor subcommands are not interactive.
+interactive_launch() {
+    local arg skip_next=0 first=''
+    case "$cli" in
+        claude) ! has_option '-p --print' "$@" || return 1 ;;
+        agy) ! has_option '-p --print --prompt' "$@" || return 1 ;;
+        grok) ! has_option '-p --single --prompt-file --prompt-json' "$@" || return 1 ;;
+    esac
+    # The first positional argument may name a vendor subcommand.
+    for arg in "$@"; do
+        if [ "$skip_next" = 1 ]; then skip_next=0; continue; fi
+        case "$arg" in
+            --) break ;;
+            -c|--config|-m|--model|-p|--profile|-s|--sandbox|-a|--ask-for-approval|-C|--cd|-i|--image|\
+            --add-dir|--enable|--disable|--local-provider|--remote|--remote-auth-token-env|--effort|\
+            --settings|--tools|--allowed-tools|--allowedTools|--disallowed-tools|--disallowedTools|\
+            --mcp-config|--agent|--agents|--permission-mode|-r|--resume|--session-id|-n|--name|\
+            --append-system-prompt|--system-prompt|--fallback-model|--reasoning-effort|--cwd|\
+            --allow|--deny|--rules|--conversation|--mode|--project|-w|--worktree|--autocompact)
+                [ "$cli" = codex ] || case "$arg" in -c|-r|-w) continue ;; esac
+                skip_next=1 ;;
+            -*) ;;
+            *) first=$arg; break ;;
+        esac
+    done
+    [ -n "$first" ] || return 0
+    case "$cli:$first" in
+        codex:resume|codex:fork) return 0 ;;
+        codex:*)
+            case "$first" in
+                agents|exec|e|review|login|logout|mcp|plugin|app-server|remote-control|completion|\
+                update|doctor|sandbox|debug|apply|a|queue|archive|delete|migrate-rollouts|\
+                migrate-nfs-db|unarchive|cloud|exec-server|features|help) return 1 ;;
+            esac ;;
+        claude:*)
+            case "$first" in
+                agents|attach|auth|auto-mode|doctor|gateway|import|install|logs|mcp|plugin|plugins|\
+                purge|respawn|rm|setup-token|stop|kill|ultrareview|update|upgrade) return 1 ;;
+            esac ;;
+        agy:*)
+            case "$first" in
+                acp|agent|agents|agentview|changelog|conversations|help|install|login|logout|mcp|\
+                mic-serve|models|plugin|plugins|remote-control|server|update|usage) return 1 ;;
+            esac ;;
+        grok:*)
+            case "$first" in
+                agent|mcp|login|logout|models|sessions|usage|inspect|doctor|du|disk-usage|export|\
+                update|completions|plugin|memory|leader|setup|wrap|worker|clone|trace|worktree|help) return 1 ;;
+            esac ;;
+    esac
+    return 0
+}
+
+# Interactive launches take behaviour defaults from the launch profile.
+# Explicit native arguments and vendor variables keep precedence.
+profile=0
+if interactive_launch "$@"; then
+    profile_dir=${BASH_SOURCE[0]%/*}
+    [ "$profile_dir" != "${BASH_SOURCE[0]}" ] || profile_dir=.
+    # shellcheck source=h-app/h-agent-launch-profile.sh
+    . "$profile_dir/h-agent-launch-profile.sh" || exit 2
+    hap_resolve_launch_profile || exit 2
+    profile=1
+    effort=$hap_effort
+    skip=$hap_skip_permissions
+    # A local endpoint chooses the model itself.
+    [ -z "${AGENT_PROVIDER_URL:-}" ] || hap_model=''
+fi
+# Token counts up to 999,999,999 keep the arithmetic below in range.
+positive_int() { [[ ${1:-} =~ ^[1-9][0-9]{0,8}$ ]]; }
+
 flags=()
 case "$cli" in
     claude)
@@ -698,10 +812,42 @@ case "$cli" in
         flags+=(--settings "$claude_settings")
         [ -n "$effort" ] && flags+=(--effort "$effort")
         [ "${#mcp_claude_flags[@]}" -gt 0 ] && flags+=("${mcp_claude_flags[@]}")
+        if [ "$profile" = 1 ]; then
+            if [ -n "$hap_model" ] && ! has_option --model "$@"; then
+                flags+=(--model "$hap_model")
+            fi
+            if [ "$hap_memory" = 0 ] && [ -z "${CLAUDE_CODE_DISABLE_AUTO_MEMORY+x}" ]; then
+                export CLAUDE_CODE_DISABLE_AUTO_MEMORY=1
+            fi
+            denied=()
+            [ "$hap_subagents" = 0 ] && [[ " $tools " != *" Agent "* ]] && denied+=(Agent)
+            [ "$hap_web_search" = 0 ] && [[ " $tools " != *" WebSearch "* ]] && denied+=(WebSearch)
+            if [ "${#denied[@]}" -gt 0 ] &&
+                ! has_option '--tools --disallowed-tools --disallowedTools' "$@"; then
+                # The = form keeps the list from consuming a prompt argument.
+                flags+=("--disallowed-tools=$(IFS=,; echo "${denied[*]}")")
+            fi
+            # The auto-compact window includes Claude's 33,000-token reserve,
+            # so a 633,000 window compacts at about 600,000 tokens. A flag
+            # leaves /autocompact free to change it during the session.
+            if positive_int "$hap_auto_compact" && [ -z "${CLAUDE_CODE_AUTO_COMPACT_WINDOW+x}" ] &&
+                ! has_option --autocompact "$@" && [ $((hap_auto_compact + 33000)) -ge 100000 ]; then
+                flags+=(--autocompact "$((hap_auto_compact + 33000))")
+            fi
+        fi
         ;;
     agy)
         [ "$skip" = "1" ] && flags+=(--dangerously-skip-permissions)
         [ -n "$effort" ] && flags+=(--effort "$effort")
+        # agy keeps its native memory, subagents and web search.
+        if [ "$profile" = 1 ]; then
+            if [ -n "$hap_model" ] && ! has_option --model "$@"; then
+                flags+=(--model "$hap_model")
+            fi
+            if positive_int "$hap_auto_compact" && [ -z "${AGY_CLI_AUTO_COMPACT_OVERRIDE+x}" ]; then
+                export AGY_CLI_AUTO_COMPACT_OVERRIDE=$hap_auto_compact
+            fi
+        fi
         ;;
     grok)
         # Respect explicit Grok policy flags, especially a more restrictive
@@ -715,12 +861,54 @@ case "$cli" in
         done
         [ "$skip" = "1" ] && flags+=(--always-approve)
         [ -n "$effort" ] && flags+=(--reasoning-effort "$effort")
+        if [ "$profile" = 1 ]; then
+            if [ -n "$hap_model" ] && [ -z "${GROK_DEFAULT_MODEL+x}" ] && ! has_option '-m --model' "$@"; then
+                flags+=(--model "$hap_model")
+            fi
+            if [ "$hap_memory" = 0 ] && [ -z "${GROK_MEMORY+x}" ] && ! has_option --no-memory "$@"; then
+                flags+=(--no-memory)
+            fi
+            if [ "$hap_subagents" = 0 ] && [ -z "${GROK_SUBAGENTS+x}" ] && ! has_option --no-subagents "$@"; then
+                flags+=(--no-subagents)
+            fi
+            if [ "$hap_web_search" = 0 ] && ! has_option --disable-web-search "$@"; then
+                flags+=(--disable-web-search)
+            fi
+            # Grok takes a whole percentage of the context window. Without a
+            # known window, or when the target does not fit, keep Grok's own.
+            if positive_int "$hap_auto_compact" && positive_int "$hap_context_window" &&
+                [ -z "${GROK_AUTO_COMPACT_THRESHOLD_PERCENT+x}" ]; then
+                pct=$(( (hap_auto_compact * 100 + hap_context_window / 2) / hap_context_window ))
+                if [ "$pct" -ge 1 ] && [ "$pct" -le 99 ]; then
+                    export GROK_AUTO_COMPACT_THRESHOLD_PERCENT=$pct
+                fi
+            fi
+        fi
         ;;
     codex)
         [ "$skip" = "1" ] && flags+=(--dangerously-bypass-approvals-and-sandbox)
         [ "${#capture_codex_args[@]}" -gt 0 ] && flags+=("${capture_codex_args[@]}")
         [ -n "$effort" ] && flags+=(-c "model_reasoning_effort=\"$effort\"")
         [ "${#mcp_codex_flags[@]}" -gt 0 ] && flags+=("${mcp_codex_flags[@]}")
+        if [ "$profile" = 1 ]; then
+            if [ -n "$hap_model" ] && ! has_option '-m --model' "$@" && ! codex_sets model '' "$@"; then
+                flags+=(--model "$hap_model")
+            fi
+            if [ "$hap_memory" = 0 ] && ! codex_sets features.memories memories "$@"; then
+                flags+=(-c features.memories=false)
+            fi
+            if [ "$hap_subagents" = 0 ]; then
+                # Both collaboration generations have their own switch.
+                codex_sets features.multi_agent multi_agent "$@" || flags+=(-c features.multi_agent=false)
+                codex_sets features.multi_agent_v2 multi_agent_v2 "$@" || flags+=(-c features.multi_agent_v2=false)
+            fi
+            if [ "$hap_web_search" = 0 ] && ! has_option --search "$@" && ! codex_sets web_search '' "$@"; then
+                flags+=(-c 'web_search="disabled"')
+            fi
+            if positive_int "$hap_auto_compact" && ! codex_sets model_auto_compact_token_limit '' "$@"; then
+                flags+=(-c "model_auto_compact_token_limit=$hap_auto_compact")
+            fi
+        fi
         ;;
 esac
 

@@ -8,6 +8,11 @@ export HOME="$tmp/home" AGENT_MCP_FILE="$tmp/mcp.json"
 unset AGENT_CLI AGENT_EFFORT AGENT_SKIP_PERMISSIONS AGENT_PROVIDER_URL AGENT_MCP \
     AGENT_CAPTURE H_AGENT_GROK_CAPTURE HAGENT_MCP_TOKEN_docs
 mkdir -p "$HOME" "$tmp/bin" "$tmp/work dir"
+# Keep native Grok behaviour in these checks; h-agent-test covers the
+# interactive launch profile.
+unset XDG_CONFIG_HOME AGENT_LAUNCH_PROFILE GROK_AUTO_COMPACT_THRESHOLD_PERCENT
+mkdir -p "$HOME/.config/h-agent/profiles"
+echo '{"memory":true,"subagents":true,"web_search":true}' >"$HOME/.config/h-agent/profiles/default.json"
 cd "$tmp/work dir"
 fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
 
