@@ -13,6 +13,12 @@ for cli in claude agy codex grok; do
 printf '%s\n' "$@" >"$FAKE_DIR/argv"
 cat >"$FAKE_DIR/stdin"
 [ -z "${FAKE_SLEEP:-}" ] || sleep "$FAKE_SLEEP"
+if [ -n "${FAKE_BUSY:-}" ]; then
+    # Endless native progress from a CLI that ignores SIGTERM.
+    trap '' TERM
+    echo "$$" >"$FAKE_DIR/busy"
+    while :; do printf '%s\n' '{"type":"text","data":"x"}'; done
+fi
 if [ -n "${FAKE_IGNORE_TERM:-}" ]; then
     # A CLI that ignores SIGTERM, holding stdout open or not.
     trap '' TERM
@@ -210,6 +216,23 @@ done
 [ ! -e "$HOME/.h-agent/sessions/s4.jsonl" ] || fail 'stubborn run was stored'
 FAKE_STREAM="$tmp/codex.jsonl" timeout 5 "$root/h-agent" run codex --session s4 --json hi >/dev/null ||
     fail 'session lock not released'
+
+# Cancelling takes effect while progress keeps arriving, and the terminal
+# record is the last one.
+rm -f "$tmp/out/busy"
+FAKE_BUSY=1 "$root/h-agent" run grok --session s5 --stream hi >"$tmp/busy.out" &
+pid=$!
+for _ in $(seq 50); do [ -s "$tmp/out/busy" ] && break; sleep 0.1; done
+sleep 1
+started=$SECONDS
+kill -TERM "$pid"
+status=0; wait "$pid" || status=$?
+[ "$status" = 130 ] || fail "busy CLI exit $status"
+[ $((SECONDS - started)) -le 6 ] || fail "busy CLI took $((SECONDS - started))s"
+check "$(tail -n 1 "$tmp/busy.out")" "r['type'] == 'run.cancelled'"
+[ "$(grep -c '"type":"run\.' "$tmp/busy.out")" = 2 ] || fail 'busy terminal'
+! kill -0 "$(cat "$tmp/out/busy")" 2>/dev/null || fail 'busy CLI left running'
+[ ! -e "$HOME/.h-agent/sessions/s5.jsonl" ] || fail 'busy run was stored'
 
 # Cancelling while another run holds the session never starts the CLI.
 rm -f "$tmp/out/argv"

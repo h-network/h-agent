@@ -217,10 +217,13 @@ its options with a vendor output-format flag.
 
 Use the terminal result for persistence. The runner exits 0 after success
 and any local commit, 1 on failure, 2 for invalid input, 127 for a missing
-executable and 130 on cancellation. Diagnostics go to stderr. SIGINT or
-SIGTERM cancels the run: the CLI's process group gets SIGTERM, then SIGKILL
-if it is still running three seconds later. A cancelled run adds no session
-row. Once the commit starts, a late signal does not undo it.
+executable and 130 on cancellation. Diagnostics go to stderr.
+
+In the Python runner, SIGINT or SIGTERM cancels the run. The runner sends
+SIGTERM to the CLI's process group. It sends SIGKILL if the CLI is still
+running three seconds later. A cancelled run adds no session row. Once the
+commit starts, a late signal does not undo it. A plain run without these
+options execs the CLI directly, so signals reach the CLI itself.
 
 ```sh
 h-agent run --session research "What causes this failure?"

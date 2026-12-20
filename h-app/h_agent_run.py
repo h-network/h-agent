@@ -146,7 +146,8 @@ class Runner:
         except OSError:
             return failure("launch_failed", "Unable to start the CLI.")
         threading.Thread(target=self.feed_stdin, args=(adapter.stdin(text),), daemon=True).start()
-        lines = queue.Queue()
+        # A few lines of backlog; a full queue pauses the CLI's output.
+        lines = queue.Queue(maxsize=16)
         threading.Thread(target=self.pump, args=(lines,), daemon=True).start()
         try:
             self.read(adapter, lines)
@@ -201,12 +202,15 @@ class Runner:
     def read(self, adapter, lines):
         size = 0
         while True:
+            if self.cancel.is_set():
+                # No progress after a cancel: stop the CLI and drop its output.
+                while self.running():
+                    time.sleep(0.05)
+                return
             try:
                 line = lines.get(timeout=0.05)
             except queue.Empty:
-                if self.running():
-                    continue
-                return
+                continue
             if not line:
                 return
             if len(line) > MAX_LINE:
