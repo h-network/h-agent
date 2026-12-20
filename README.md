@@ -79,6 +79,9 @@ download as siblings of that URL by default (same directory, their own
 filenames). Override them individually with `H_AGENT_SEEDPROFILE_URL`,
 `H_AGENT_SETUPCONFIGDIR_URL`, `H_AGENT_PROFILELIB_URL`, `H_AGENT_LAUNCHPROFILE_URL`, and
 `H_AGENT_CAPTURE_URL` if they live elsewhere.
+Keep the Python modules `h_agent_run.py`, `h_agent_adapters.py` and
+`h_agent_context.py` alongside `h-agent` at the same download location.
+Both installation methods place those modules beside the launcher.
 Set `H_AGENT_INSTALL_CLIS=0` to install only the h-agent scripts, without any
 CLI. When `DESTDIR` is set, the installer stages only those scripts and never
 changes the invoking user's CLI installations or configuration. Set
@@ -160,9 +163,9 @@ any account and home directory:
 
 ### Headless runs
 
-Use `h-agent run <claude|codex|agy|grok> [native options] <prompt|->`
-for one headless task. Put the prompt last, quoted as one argument, or
-use `-` to read it from standard input through EOF.
+Use `h-agent run [claude|codex|agy|grok] [options] <prompt|->` for one
+headless task. Omit the CLI to use `AGENT_CLI` (default `claude`). Put the
+prompt last, quoted as one argument, or use `-` to read stdin through EOF.
 
 ```sh
 h-agent run claude "Summarize this repository"
@@ -172,8 +175,8 @@ printf '%s\n' "Review the current diff" | h-agent run codex -
 
 `run` applies the same [launch profile](#launch-profiles), account, working
 directory, MCP configuration and capture settings as an interactive launch.
-It passes the prompt to the selected CLI on stdin and returns the CLI's
-own output and exit status. Claude uses `-p`, Codex uses `exec`, agy reads
+Plain runs pass the prompt on stdin and preserve native output and exit
+status. Claude uses `-p`, Codex uses `exec`, agy reads
 piped text and Grok uses `--prompt-file /dev/stdin`. Use the CLI's native
 headless options for JSON or streaming output. Direct commands such as
 `h-agent claude -p "Summarize this repository"` keep their existing behavior
@@ -185,6 +188,75 @@ omitted the TUI tools `list_mcp_resource_templates`, `list_mcp_resources`,
 `approval: never` even with `on-request` configured. The check did not
 exercise tool approvals. With `AGENT_SKIP_PERMISSIONS=0`, Codex can reject
 an untrusted working directory outside a Git repository.
+
+#### Output and conversation history
+
+Plain runs use Bash. Adding `--json`, `--stream`, `--input-format`,
+`--session` or a history limit selects a local Python 3.8+ runner. Its
+standard-library adapters start a fresh CLI and read native events. The
+launcher applies the same profile in both paths. Use `--effort` for a
+one-run override and the vendor's `--model` to select a model.
+
+`run` reserves `--json` for h-agent. For native JSON, invoke the CLI
+directly through the launcher, e.g. `h-agent codex exec --json -`.
+The Python runner chooses the native output format itself. Do not mix
+its options with a vendor output-format flag.
+
+- With no output flag, the runner prints the final answer as text.
+- `--json` prints one object with `run_id`, `provider`, `status` and
+  `duration_ms`. Success adds `response`, failure adds `error` with a code
+  and message, and cancellation adds neither. Optional fields include
+  `model`, `vendor_session_id`, native `usage`, `usage_is_incomplete`,
+  `history_turns_included` and `history_truncated`.
+- `--stream` instead emits JSON Lines with `run_id`, `provider`, `sequence`
+  (starting at 1) and `type`. Between `run.started` and one terminal event
+  (`run.completed`, `run.failed` or `run.cancelled`), the runner reports
+  available assistant text and tool progress. The terminal event carries
+  the final result. Tool events omit arguments and output.
+
+Use the terminal result for persistence. The runner exits 0 after success
+and any local commit, 1 on failure, 2 for invalid input, 127 for a missing
+executable and 130 on cancellation. Diagnostics go to stderr.
+
+```sh
+h-agent run --session research "What causes this failure?"
+h-agent run codex --session research --history-turns 2 --json "Suggest a fix."
+h-agent run agy --session research --history-age 2h --stream "Review the fix."
+```
+
+A session name selects `~/.h-agent/sessions/NAME.jsonl` across vendors,
+profiles and workspaces. Use separate names for unrelated work. Names are
+1–200 ASCII letters, digits, underscores, hyphens or dots, without a leading
+dot or `..`. The private file contains plaintext. A per-session lock covers
+recall through commit. Each successful turn adds one line with `run_id`,
+UTC `completed_at`, the original `prompt` and the final `response`. Failed
+and cancelled turns add nothing.
+
+Local recall defaults to three complete exchanges, 30 KiB and no age
+cutoff. Set `--history-turns`, `--history-bytes` (e.g. `16K`) or
+`--history-age` (e.g. `30m`, `2h`, `7d`) independently. Zero skips recall
+but still records a successful local turn. The newest eligible pairs that
+fit are quoted in chronological order. The UTF-8 byte budget includes
+headings, labels and quoting. The current prompt follows once, outside
+the budget.
+
+For caller-managed history, use `--input-format json -` without `--session`.
+
+```sh
+h-agent run --input-format json --json - <<'REQUEST'
+{"prompt":"Which color?","history":[
+  {"role":"user","content":"Remember blue."},
+  {"role":"assistant","content":"OK","completed_at":"2026-12-16T10:00:00Z"}
+]}
+REQUEST
+```
+
+Supply a nonblank `prompt` and optionally an oldest-first `history` of
+complete user/assistant pairs. Use UTC `completed_at` on every
+assistant message when filtering by age. Otherwise timestamps are optional.
+All supplied pairs are included unless you set limits.
+The caller owns persistence. Plain input remains text even if it looks
+like JSON.
 
 ### Grok Build
 

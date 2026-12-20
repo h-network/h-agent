@@ -519,10 +519,12 @@ profilelib_url=${H_AGENT_PROFILELIB_URL:-$base_download_url/h-agent-profile-lib.
 launchprofile_url=${H_AGENT_LAUNCHPROFILE_URL:-$base_download_url/h-agent-launch-profile.sh}
 capture_url=${H_AGENT_CAPTURE_URL:-$base_download_url/h-agent-capture}
 
+run_modules=(h_agent_run.py h_agent_adapters.py h_agent_context.py)
+
 download_verified() {
-    local from=$1 to=$2
+    local from=$1 to=$2 expected=${3:-'#!/usr/bin/env bash'}
     download_file "$from" "$to"
-    if [ ! -s "$to" ] || ! head -n 1 "$to" | grep -q '^#!/usr/bin/env bash$'; then
+    if [ ! -s "$to" ] || ! head -n 1 "$to" | grep -Fxq "$expected"; then
         echo "error: download from $from is not an h-agent script" >&2
         exit 1
     fi
@@ -534,6 +536,11 @@ download_verified "$setupconfigdir_url" "$tmpdir/setupConfigDir"
 download_verified "$profilelib_url" "$tmpdir/h-agent-profile-lib.sh"
 download_verified "$launchprofile_url" "$tmpdir/h-agent-launch-profile.sh"
 download_verified "$capture_url" "$tmpdir/h-agent-capture"
+
+for module in "${run_modules[@]}"; do
+    download_verified "$base_download_url/$module" "$tmpdir/$module" \
+        '# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0'
+done
 
 cli_ok=()
 cli_failed=()
@@ -550,6 +557,9 @@ if [ -z "$destdir" ] && [ "${H_AGENT_SEED_CONFIG:-1}" = 1 ]; then
 fi
 
 install -d "$bindir"
+for module in "${run_modules[@]}"; do
+    install -m 0644 "$tmpdir/$module" "$bindir/$module"
+done
 install -m 0755 "$download" "$bindir/h-agent"
 install -m 0755 "$tmpdir/seedProfile" "$bindir/seedProfile"
 install -m 0755 "$tmpdir/setupConfigDir" "$bindir/setupConfigDir"

@@ -39,6 +39,22 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.path.parent.stat().st_mode & 0o777, 0o700)
 
+    def test_local_byte_limit_and_external_default(self):
+        big = "é" * 16000
+        with prepare_context("first", session="demo") as ctx:
+            ctx.commit(big, "one")
+        with prepare_context("second", session="demo") as ctx:
+            self.assertEqual(ctx.prompt, "second")
+            self.assertTrue(ctx.history_truncated)
+            ctx.commit("retry", "one")
+        with prepare_context("third", session="demo", history_bytes="32K") as ctx:
+            self.assertIn(big, ctx.prompt)
+            self.assertEqual(ctx.history_turns_included, 1)
+        raw = json.dumps({"prompt": "new", "history": [
+            {"role": "user", "content": "first"}, {"role": "assistant", "content": big}]})
+        with prepare_context(raw, input_format="json") as ctx:
+            self.assertIn(big, ctx.prompt)
+
     def test_session_lock_covers_recall_and_commit(self):
         def run(i):
             with prepare_context(str(i), session="demo", history_turns="10") as ctx:

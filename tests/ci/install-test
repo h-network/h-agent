@@ -22,7 +22,17 @@ check_install() {
         test -x "$1/$file"
         cmp "h-app/$file" "$1/$file"
     done
+    for file in h_agent_run.py h_agent_adapters.py h_agent_context.py; do
+        test "$(stat -c %a "$1/$file")" = 644
+        cmp "h-app/$file" "$1/$file"
+    done
 }
+
+# Both installers must ship the same runner, adapters and context module.
+make install PREFIX=/opt/h-agent DESTDIR="$tmp/package" >/dev/null
+check_install "$tmp/package/opt/h-agent/bin"
+make uninstall PREFIX=/opt/h-agent DESTDIR="$tmp/package" >/dev/null
+rmdir "$tmp/package/opt/h-agent/bin"
 
 home=$tmp/home
 bin=$home/.local/bin

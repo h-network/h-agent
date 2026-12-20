@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Quoted conversation history and private, single-host headless sessions."""
 
+from collections import deque
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 import fcntl
@@ -126,8 +127,10 @@ def _file(directory, path, flags=os.O_RDONLY):
         os.close(fd)
 
 
-def _read(directory, path):
-    pairs, ids = [], set()
+def _read(directory, path, turns, age):
+    # Timestamps can be out of order. Filter before retaining the last N pairs.
+    pairs, ids = deque(maxlen=turns), set()
+    cutoff = time.time() - age if age else None
     try:
         with _file(directory, path) as fd, os.fdopen(fd, "rb", closefd=False) as src:
             for line in src:
@@ -141,8 +144,9 @@ def _read(directory, path):
                 if not run_id or run_id in ids:
                     raise ValueError("invalid or duplicate session run_id")
                 ids.add(run_id)
-                pairs.append((_text(row["prompt"]), _text(row["response"]),
-                              _timestamp(row["completed_at"])))
+                pair = _text(row["prompt"]), _text(row["response"]), _timestamp(row["completed_at"])
+                if cutoff is None or pair[2] >= cutoff:
+                    pairs.append(pair)
     except FileNotFoundError:
         pass
     except (ValueError, RecursionError):
@@ -185,7 +189,8 @@ def _limit(value, units, label):
 class Context:
     def __init__(self, original, pairs, limits, directory=None, path=None, ids=None):
         self.prompt, self.history_turns_included = _render(pairs, original, *limits)
-        self.history_truncated = self.history_turns_included < len(pairs)
+        total = len(pairs) if ids is None else len(ids)
+        self.history_truncated = self.history_turns_included < total
         self._original = original
         self._directory = directory
         self._path = path
@@ -231,6 +236,7 @@ def prepare_context(prompt, *, session=None, input_format="text", history_turns=
     else:
         with _locked(session) as directory:
             path = session + ".jsonl"
-            pairs, ids = _read(directory, path)
-            limits = (3 if turns is None else turns, 30720 if budget is None else budget, age)
+            turns = 3 if turns is None else turns
+            pairs, ids = _read(directory, path, turns, age)
+            limits = turns, 30720 if budget is None else budget, 0 if age == 0 else None
             yield Context(_text(prompt), pairs, limits, directory, path, ids)
