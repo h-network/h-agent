@@ -120,18 +120,32 @@ check_install "$failed/.local/bin"
 # misplaced binaries. Record each vendor invocation and stop before installation.
 cat >"$tmp/curl" <<'EOF'
 #!/bin/sh
-case "$2" in
-    file:*) exec "$REAL_CURL" "$@" ;;
-    https:*) cat >"$4" <<'RECORDER'
-exec >"$CURL_HOME/${0##*/}.args"
+set -eu
+previous=
+for arg do
+    if [ "$previous" = -o ]; then
+        output=$arg
+    else
+        case "$arg" in
+            file:*) exec "$REAL_CURL" "$@" ;;
+            https://claude.ai/install.sh) vendor=claude ;;
+            https://chatgpt.com/codex/install.sh) vendor=codex ;;
+            https://antigravity.google/cli/install.sh) vendor=agy ;;
+            https://x.ai/cli/install.sh) vendor=grok ;;
+            -*) ;;
+            *) exit 1 ;;
+        esac
+    fi
+    previous=$arg
+done
+echo "vendor=$vendor" >"$output"
+cat >>"$output" <<'RECORDER'
+exec >"$CURL_HOME/$vendor.args"
 printf '%s\n' "$@"
 echo "CODEX_NON_INTERACTIVE=$CODEX_NON_INTERACTIVE"
 echo "GROK_BIN_DIR=$GROK_BIN_DIR"
 exit 1
 RECORDER
-    ;;
-    *) exit 1 ;;
-esac
 EOF
 chmod +x "$tmp/curl"
 calls=$tmp/calls
@@ -140,9 +154,9 @@ if install_local "$calls" PATH="$tmp:$PATH" REAL_CURL="$(command -v curl)" \
     echo 'installer ignored vendor failures' >&2
     exit 1
 fi
-grep -Fxq '9.9.99' "$tmp/claude-install.sh.args"
-grep -Fxq 'CODEX_NON_INTERACTIVE=1' "$tmp/codex-install.sh.args"
-test "$(head -n 2 "$tmp/agy-install.sh.args")" = "$(printf '%s\n' --dir "$calls/.local/bin")"
-grep -Fxq "GROK_BIN_DIR=$calls/.grok/bin" "$tmp/grok-install.sh.args"
+grep -Fxq '9.9.99' "$tmp/claude.args"
+grep -Fxq 'CODEX_NON_INTERACTIVE=1' "$tmp/codex.args"
+test "$(head -n 2 "$tmp/agy.args")" = "$(printf '%s\n' --dir "$calls/.local/bin")"
+grep -Fxq "GROK_BIN_DIR=$calls/.grok/bin" "$tmp/grok.args"
 
 echo 'ok - installer behavior'
