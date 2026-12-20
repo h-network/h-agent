@@ -76,16 +76,7 @@ $d = {} unless ref $d eq 'HASH';
 my %out = (ts => $ts, agent => $agent);
 $out{name} = $name if defined $name && length $name;
 
-# Grok provides the same hook_event_name as Claude, with camelCase metadata.
-# Keep the allowlist below as the only path from any payload to the log.
-if ($agent eq 'grok') {
-    $d->{session_id} //= $d->{sessionId};
-    $d->{tool_name} //= $d->{toolName};
-    $d->{tool_use_id} //= $d->{toolUseId};
-    $d->{tool_input} //= $d->{toolInput};
-}
-
-# Event: claude/codex/grok carry it in the payload; agy passes it as an argument.
+# Event: claude/codex carry it in the payload; agy passes it as an argument.
 my $event = (defined $d->{hook_event_name} && !ref $d->{hook_event_name})
     ? $d->{hook_event_name}
     : (defined $event_arg && length $event_arg ? $event_arg : undef);

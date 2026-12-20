@@ -97,19 +97,4 @@ out=$(printf '%s' "$agy_payload" | AGENT_CAPTURE=0 AGENT_CAPTURE_FILE="$agy_off"
 test "$out" = '{"decision":"allow"}' || fail 'agy control response must survive AGENT_CAPTURE=0'
 test ! -e "$agy_off" || fail 'AGENT_CAPTURE=0 must not write a log'
 
-# Grok may supply only its camelCase metadata alongside hook_event_name.
-glog="$tmp/grok.jsonl"
-out=$(AGENT_NAME=worker AGENT_CAPTURE_FILE="$glog" "$cap" grok <<'EOF'
-{"hook_event_name":"PreToolUse","sessionId":"g1","cwd":"/work","toolUseId":"t2",
- "toolName":"run_terminal_command","toolInput":{"command":"ls -la","description":"private"},
- "prompt":"private","toolOutput":"private"}
-EOF
-)
-test -z "$out" || fail 'grok capture should not write to stdout'
-jq -e '.agent == "grok" and .event == "PreToolUse" and .session_id == "g1"
-       and .tool_name == "run_terminal_command" and .command == "ls -la"
-       and .tool_use_id == "t2" and .name == "worker" and .cwd == "/work"' "$glog" >/dev/null \
-    || fail 'grok metadata not captured'
-grep -Fq private "$glog" && fail 'grok capture leaked non-command data'
-
 printf 'ok - capture behavior\n'
