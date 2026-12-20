@@ -19,9 +19,7 @@ jobs:
       - name: Run ShellCheck
         run: |
           shellcheck h-app/h-agent h-app/h-agent-capture install.sh h-app/seedProfile \
-            h-app/setupConfigDir h-app/h-agent-profile-lib.sh h-app/test/h-agent-test \
-            h-app/test/grok-test h-app/test/h-agent-capture-test h-app/test/install-test \
-            h-app/test/profile-test h-app/test/probe-provider-test
+            h-app/setupConfigDir h-app/h-agent-profile-lib.sh h-app/test/offline/*-test
 
-      - name: Run tests
+      - name: Run offline tests
         run: make test

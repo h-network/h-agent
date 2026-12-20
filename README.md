@@ -329,13 +329,13 @@ splitting `HOME` entirely rather than pointing an env var elsewhere.
 
 ## Develop
 
-```sh
-make test
-shellcheck h-app/h-agent h-app/h-agent-capture install.sh h-app/seedProfile \
-    h-app/setupConfigDir h-app/h-agent-profile-lib.sh h-app/test/h-agent-test \
-    h-app/test/grok-test h-app/test/h-agent-capture-test h-app/test/install-test \
-    h-app/test/profile-test h-app/test/probe-provider-test
-```
+Run `make test` from the repository root to run the offline scripts in
+`h-app/test/offline/`. GitHub Actions uses the same command in
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) and runs ShellCheck separately.
+
+The tests use Bash, Make, GNU coreutils, curl, jq, Perl with `JSON::PP`, and
+Python 3 for a local HTTP server. They require no vendor credentials. Verify
+live vendor installations and model responses separately.
 
 ## License
 
