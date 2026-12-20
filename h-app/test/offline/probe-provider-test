@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+
+# Use real curl against loopback. A listed model need not support /v1/messages,
+# and HTTP 200 alone does not prove that the reply is an Anthropic message.
+python3 -I - "$root/h-agent" <<'PY'
+import json
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class Provider(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path == "/v1/models":
+            models = ["missing", "ready", "invalid", "slow"]
+            listing = {"data": [{"id": name} for name in models]}
+        elif self.path == "/ollama/api/tags":
+            listing = {"models": [{"name": "local"}]}
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(listing).encode())
+
+    def do_POST(self):
+        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        model = payload["model"]
+        if self.path not in ("/v1/messages", "/ollama/v1/messages") or model == "missing":
+            self.send_error(404)
+            return
+        if model == "slow":
+            time.sleep(2)
+            return
+        if self.headers.get("x-api-key") != "fixture" or not self.headers.get("anthropic-version"):
+            self.send_error(401)
+            return
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{"type":"message"}' if model in ("ready", "local") else b'{"type":"error"}')
+
+
+with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server:
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}"
+    env = {"HOME": home, "PATH": "/usr/local/bin:/usr/bin:/bin", "AGENT_PROVIDER_TOKEN": "fixture",
+           "PROBE_TIMEOUT": "1"}
+    for model, error in (("ready", None), ("absent", "not served"), ("missing", "404"),
+                         ("invalid", "not an Anthropic message"), ("slow", "NO ANSWER within 1s")):
+        result = subprocess.run([sys.argv[1], "probeProvider", url + "/v1/", model],
+                                cwd=home, env=env, text=True, capture_output=True, timeout=5)
+        if error is None:
+            assert result.returncode == 0, result.stderr
+            assert f"export AGENT_PROVIDER_URL={url}" in result.stdout.splitlines()
+            assert "export AGENT_PROVIDER_MODEL=ready" in result.stdout.splitlines()
+        else:
+            assert result.returncode == 1 and error in result.stderr, (model, result)
+            assert "export AGENT_PROVIDER_" not in result.stdout, model
+
+    # With no explicit model, discover the default via the alternate tags API.
+    result = subprocess.run([sys.argv[1], "probe-provider", url + "/ollama"],
+                            cwd=home, env=env, text=True, capture_output=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+    assert "export AGENT_PROVIDER_MODEL=local" in result.stdout.splitlines()
+    server.shutdown()
+PY
+
+echo 'ok - provider probe behavior'

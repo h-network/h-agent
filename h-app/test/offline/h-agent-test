@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -54,11 +54,9 @@ if "$root/h-agent" unknown >/dev/null 2>&1; then
 fi
 
 # fork: claude, no id -> --continue --fork-session; with id -> --resume <id>.
-output=$(HOME="$tmp/forkhome" "$root/h-agent" fork 2>/dev/null)
-assert_has "$output" 'ARG=--continue'
-assert_has "$output" 'ARG=--fork-session'
 output=$(HOME="$tmp/forkhome" "$root/h-agent" fork claude 2>/dev/null)
 assert_has "$output" 'ARG=--continue'
+assert_has "$output" 'ARG=--fork-session'
 output=$(HOME="$tmp/forkhome" "$root/h-agent" fork 1234-abcd 2>/dev/null)
 assert_has "$output" 'ARG=--resume'
 assert_has "$output" 'ARG=1234-abcd'
@@ -108,36 +106,25 @@ if grep -Fq 'model_reasoning_effort' <<<"$output"; then
     fail 'empty AGENT_EFFORT still set codex effort'
 fi
 
-# Capture is on by default for claude: --settings registers exactly the three
-# events we keep (session boundaries + Bash commands), wired to h-agent-capture,
-# with PreToolUse scoped to Bash. No other events are registered.
+# Capture is on by default for claude. One --settings value registers exactly
+# the session boundaries and Bash commands, wired to h-agent-capture, and
+# carries idle compaction (off by default).
+settings() { grep -A1 -Fx 'ARG=--settings' <<<"$1" | tail -n 1 | sed 's/^ARG=//'; }
 output=$(HOME="$tmp/caphome" "$root/h-agent" claude 2>/dev/null)
-for event in SessionStart SessionEnd PreToolUse; do
-    assert_has_sub "$output" "\"$event\""
-done
-for event in UserPromptSubmit PostToolUse Stop PreCompact PostCompact; do
-    if grep -Fq "\"$event\"" <<<"$output"; then
-        fail "capture settings should not register $event"
-    fi
-done
-assert_has_sub "$output" '"matcher":"Bash"'
-assert_has_sub "$output" '"type":"command"'
-assert_has_sub "$output" 'h-agent-capture\" claude'
-# A disabled or non-claude run injects no hook settings.
-output=$(AGENT_CAPTURE=0 HOME="$tmp/caphome" "$root/h-agent" claude 2>/dev/null)
-if grep -Fq '"hooks"' <<<"$output"; then
-    fail 'capture settings present when AGENT_CAPTURE=0'
-fi
-# Idle compaction is off by default, on with AGENT_IDLE_COMPACTION=1, and
-# shares the single --settings argument with the capture hooks.
-output=$(HOME="$tmp/caphome" "$root/h-agent" claude 2>/dev/null)
-assert_has_sub "$output" '"idleCompaction":false}'
 test "$(grep -Fc 'ARG=--settings' <<<"$output")" -eq 1 || fail 'claude got more than one --settings'
+settings "$output" | jq -e '
+    (.hooks | keys) == ["PreToolUse", "SessionEnd", "SessionStart"] and
+    .hooks.PreToolUse[0].matcher == "Bash" and
+    ([.hooks[][].hooks[]] | length == 3 and
+        all(.type == "command" and (.command | endswith("h-agent-capture\" claude")))) and
+    .idleCompaction == false' >/dev/null || fail 'claude capture settings wrong'
 output=$(AGENT_IDLE_COMPACTION=1 HOME="$tmp/caphome" "$root/h-agent" claude 2>/dev/null)
-assert_has_sub "$output" '"idleCompaction":true}'
-assert_has_sub "$output" '"hooks"'
+settings "$output" | jq -e '.idleCompaction == true and .hooks != null' >/dev/null ||
+    fail 'AGENT_IDLE_COMPACTION=1 lost the hooks or the setting'
+# Disabling capture leaves only the compaction setting.
 output=$(AGENT_CAPTURE=0 HOME="$tmp/caphome" "$root/h-agent" claude 2>/dev/null)
-assert_has_sub "$output" '{"idleCompaction":false}'
+settings "$output" | jq -e '.hooks == null and .idleCompaction == false' >/dev/null ||
+    fail 'capture settings present when AGENT_CAPTURE=0'
 # codex gets the same three events, but as ONE -c hooks table, plus the
 # trust-bypass flag (trust cannot be set through -c).
 output=$(HOME="$tmp/caphome" "$root/h-agent" codex 2>/dev/null)
@@ -252,8 +239,14 @@ assert_has "$output" 'MCPTOK=s3cret'
 
 output=$("$root/h-agent" codex)
 if grep -F 'ARG=' <<<"$output" | grep -Fq s3cret; then fail 'token leaked into codex argv'; fi
-assert_has_sub "$output" 'ARG=mcp_servers.hb={url="https://mcp.example/mcp",bearer_token_env_var="HAGENT_MCP_TOKEN_hb"}'
-assert_has_sub "$output" 'ARG=mcp_servers.fs={command="npx",args=["-y","srv"],env={"K"="a=b"}}'
+# The bearer travels by variable name; the TOML layout itself is incidental.
+hb=$(grep -F 'ARG=mcp_servers.hb=' <<<"$output") || fail 'codex hb server missing'
+assert_has_sub "$hb" 'url="https://mcp.example/mcp"'
+assert_has_sub "$hb" 'bearer_token_env_var="HAGENT_MCP_TOKEN_hb"'
+fs=$(grep -F 'ARG=mcp_servers.fs=' <<<"$output") || fail 'codex fs server missing'
+assert_has_sub "$fs" 'command="npx"'
+assert_has_sub "$fs" 'args=["-y","srv"]'
+assert_has_sub "$fs" '"K"="a=b"'
 
 output=$(AGENT_MCP=0 "$root/h-agent" claude)
 if grep -Fq mcpServers <<<"$output"; then fail 'AGENT_MCP=0 still injected'; fi

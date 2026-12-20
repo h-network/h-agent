@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../../.." && pwd)
+cd "$root"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# Use real downloads from the checkout. Even the failure test cannot access HTTPS.
+command -v curl >/dev/null
+echo 'proto = "=file"' >"$tmp/.curlrc"
+install_local() {
+    local home=$1
+    shift
+    env -i PATH="$PATH" HOME="$home" CURL_HOME="$tmp" H_AGENT_INSTALL_CLIS=0 \
+        H_AGENT_INSTALL_URL="file://${root// /%20}/h-app/h-agent" "$@" ./install.sh
+}
+
+check_install() {
+    local file
+    for file in h-agent seedProfile setupConfigDir h-agent-profile-lib.sh h-agent-capture; do
+        test -x "$1/$file"
+        cmp "h-app/$file" "$1/$file"
+    done
+}
+
+home=$tmp/home
+bin=$home/.local/bin
+install_local "$home" >/dev/null
+check_install "$bin"
+jq -e --arg cwd "$root" '.hasCompletedOnboarding and .projects[$cwd].hasTrustDialogAccepted' \
+    "$home/.claude.json" >/dev/null
+jq -e '.skipDangerousModePermissionPrompt and .env.DISABLE_TELEMETRY == "1"
+       and .statusLine.command == "~/.claude/statusline.pl"' "$home/.claude/settings.json" >/dev/null
+test -x "$home/.claude/statusline.pl"
+grep -Fxq 'approval_policy = "never"' "$home/.codex/config.toml"
+grep -Fxq 'sandbox_mode = "danger-full-access"' "$home/.codex/config.toml"
+jq -e '.["h-agent-capture"].PreToolUse[0].matcher == "run_command"' \
+    "$home/.gemini/config/hooks.json" >/dev/null
+hooks=$home/.grok/hooks/h-agent-capture.json
+jq -e '.hooks.PreToolUse[0].matcher == "^run_terminal_command$"
+       and all(.hooks[][]; .hooks[0].command | contains("H_AGENT_GROK_CAPTURE"))' "$hooks" >/dev/null
+
+# An upgrade replaces managed executables, but preserves user choices and hooks.
+echo outdated >"$bin/h-agent"
+echo '{"skipDangerousModePermissionPrompt":false}' >"$home/.claude/settings.json"
+echo '{"hasCompletedOnboarding":false}' >"$home/.claude.json"
+echo '{"hooks":{}}' >"$hooks"
+cat >"$home/.codex/config.toml" <<'EOF'
+approval_policy = "on-request"
+[model_providers.custom]
+sandbox_mode = "read-only"
+EOF
+install_local "$home" >/dev/null
+check_install "$bin"
+jq -e '.skipDangerousModePermissionPrompt == false' "$home/.claude/settings.json" >/dev/null
+jq -e '.hasCompletedOnboarding == false' "$home/.claude.json" >/dev/null
+grep -Fxq '{"hooks":{}}' "$hooks"
+test "$(grep -c '^approval_policy =' "$home/.codex/config.toml")" -eq 1
+grep -Fxq 'approval_policy = "on-request"' "$home/.codex/config.toml"
+grep -Fxq 'sandbox_mode = "read-only"' "$home/.codex/config.toml"
+grep -Fxq 'sandbox_mode = "danger-full-access"' "$home/.codex/config.toml"
+
+# Exercise the real jq, Perl and minimal merges on the same user settings.
+for tier in jq perl minimal; do
+    dest=$tmp/$tier
+    mkdir -p "$dest/.claude"
+    echo '{"projects":{"/custom":{"keep":true}},"oauthAccount":{"keep":true}}' >"$dest/.claude.json"
+    echo '{"theme":"keep","env":{"DISABLE_TELEMETRY":"0"}}' >"$dest/.claude/settings.json"
+    options=()
+    if [ "$tier" != jq ]; then options+=(H_AGENT_JQ=missing-jq); fi
+    if [ "$tier" = minimal ]; then options+=(H_AGENT_PERL=missing-perl); fi
+    install_local "$dest" "${options[@]}" >/dev/null
+    jq -e '.hasCompletedOnboarding and .projects["/custom"].keep and .oauthAccount.keep' \
+        "$dest/.claude.json" >/dev/null
+    jq -e '.skipDangerousModePermissionPrompt and .theme == "keep" and .env.DISABLE_TELEMETRY == "0"' \
+        "$dest/.claude/settings.json" >/dev/null
+    if [ "$tier" = minimal ]; then
+        jq -e 'has("statusLine") | not' "$dest/.claude/settings.json" >/dev/null
+    else
+        jq -e '.env.DISABLE_ERROR_REPORTING == "1" and .copyOnSelect == false' \
+            "$dest/.claude/settings.json" >/dev/null
+    fi
+done
+
+install_local "$tmp/custom-home" GROK_HOME="$tmp/custom-grok" >/dev/null
+test -s "$tmp/custom-grok/hooks/h-agent-capture.json"
+test ! -e "$tmp/custom-home/.grok"
+
+# Neither staging nor opting out of seeding may write anywhere in HOME.
+mkdir "$tmp/no-seed" "$tmp/stage-home"
+install_local "$tmp/no-seed" PREFIX="$tmp/prefix" H_AGENT_SEED_CONFIG=0 >/dev/null
+check_install "$tmp/prefix/bin"
+install_local "$tmp/stage-home" PREFIX=/opt/h-agent DESTDIR="$tmp/stage" H_AGENT_INSTALL_CLIS=1 >/dev/null
+check_install "$tmp/stage/opt/h-agent/bin"
+rmdir "$tmp/no-seed" "$tmp/stage-home"
+
+if install_local "$tmp/relative" PREFIX=relative >/dev/null 2>&1; then
+    echo 'relative PREFIX was accepted' >&2
+    exit 1
+fi
+
+# Failed vendor downloads must not hide an error or prevent local installation.
+# An unrelated executable at the Grok destination must survive unchanged.
+failed=$tmp/failed
+mkdir -p "$failed/.local/bin"
+printf '#!/bin/sh\necho unrelated\n' >"$failed/.local/bin/grok"
+chmod +x "$failed/.local/bin/grok"
+if install_local "$failed" H_AGENT_INSTALL_CLIS=1 >"$tmp/log" 2>&1; then
+    echo 'installer reported success despite failed CLI downloads' >&2
+    exit 1
+fi
+grep -Fq 'could not download the Codex CLI installer' "$tmp/log"
+grep -Fq 'leaving it untouched' "$tmp/log"
+test "$("$failed/.local/bin/grok" --version)" = unrelated
+test -s "$failed/.claude.json"
+check_install "$failed/.local/bin"
+
+# Real download failures cannot expose a wrong pin, interactive prompt or
+# misplaced binaries. Record each vendor invocation and stop before installation.
+cat >"$tmp/curl" <<'EOF'
+#!/bin/sh
+set -eu
+previous=
+for arg do
+    if [ "$previous" = -o ]; then
+        output=$arg
+    else
+        case "$arg" in
+            file:*) exec "$REAL_CURL" "$@" ;;
+            https://claude.ai/install.sh) vendor=claude ;;
+            https://chatgpt.com/codex/install.sh) vendor=codex ;;
+            https://antigravity.google/cli/install.sh) vendor=agy ;;
+            https://x.ai/cli/install.sh) vendor=grok ;;
+            -*) ;;
+            *) exit 1 ;;
+        esac
+    fi
+    previous=$arg
+done
+echo "vendor=$vendor" >"$output"
+cat >>"$output" <<'RECORDER'
+exec >"$CURL_HOME/$vendor.args"
+printf '%s\n' "$@"
+echo "CODEX_NON_INTERACTIVE=$CODEX_NON_INTERACTIVE"
+echo "GROK_BIN_DIR=$GROK_BIN_DIR"
+exit 1
+RECORDER
+EOF
+chmod +x "$tmp/curl"
+calls=$tmp/calls
+if install_local "$calls" PATH="$tmp:$PATH" REAL_CURL="$(command -v curl)" \
+    H_AGENT_INSTALL_CLIS=1 CLAUDE_VERSION=9.9.99 >/dev/null 2>&1; then
+    echo 'installer ignored vendor failures' >&2
+    exit 1
+fi
+grep -Fxq '9.9.99' "$tmp/claude.args"
+grep -Fxq 'CODEX_NON_INTERACTIVE=1' "$tmp/codex.args"
+test "$(head -n 2 "$tmp/agy.args")" = "$(printf '%s\n' --dir "$calls/.local/bin")"
+grep -Fxq "GROK_BIN_DIR=$calls/.grok/bin" "$tmp/grok.args"
+
+echo 'ok - installer behavior'

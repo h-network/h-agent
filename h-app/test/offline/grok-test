@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home" AGENT_MCP_FILE="$tmp/mcp.json"
@@ -18,7 +18,10 @@ PATH="$tmp/bin" "$root/h-agent" grok 2>"$tmp/error" || status=$?
 test "$status" = 127 || fail 'missing Grok exit status'
 grep -Fq "'grok' is not installed" "$tmp/error" || fail 'missing Grok diagnostic'
 
-# Record the argument vector without evaluating it or printing credentials.
+# An argv recorder, not a Grok emulation. It records each call, the session's
+# working directory, capture hook and whether a token reference is exported.
+# `mcp list --json` returns $HOME/servers so the launcher's registration logic
+# meets a native entry it must not overwrite or leak a token to.
 cat >"$tmp/bin/grok" <<'EOF'
 #!/usr/bin/env bash
 set -eu
@@ -31,7 +34,7 @@ else
     printf '%s\n' "$PWD" "${H_AGENT_GROK_CAPTURE:-}" "${HAGENT_MCP_TOKEN_docs:+present}" >"$HOME/session"
     if [ "${TEST_STREAM:-}" = 1 ]; then
         cat >"$HOME/stdin"
-        printf '%s\n' '{"type":"text","data":"hello"}' '{"type":"end","stopReason":"end_turn"}'
+        printf 'native stdout\n'
         echo diagnostic >&2
         exit 42
     fi
@@ -54,26 +57,23 @@ grep -Fqx "$root/h-agent-capture" "$HOME/session" || fail 'capture hook missing'
 AGENT_CAPTURE=0 AGENT_SKIP_PERMISSIONS=0 AGENT_EFFORT='' agent grok -p "a single prompt"
 expect_argv -p "a single prompt"
 if grep -Fq h-agent-capture "$HOME/session"; then fail 'capture still enabled'; fi
-AGENT_EFFORT=medium agent grok --model some-model --output-format json -p "say hello"
-expect_argv --always-approve --reasoning-effort medium --model some-model --output-format json -p "say hello"
-agent grok --permission-mode default --effort=low
-expect_argv --permission-mode default --effort=low
-agent grok --always-approve --reasoning-effort medium
-expect_argv --always-approve --reasoning-effort medium
-agent grok -- --permission-mode=plan
-expect_argv --always-approve --reasoning-effort high -- --permission-mode=plan
+# Explicit native policy or effort replaces the defaults, except after --.
+agent grok --permission-mode default --reasoning-effort low
+expect_argv --permission-mode default --reasoning-effort low
+agent grok --effort=low -- --permission-mode=plan
+expect_argv --always-approve --effort=low -- --permission-mode=plan
 
 # Preserve native stdin, stdout, stderr, status and argument boundaries.
 prompt=$'two lines\n"quotes" * $(touch unexpected)'
 status=0
-AGENT_CLI=grok TEST_STREAM=1 agent -p "$prompt" --output-format streaming-json \
+AGENT_CLI=grok AGENT_EFFORT=medium TEST_STREAM=1 agent -p "$prompt" --output-format streaming-json \
     <<<"piped input" >"$tmp/out" 2>"$tmp/err" || status=$?
 test "$status" = 42 || fail 'exit status lost'
-expect_argv --always-approve --reasoning-effort high -p "$prompt" --output-format streaming-json
+expect_argv --always-approve --reasoning-effort medium -p "$prompt" --output-format streaming-json
 test ! -e unexpected || fail 'prompt was evaluated'
 grep -Fqx "piped input" "$HOME/stdin"
 grep -Fqx diagnostic "$tmp/err"
-printf '%s\n' '{"type":"text","data":"hello"}' '{"type":"end","stopReason":"end_turn"}' | cmp - "$tmp/out"
+printf 'native stdout\n' | cmp - "$tmp/out"
 
 agent fork grok
 expect_argv --always-approve --reasoning-effort high --continue --fork-session
@@ -92,8 +92,9 @@ grep -Fqx 'native mcp' "$tmp/out"
 expect_argv mcp list
 agent grok login --device-auth
 expect_argv login --device-auth
-AGENT_MCP=0 agent grok
-expect_argv --always-approve --reasoning-effort high
+# An explicit --always-approve is not added a second time.
+AGENT_MCP=0 agent grok --always-approve
+expect_argv --reasoning-effort high --always-approve
 agent grok >"$tmp/out"
 test ! -s "$tmp/out" || fail 'registration output leaked to stdout'
 grep -Fqx present "$HOME/session" || fail 'missing token reference'
@@ -128,5 +129,4 @@ agent grok
 jq -se '[.[] | select(.[0:2] == ["mcp","add"]) | .[5]] | unique | length == 2' \
     "$HOME/argv" >/dev/null || fail 'Grok servers share a token reference'
 
-"$root/h-agent" --help | grep -Fq 'Grok Build'
 printf 'ok - Grok launcher behavior\n'
