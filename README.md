@@ -158,6 +158,34 @@ any account and home directory:
 - `AGENT_CAPTURE_FILE`: capture log path (default `~/.local/state/h-agent/commands.jsonl`)
 - `AGENT_NAME`: instance label recorded as `name` in each log entry (e.g. a framework's per-agent name)
 
+### Headless runs
+
+Use `h-agent run <claude|codex|agy|grok> [native options] <prompt|->`
+for one headless task. Put the prompt last, quoted as one argument, or
+use `-` to read it from standard input through EOF.
+
+```sh
+h-agent run claude "Summarize this repository"
+h-agent run agy --effort low "Explain the last change"
+printf '%s\n' "Review the current diff" | h-agent run codex -
+```
+
+`run` applies the same [launch profile](#launch-profiles), account, working
+directory, MCP configuration and capture settings as an interactive launch.
+It passes the prompt to the selected CLI on stdin and returns the CLI's
+own output and exit status. Claude uses `-p`, Codex uses `exec`, agy reads
+piped text and Grok uses `--prompt-file /dev/stdin`. Use the CLI's native
+headless options for JSON or streaming output. Direct commands such as
+`h-agent claude -p "Summarize this repository"` keep their existing behavior
+and skip launch profiles.
+
+In the Codex 0.166.0 lab configuration, both native and wrapped `exec`
+omitted the TUI tools `list_mcp_resource_templates`, `list_mcp_resources`,
+`read_mcp_resource` and `mcp__codex_worktrees`. The `exec` banner showed
+`approval: never` even with `on-request` configured. The check did not
+exercise tool approvals. With `AGENT_SKIP_PERMISSIONS=0`, Codex can reject
+an untrusted working directory outside a Git repository.
+
 ### Grok Build
 
 Sign in once with `h-agent grok login` or use your existing Grok authentication.
@@ -294,17 +322,18 @@ PROBE_TIMEOUT=180 AGENT_PROVIDER_TOKEN=local-secret \
   h-agent probeProvider http://localhost:8000/v1
 ```
 
-### Interactive launch profiles
+### Launch profiles
 
-For interactive sessions, including resume and fork, set `AGENT_LAUNCH_PROFILE`
-to a file name without the `.json` suffix. Headless launches ignore these
-profiles. To try a profile for one session, create a file like this one.
+Interactive sessions (including resume and fork) and `h-agent run` share
+one set of preferences. Set `AGENT_LAUNCH_PROFILE` to the file name without
+the `.json` suffix. For example, use the same profile in both modes.
 
 ```sh
 profiles="${XDG_CONFIG_HOME:-$HOME/.config}/h-agent/profiles"
 mkdir -p "$profiles"
 printf '%s\n' '{"effort":"medium","skip_permissions":false}' >"$profiles/review.json"
 AGENT_LAUNCH_PROFILE=review h-agent claude
+AGENT_LAUNCH_PROFILE=review h-agent run claude "Summarize this repository"
 ```
 
 With the selector unset or set to `default`, h-agent uses `default.json` if
