@@ -5,18 +5,18 @@
 # h-agent-capture — append one JSON Lines record per agent hook event.
 #
 # Reads the hook payload as JSON on stdin and records commands + metadata only
-# (event name, tool name, the command, ids and cwd) -- never prompts and never
-# tool output. It must never disrupt the agent that invoked it: it always exits
+# (event name, tool name, the command, ids and cwd). Prompt and tool output
+# fields are omitted, but the shell command text is recorded verbatim and may
+# itself contain secrets. It must never disrupt the agent that invoked it: it always exits
 # 0, tolerates malformed input and an unwritable log, and needs no jq. A perl
 # with the core JSON::PP module parses the payload; without perl it records a
 # minimal, payload-free line so the event is still counted.
 #
 # Usage (from a hook):  h-agent-capture <agent-name> [<event-name>]
 #
-# claude/codex read no stdout from the hook. agy hooks are synchronous and
-# REQUIRE a JSON control response on stdout, or they block/deny the tool, so for
-# agent "agy" we print that control response FIRST, unconditionally, before any
-# logging. The event name must be passed as the second argument for agy because
+# claude/codex read no stdout from the hook. agy reads a JSON reply on stdout,
+# so for agent "agy" this script replies first, unconditionally, before any
+# logging: {"decision":"allow"} for PreToolUse and {} for other events. The event name must be passed as the second argument for agy because
 # its payload carries no event field.
 
 # Nothing below may fail the agent, whatever goes wrong.
@@ -29,10 +29,9 @@ agent=$(printf '%s' "$agent" | tr -c 'A-Za-z0-9._-' '_' 2>/dev/null)
 [ -n "$agent" ] || agent=unknown
 event=${2:-}
 
-# agy: emit the required control response on stdout first, so a logging failure
-# (missing perl, unwritable log, disabled capture) can never block agy's loop.
-# PreToolUse must explicitly allow the tool; every other event takes an empty
-# object (which, for Stop, means "do not keep running").
+# agy: reply on stdout first, so a logging failure (missing perl, unwritable
+# log, disabled capture) cannot change the reply. PreToolUse gets an explicit
+# allow; every other event gets an empty object.
 if [ "$agent" = agy ]; then
     case "$event" in
         PreToolUse) printf '{"decision":"allow"}\n' ;;
@@ -40,8 +39,7 @@ if [ "$agent" = agy ]; then
     esac
 fi
 
-# Logging is opt-out via AGENT_CAPTURE=0 (the control response above is already
-# out, so agy stays safe either way).
+# Logging is opt-out via AGENT_CAPTURE=0 (the agy reply above is already out).
 [ "${AGENT_CAPTURE:-1}" = 0 ] && exit 0
 
 # Optional caller-supplied label (e.g. a framework's per-agent instance name),

@@ -67,7 +67,7 @@ grep -Fq 'SECRET-PROMPT' "$nlog" && fail 'no-perl fallback leaked the prompt'
 
 # 8. agy: a JSON control response is printed on stdout FIRST (always), then the
 #    event is logged using agy's own schema (toolCall.args.CommandLine,
-#    conversationId). PreToolUse must allow; other events emit {}.
+#    conversationId). The reply is allow for PreToolUse and {} otherwise.
 agy_payload='{"conversationId":"c-7","workspacePaths":["/w"],"toolCall":{"name":"run_command","args":{"CommandLine":"ls -la"}},"stepIdx":3}'
 aglog="$tmp/agy.jsonl"
 out=$(printf '%s' "$agy_payload" | AGENT_CAPTURE_FILE="$aglog" "$cap" agy PreToolUse)

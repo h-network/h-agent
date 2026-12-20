@@ -263,14 +263,9 @@ seed_claude_state() {
     if command -v "$perl_bin" >/dev/null 2>&1 && perl_merge_into "$defaults" "$target"; then
         return
     fi
-    # Neither jq nor a working perl. claude's own installer already created this
-    # file, so the fresh-write path above never runs on a real install. Without
-    # the onboarding flag claude shows its interactive first-run screen, so seed
-    # just that flag with plain shell, leaving everything else (login, settings,
-    # trusted projects) untouched. claude writes a well-formed object, so inject
-    # the key after the first '{'. The per-project trust block is left to the
-    # jq / perl / fresh-write paths; --dangerously-skip-permissions already
-    # covers the trust dialog.
+    # Neither jq nor a working perl: add only the onboarding flag after the
+    # first '{' so claude skips its first-run screen. Everything else, including
+    # project trust, is left unchanged.
     if ! grep -q '"hasCompletedOnboarding"' "$target"; then
         tmp=$(mktemp "$HOME/.claude.json.tmp.XXXXXXXX")
         if awk '!seeded && /{/ { sub(/{/, "{\n  \"hasCompletedOnboarding\": true,"); seeded=1 } { print }' \
@@ -490,8 +485,9 @@ seed_agy_hooks() {
 }
 
 seed_grok_hooks() {
-    # Grok merges separate JSON files. The launcher supplies the executable
-    # path only for capture-enabled runs, so direct grok sessions stay private.
+    # Grok merges separate JSON files. Each hook runs the capture script only
+    # when H_AGENT_GROK_CAPTURE is set; the launcher sets it for capture-enabled
+    # runs, and a grok session without it records nothing.
     local dir=${GROK_HOME:-$HOME/.grok}/hooks
     local target=$dir/h-agent-capture.json
     [ ! -e "$target" ] && [ ! -L "$target" ] || return 0

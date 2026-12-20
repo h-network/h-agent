@@ -56,8 +56,10 @@ hap_seed_claude_onboarding() {
 hap_seed_claude_onboarding_scoped() {
     # hap_seed_claude_onboarding_scoped <dst_dir> <source_json> <trust_path>
     #
-    # jq merge that pre-trusts only one fixed project path (base's runtime
-    # always sandboxes agents at /workspace), never overwriting a profile's
+    # Mark onboarding complete and copy only <trust_path>'s project entry from
+    # <source_json>, and only when the source has one (seedProfile passes
+    # /workspace). Missing trust or onboarding flags in that entry default to
+    # true; an explicit false (a refusal) is kept. Never overwrites a profile's
     # existing .claude.json.
     local dst_dir=$1 source_json=$2 trust_path=$3
     [ -f "$dst_dir/.claude.json" ] && return 0
