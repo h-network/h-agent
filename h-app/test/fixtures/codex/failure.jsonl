@@ -1,5 +1,0 @@
-{"type":"thread.started","thread_id":"thread-2"}
-{"type":"turn.started"}
-{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"Draft"}}
-{"type":"error","message":"private"}
-{"type":"turn.failed","error":{"message":"private"},"usage":{"output_tokens":7}}

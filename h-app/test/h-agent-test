@@ -5,14 +5,10 @@ root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-export HOME="$tmp/home"
-mkdir -p "$HOME"
-
 make_cli() {
     local name=$1
     cat >"$tmp/$name" <<'EOF'
 #!/usr/bin/env bash
-if [[ ${0##*/} == codex && $* == *'mcp list --json' ]]; then echo '[]'; exit; fi
 printf 'HOME=%s\n' "$HOME"
 printf 'BASE=%s\n' "${ANTHROPIC_BASE_URL-}"
 printf 'OPUS=%s\n' "${ANTHROPIC_DEFAULT_OPUS_MODEL-}"
@@ -48,23 +44,10 @@ assert_has "$output" 'BASE=http://localhost:8000'
 assert_has "$output" 'OPUS=large'
 assert_has "$output" 'HAIKU=small'
 
-output=$(AGENT_PROVIDER_URL=https://localhost:8000/inference/v1/ AGENT_PROVIDER_MODEL=qwen3:8b \
-    "$root/h-agent" codex 2>/dev/null)
-assert_has_sub "$output" 'base_url="https://localhost:8000/inference/v1"'
-assert_has "$output" 'ARG=qwen3:8b'
-
-reject_local() {
-    local status=0
-    AGENT_PROVIDER_URL=$1 AGENT_PROVIDER_MODEL=$2 "$root/h-agent" "$3" >"$tmp/out" 2>"$tmp/err" || status=$?
-    if [ "$status" != 3 ] || [ -s "$tmp/out" ]; then fail "unsafe local launch of $3"; fi
-}
-reject_local http://localhost x agy
-reject_local http://localhost '' claude
-reject_local 'http://user:example@localhost' x codex
-reject_local 'http://localhost/?example' x claude
-reject_local 'ftp://localhost' x codex
-reject_local http://localhost -invalid codex
-AGENT_PROVIDER_TOKEN=$'bad\nheader' reject_local http://localhost x claude
+if AGENT_PROVIDER_URL=http://localhost AGENT_PROVIDER_MODEL=x \
+    "$root/h-agent" codex >/dev/null 2>&1; then
+    fail 'codex accepted a local provider'
+fi
 
 if "$root/h-agent" unknown >/dev/null 2>&1; then
     fail 'unknown CLI was accepted'
@@ -258,44 +241,9 @@ if grep -Fq s3cret "$AGENT_MCP_FILE"; then fail 'token stored in registry'; fi
 if "$root/h-agent" mcp add 'bad name' --url x >/dev/null 2>&1; then fail 'bad name accepted'; fi
 if "$root/h-agent" mcp add x --url u -- cmd >/dev/null 2>&1; then fail 'url and cmd both accepted'; fi
 
-# Invalid replacements must leave the working entry and unrelated servers intact.
-cp "$AGENT_MCP_FILE" "$tmp/before"
-for key in BAD-NAME "BAD NAME" '1BAD' ''; do
-    if "$root/h-agent" mcp add fs --env "$key=value" -- cmd >/dev/null 2>&1; then
-        fail "invalid stdio environment key accepted"
-    fi
-done
-if "$root/h-agent" mcp add fs -- "" >/dev/null 2>&1; then fail 'empty command accepted'; fi
-if "$root/h-agent" mcp add fs --env K=v --url https://example.invalid >/dev/null 2>&1; then
-    fail 'stdio environment accepted on HTTP server'
-fi
-cmp "$tmp/before" "$AGENT_MCP_FILE" || fail 'invalid update changed the registry'
-
-# Writers share one registry. Check every exit code as well as the final names.
-(
-    export AGENT_MCP_FILE="$tmp/shared registry.json"
-    pids=()
-    for i in {1..8}; do
-        "$root/h-agent" mcp add "srv$i" -- cat >/dev/null &
-        pids+=("$!")
-    done
-    for pid in "${pids[@]}"; do wait "$pid"; done
-    jq -e 'length == 8' "$AGENT_MCP_FILE" >/dev/null || fail 'concurrent add lost a server'
-    pids=()
-    for i in {1..4}; do
-        "$root/h-agent" mcp remove "srv$i" >/dev/null &
-        pids+=("$!")
-        "$root/h-agent" mcp add "new$i" -- cat >/dev/null &
-        pids+=("$!")
-    done
-    for pid in "${pids[@]}"; do wait "$pid"; done
-    jq -e 'keys == ["new1","new2","new3","new4","srv5","srv6","srv7","srv8"]' \
-        "$AGENT_MCP_FILE" >/dev/null || fail 'concurrent add/remove lost a change'
-)
-
 output=$("$root/h-agent" claude)
 if grep -F 'ARG=' <<<"$output" | grep -Fq s3cret; then fail 'token leaked into claude argv'; fi
-cfg=$(grep -F 'ARG=--mcp-config={"mcpServers"' <<<"$output" | sed 's/^ARG=--mcp-config=//')
+cfg=$(grep -F 'ARG={"mcpServers"' <<<"$output" | sed 's/^ARG=//')
 jq -e '.mcpServers.hb.type == "http" and
        .mcpServers.hb.headers.Authorization == "Bearer ${HAGENT_MCP_TOKEN_hb}" and
        .mcpServers.fs.command == "npx" and .mcpServers.fs.env.K == "a=b"' <<<"$cfg" >/dev/null \

@@ -1,9 +1,0 @@
-{
-  "prompt": "The output above comes from a fictional router r1 (AS 64500): the current import policies, the current BGP best paths, and a proposed uncommitted change shown as a diff. Assume the change is committed and BGP re-evaluates every route with the policies exactly as shown, and nothing else changes. Predict the effect on forwarding. Reply with only one JSON object and no other text, using exactly these keys: {\"flipped_prefixes\": [string CIDR, ...] (prefixes whose best next hop changes, any order), \"new_next_hop\": string (the one IPv4 next hop all of those prefixes move to), \"unchanged_prefixes\": [string CIDR, ...] (prefixes matched by the added term whose best next hop stays the same, any order)}.",
-  "command": "cat policy.txt change.diff routes.txt",
-  "expected": {
-    "flipped_prefixes": ["10.1.0.0/16", "10.2.0.0/16"],
-    "new_next_hop": "192.0.2.5",
-    "unchanged_prefixes": ["10.3.0.0/16"]
-  }
-}
