@@ -9,20 +9,26 @@ make_cli() {
     local name=$1
     cat >"$tmp/$name" <<'EOF'
 #!/usr/bin/env bash
+if [[ $* == *'mcp list --json' ]]; then echo '[]'; exit; fi
 printf 'HOME=%s\n' "$HOME"
 printf 'BASE=%s\n' "${ANTHROPIC_BASE_URL-}"
 printf 'OPUS=%s\n' "${ANTHROPIC_DEFAULT_OPUS_MODEL-}"
 printf 'HAIKU=%s\n' "${ANTHROPIC_DEFAULT_HAIKU_MODEL-}"
 printf 'MCPTOK=%s\n' "${HAGENT_MCP_TOKEN_hb-}"
+printf 'NOMEM=%s\n' "${CLAUDE_CODE_DISABLE_AUTO_MEMORY-}"
+printf 'AGYAC=%s\n' "${AGY_CLI_AUTO_COMPACT_OVERRIDE-}"
+printf 'GROKPCT=%s\n' "${GROK_AUTO_COMPACT_THRESHOLD_PERCENT-}"
 printf 'ARG=%s\n' "$@"
 EOF
     chmod +x "$tmp/$name"
 }
 
-for cli in claude agy codex; do make_cli "$cli"; done
+for cli in claude agy codex grok; do make_cli "$cli"; done
 export PATH="$tmp:$PATH" HOME="$tmp/home" AGENT_MCP_FILE="$tmp/mcp.json"
 mkdir -p "$HOME"
 unset AGENT_PROVIDER_URL AGENT_PROVIDER_MODEL AGENT_PROVIDER_SMALL_MODEL AGENT_PROVIDER_TOKEN H_AGENT_INSTALL_CLIS
+unset AGENT_LAUNCH_PROFILE XDG_CONFIG_HOME CLAUDE_CODE_DISABLE_AUTO_MEMORY CLAUDE_CODE_AUTO_COMPACT_WINDOW \
+    AGY_CLI_AUTO_COMPACT_OVERRIDE GROK_AUTO_COMPACT_THRESHOLD_PERCENT GROK_MEMORY GROK_SUBAGENTS GROK_DEFAULT_MODEL
 
 fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
 assert_has() { grep -Fqx -- "$2" <<<"$1" || fail "missing: $2"; }
@@ -254,6 +260,124 @@ if grep -Fq mcpServers <<<"$output"; then fail 'AGENT_MCP=0 still injected'; fi
 
 "$root/h-agent" mcp remove hb >/dev/null
 if "$root/h-agent" mcp list | grep -Fq hb; then fail 'remove did not remove'; fi
+
+# Interactive launch profile: baseline defaults, headless untouched, explicit
+# choices kept.
+assert_lacks() { if grep -Fq -- "$2" <<<"$1"; then fail "unexpected: $2"; fi; }
+output=$("$root/h-agent" claude)
+assert_has "$output" 'ARG=--disallowed-tools=Agent,WebSearch'
+assert_has "$output" 'ARG=--autocompact'
+assert_has "$output" 'ARG=633000'
+assert_has "$output" 'NOMEM=1'
+output=$("$root/h-agent" claude -p hello)
+assert_lacks "$output" '--autocompact'
+assert_lacks "$output" '--disallowed-tools'
+assert_has "$output" 'NOMEM='
+output=$(CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000 CLAUDE_CODE_DISABLE_AUTO_MEMORY=0 "$root/h-agent" claude --disallowed-tools Bash)
+assert_lacks "$output" '--autocompact'
+assert_lacks "$output" 'ARG=--disallowed-tools='
+assert_has "$output" 'NOMEM=0'
+output=$("$root/h-agent" claude --autocompact 400k)
+assert_has "$output" 'ARG=400k'
+assert_lacks "$output" 'ARG=633000'
+
+output=$("$root/h-agent" codex)
+for setting in features.memories=false features.multi_agent=false features.multi_agent_v2=false \
+    'web_search="disabled"' model_auto_compact_token_limit=600000; do
+    assert_has "$output" "ARG=$setting"
+done
+output=$("$root/h-agent" codex exec hello)
+assert_lacks "$output" 'features.memories'
+assert_lacks "$output" 'model_auto_compact_token_limit'
+output=$("$root/h-agent" codex -c web_search=live --enable multi_agent_v2 resume --last)
+assert_lacks "$output" 'web_search="disabled"'
+assert_lacks "$output" 'features.multi_agent_v2=false'
+assert_has "$output" 'ARG=features.multi_agent=false'
+output=$("$root/h-agent" fork codex)
+assert_has "$output" 'ARG=model_auto_compact_token_limit=600000'
+
+output=$("$root/h-agent" agy)
+assert_has "$output" 'AGYAC=600000'
+assert_lacks "$output" 'memor'
+output=$("$root/h-agent" agy -p hello)
+assert_has "$output" 'AGYAC='
+
+profiles="$HOME/.config/h-agent/profiles"
+mkdir -p "$profiles"
+echo '{"context_window":1048576,"model":"lab-model","effort":"low"}' >"$profiles/lab.json"
+output=$(AGENT_LAUNCH_PROFILE=lab "$root/h-agent" grok)
+for arg in --no-memory --no-subagents --disable-web-search lab-model low; do assert_has "$output" "ARG=$arg"; done
+assert_has "$output" 'GROKPCT=57'
+output=$(AGENT_LAUNCH_PROFILE=lab "$root/h-agent" grok -p hello)
+assert_lacks "$output" '--no-memory'
+assert_has "$output" 'GROKPCT='
+output=$(AGENT_LAUNCH_PROFILE=lab GROK_SUBAGENTS=1 "$root/h-agent" grok -m other --no-memory)
+assert_lacks "$output" 'ARG=--no-subagents'
+assert_lacks "$output" 'ARG=lab-model'
+test "$(grep -c -- 'ARG=--no-memory' <<<"$output")" = 1 || fail 'grok memory flag duplicated'
+echo '{"context_window":1048576,"auto_compact":2000000}' >"$profiles/wide.json"
+assert_has "$(AGENT_LAUNCH_PROFILE=wide "$root/h-agent" grok)" 'GROKPCT='
+echo '{"memory":true,"subagents":true,"web_search":true}' >"$profiles/native.json"
+output=$(AGENT_LAUNCH_PROFILE=native "$root/h-agent" claude)
+assert_lacks "$output" '--disallowed-tools'
+assert_has "$output" 'NOMEM='
+if AGENT_LAUNCH_PROFILE=missing "$root/h-agent" claude >/dev/null 2>&1; then fail 'missing profile accepted'; fi
+output=$(AGENT_EFFORT='' AGENT_LAUNCH_PROFILE=lab "$root/h-agent" claude)
+assert_lacks "$output" 'ARG=--effort'
+
+# Help, version and subcommands never read a profile; a rejected profile
+# stops before MCP registration.
+for args in 'claude --version' 'codex --version' 'agy --help' 'grok --version' 'claude doctor'; do
+    # shellcheck disable=SC2086
+    AGENT_LAUNCH_PROFILE=missing "$root/h-agent" $args >/dev/null 2>&1 || fail "profile read for: $args"
+done
+mkdir -p "$tmp/spy"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"%s/agy-calls"\n' "$tmp" >"$tmp/spy/agy"
+chmod +x "$tmp/spy/agy"
+status=0
+PATH="$tmp/spy:$PATH" AGENT_LAUNCH_PROFILE=missing "$root/h-agent" agy >/dev/null 2>&1 || status=$?
+[ "$status" = 2 ] || fail 'missing profile did not stop agy'
+if grep -q mcp "$tmp/agy-calls" 2>/dev/null; then fail 'MCP registered before profile validation'; fi
+
+# Explicit native permission and effort choices replace the profile's.
+count() { grep -c -- "$2" <<<"$1" || true; }
+output=$("$root/h-agent" claude --permission-mode plan --effort low)
+assert_lacks "$output" '--dangerously-skip-permissions'
+[ "$(count "$output" 'ARG=--effort')" = 1 ] || fail 'claude effort duplicated'
+output=$("$root/h-agent" agy --mode plan --effort low)
+assert_lacks "$output" '--dangerously-skip-permissions'
+[ "$(count "$output" 'ARG=--effort')" = 1 ] || fail 'agy effort duplicated'
+for args in '-a on-request' '-s read-only' '-c approval_policy=on-request' '-c sandbox_mode=read-only'; do
+    # shellcheck disable=SC2086
+    output=$("$root/h-agent" codex $args)
+    assert_lacks "$output" '--dangerously-bypass-approvals-and-sandbox'
+done
+output=$("$root/h-agent" codex -c model_reasoning_effort=low)
+[ "$(count "$output" 'model_reasoning_effort')" = 1 ] || fail 'codex effort duplicated'
+# Codex also accepts attached short values and spaces around a -c key.
+for args in '-sread-only' '-aon-request' '-csandbox_mode="read-only"' '-c=sandbox_mode="read-only"' \
+    '-c|sandbox_mode = "read-only"' '--config| approval_policy = "on-request"'; do
+    IFS='|' read -r -a split <<<"$args"
+    output=$("$root/h-agent" codex "${split[@]}")
+    assert_lacks "$output" '--dangerously-bypass-approvals-and-sandbox'
+done
+output=$("$root/h-agent" codex '-cmodel_reasoning_effort=low' -c ' web_search = "live"' -mgpt-x)
+[ "$(count "$output" 'model_reasoning_effort')" = 1 ] || fail 'codex attached effort duplicated'
+assert_lacks "$output" 'web_search="disabled"'
+echo '{"model":"lab-model"}' >"$profiles/model.json"
+output=$(AGENT_LAUNCH_PROFILE=model "$root/h-agent" codex -mgpt-x)
+assert_lacks "$output" 'ARG=lab-model'
+output=$("$root/h-agent" codex exec hello)
+assert_has "$output" 'ARG=--dangerously-bypass-approvals-and-sandbox'
+
+# A target that does not fit a known context window keeps native thresholds.
+echo '{"context_window":128000}' >"$profiles/small.json"
+export AGENT_LAUNCH_PROFILE=small
+assert_lacks "$("$root/h-agent" claude)" '--autocompact'
+assert_lacks "$("$root/h-agent" codex)" 'model_auto_compact_token_limit'
+assert_has "$("$root/h-agent" agy)" 'AGYAC='
+assert_has "$("$root/h-agent" grok)" 'GROKPCT='
+unset AGENT_LAUNCH_PROFILE
 
 # --help shows the banner.
 assert_has_sub "$("$root/h-agent" --help 2>&1)" 'h-network/h-agent'

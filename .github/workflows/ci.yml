@@ -19,7 +19,7 @@ jobs:
       - name: Run ShellCheck
         run: |
           shellcheck h-app/h-agent h-app/h-agent-capture install.sh h-app/seedProfile \
-            h-app/setupConfigDir h-app/h-agent-profile-lib.sh tests/ci/*-test
+            h-app/setupConfigDir h-app/h-agent-profile-lib.sh h-app/h-agent-launch-profile.sh tests/ci/*-test
 
       - name: Run fast regression tests
         run: make test

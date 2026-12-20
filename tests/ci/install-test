@@ -18,7 +18,7 @@ install_local() {
 
 check_install() {
     local file
-    for file in h-agent seedProfile setupConfigDir h-agent-profile-lib.sh h-agent-capture; do
+    for file in h-agent seedProfile setupConfigDir h-agent-profile-lib.sh h-agent-launch-profile.sh h-agent-capture; do
         test -x "$1/$file"
         cmp "h-app/$file" "$1/$file"
     done
