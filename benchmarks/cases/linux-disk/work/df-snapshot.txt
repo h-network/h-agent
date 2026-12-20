@@ -1,5 +1,0 @@
-# df -B1 (host: app-07.example.internal)
-Filesystem      1B-blocks        Used    Available Use% Mounted on
-/dev/nvme0n1p2 21474836480  7301444403  14173392077  34% /
-/dev/nvme0n1p3 53687091200 49148900864   4538190336  92% /var
-/dev/nvme1n1p1 214748364800 88046829568 126701535232  41% /srv/archive

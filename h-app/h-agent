@@ -14,73 +14,55 @@ usage() {
   ██║  ██║     ██║  ██║╚██████╔╝███████╗██║ ╚████║   ██║
   ╚═╝  ╚═╝     ╚═╝  ╚═╝ ╚═════╝ ╚══════╝╚═╝  ╚═══╝   ╚═╝
 
-  h-network/h-agent // unattended launcher for claude · codex · agy · grok
+  h-network/h-agent // unattended launcher for claude · codex · agy
 
-usage: h-agent [claude|agy|codex|grok] [args...]
-       h-agent run <cli> [--json | --stream] [--session NAME] [options] [PROMPT|-]
-       h-agent session list [--json] | h-agent session forget NAME
-       h-agent serve --help
-       h-agent account <prepare|login|status> <cli> NAME
-       h-agent profile <list|check>
-       h-agent fork [claude|codex|grok] [session-id]
+usage: h-agent [claude|agy|codex] [args...]
+       h-agent fork [claude|codex] [session-id]
        h-agent mcp <add|list|remove> ...      (h-agent's MCP registry)
-       h-agent [claude|agy|codex|grok] mcp ... (that CLI's own mcp command)
-       h-agent probeProvider [--cli claude|codex|grok] <url> [model-id]
+       h-agent [claude|agy|codex] mcp ...     (that CLI's own mcp command)
+       h-agent probeProvider <url> [model-id]
        h-agent --log [agent-name]
 
-  run      one fresh turn, stateless unless --session saves a local conversation
-           --input-format json accepts external history on stdin
-           --history-turns N, --history-age 2h, --history-bytes 16K
-           see h-agent run --help for model, effort, account and profile flags
-  session  list or forget local conversations
-  serve    optional authenticated HTTP API with local conversation files
-           run, session and serve require Python 3.10+
-  claude   --dangerously-skip-permissions, Bash by default
+  claude   --dangerously-skip-permissions, tools limited to
+           Bash/Read/Write/Edit/Glob/Grep
   agy      --dangerously-skip-permissions
   codex    --dangerously-bypass-approvals-and-sandbox
-  grok     Grok Build, --always-approve and --reasoning-effort
-           h-agent grok -p "Summarize this repo" --output-format streaming-json
   fork     fork a session into a new one, leaving the original untouched;
            with a session id forks that one, otherwise the most recent
   mcp      register MCP servers once; every launch injects them into
-           claude, codex, agy and grok (see 'h-agent mcp --help')
+           claude, codex and agy (see 'h-agent mcp --help')
   probeProvider
-           check local API routes for Claude, Codex and Grok, or select one with --cli
+           verify that an endpoint serves Claude's Anthropic protocol
   --log    print the capture log (AGENT_CAPTURE_FILE); optionally filtered
-           to one CLI, AGENT_NAME label, or session id
+           to one CLI (claude/codex), AGENT_NAME label, or session id
 
 With no CLI named, starts $AGENT_CLI (default: claude).
 Any further arguments are passed straight to the chosen CLI.
 
 Environment:
   AGENT_CLI               default CLI when none is named (default: claude)
-  AGENT_ACCOUNT           vendor login name (agy supports only default)
-  AGENT_PROFILE           tuning name, independent of login and AGENT_NAME
-  AGENT_PROFILE_FILE      preferences (default: ~/.config/h-agent/profiles.json)
-  AGENT_MODEL             model for this run (native arguments take priority)
-  AGENT_RESUME            1 continues the latest session in the working directory
   AGENT_SKIP_PERMISSIONS  1 (default) skips approval prompts; 0 keeps them
-                          1 sets GROK_FOLDER_TRUST=0 for Grok if unset
-  AGENT_CLAUDE_TOOLS      Claude tool list (default Bash, none disables tools,
-                          empty leaves tool selection to Claude)
-  AGENT_EFFORT            reasoning effort for all CLIs (default: high)
-                          empty = CLI default. Supported levels vary by model.
+  AGENT_CLAUDE_TOOLS      claude's tool list (default:
+                          "Bash Read Write Edit Glob Grep"; empty = unrestricted)
+  AGENT_EFFORT            reasoning effort for claude, codex and agy (default:
+                          high; empty = each CLI's default). low|medium|high|
+                          xhigh|max (codex also accepts ultra)
   AGENT_IDLE_COMPACTION   0 (default) turns claude's idle compaction off; 1 on
   AGENT_CAPTURE           1 (default) logs agent hook events; 0 disables
-                          (agy and grok need hooks seeded by install.sh)
+                          (claude and codex)
   AGENT_CAPTURE_FILE      capture log path
                           (default: ~/.local/state/h-agent/commands.jsonl)
-  AGENT_MCP               1 (default) loads registry servers; 0 excludes all
+  AGENT_MCP               1 (default) injects registered MCP servers; 0 skips
   AGENT_MCP_FILE          registry path (default: ~/.config/h-agent/mcp.json)
   AGENT_NAME              instance label recorded as "name" in each log entry
                           (for distinguishing agents spun up by a framework)
 
-Local inference (claude, codex or grok, including run and serve):
+Local inference endpoint (claude only — codex and agy refuse):
   AGENT_PROVIDER_URL          endpoint base, e.g. http://10.0.0.5:8000
-                              with or without /v1 (vLLM or Ollama)
+                              a trailing /v1 is stripped here
   AGENT_PROVIDER_MODEL        model id, exactly as the endpoint serves it
-  AGENT_PROVIDER_SMALL_MODEL  optional Claude small model override
-  AGENT_PROVIDER_TOKEN        optional access token for this provider
+  AGENT_PROVIDER_SMALL_MODEL  optional, defaults to AGENT_PROVIDER_MODEL
+  AGENT_PROVIDER_TOKEN        optional, a placeholder is sent if unset
 
 h-agent inherits the invoking user's environment, including HOME. Install it
 under any account; no runtime username or home directory is built in.
@@ -171,88 +153,28 @@ PERL
     fi
 }
 
-# Accept the same server root or /v1 base for all supported native protocols.
-# Keep credentials out of URLs, generated arguments and diagnostics.
-provider_root() {
-    local value=$1
-    local syntax='^https?://([[:alnum:]_.-]+|\[[0-9a-fA-F:.]+\])(:[0-9]+)?(/[[:alnum:]_.~%+/@:-]+)*/*$'
-    if ! [[ $value =~ $syntax ]] || [[ $value =~ [[:space:][:cntrl:]] ]]; then
-        echo 'error: use an HTTP(S) provider root or /v1 URL without credentials, query or fragment' >&2
-        return 3
-    fi
-    while [[ $value == */ ]]; do value=${value%/}; done
-    value=${value%/v1}
-    printf '%s' "${value%/}"
-}
-
 probe_provider_usage() {
-    cat <<'HELP'
-usage: h-agent probeProvider [--cli claude|codex|grok] <url> [model-id]
+    cat <<'EOF'
+usage: h-agent probeProvider <url> [model-id]
 
-Discover models, then check the selected model on the Claude, Codex and
-Grok API routes. Use --cli for a single route. Requires curl and jq.
-Exit 0 if any requested route passes, 1 if none pass, 2 for invalid usage.
-PROBE_TIMEOUT sets the timeout per generation request in seconds (default 90).
-AGENT_PROVIDER_TOKEN supplies an optional endpoint token.
-HELP
-}
+Discover models from /v1/models or /api/tags, then verify that the endpoint
+serves the Anthropic /v1/messages protocol. Requires curl and jq.
 
-# One independent request. Keep Claude-specific headers local to this call.
-probe_provider_route() {
-    local vendor=$1 url=$2 probe_model=$3 response=$4
-    local endpoint check name payload http_status curl_status
-    local headers="Authorization: Bearer $token"
-    case "$vendor" in
-        claude) endpoint=messages; check='.type == "message"'; name='an Anthropic message' ;;
-        codex) endpoint=responses; check='.object == "response" and .error == null and (.status == "completed" or .status == "incomplete")'; name='a Responses result' ;;
-        grok) endpoint=chat/completions; check='.choices[0].message | type == "object"'; name='a Chat Completions result' ;;
-    esac
-    if [ "$vendor" = codex ]; then
-        payload=$(jq -nc --arg model "$probe_model" '{model:$model, input:"hi", max_output_tokens:16, store:false}') || return 1
-    else
-        payload=$(jq -nc --arg model "$probe_model" \
-            '{model:$model, max_tokens:1, messages:[{role:"user", content:"hi"}]}') || return 1
-    fi
-    if [ "$vendor" = claude ]; then
-        headers+=$'\nanthropic-version: 2023-06-01\nx-api-key: '"$token"
-    fi
-    if http_status=$(curl -sS --max-time "$timeout" -o "$response" -w '%{http_code}' \
-        -X POST "$url/v1/$endpoint" -H 'content-type: application/json' -H @- \
-        --data "$payload" <<<"$headers" 2>/dev/null); then
-        curl_status=0
-    else
-        curl_status=$?
-    fi
-    if [ "$curl_status" -eq 28 ]; then
-        echo "$vendor NO ANSWER within ${timeout}s — the model may still be loading (cold start)" >&2
-    elif [ "$curl_status" -ne 0 ]; then
-        echo "$vendor NOT USABLE — request to /v1/$endpoint failed (curl exit $curl_status)" >&2
-    elif [ "$http_status" = 200 ] && jq -e "$check" "$response" >/dev/null 2>&1; then
-        printf '/v1/%s' "$endpoint"
-        return 0
-    elif [ "$http_status" = 404 ]; then
-        echo "$vendor NOT USABLE — /v1/$endpoint returned 404 for a model this endpoint serves" >&2
-    else
-        echo "$vendor NOT USABLE — HTTP $http_status, and the reply was not $name" >&2
-    fi
-    return 1
+Environment:
+  PROBE_TIMEOUT         message probe timeout in seconds (default: 90)
+  AGENT_PROVIDER_TOKEN  optional endpoint token
+EOF
 }
 
 probe_provider() {
-    local vendors=(claude codex grok)
     case "${1:-}" in
         -h|--help|help) probe_provider_usage; return 0 ;;
-        --cli)
-            case "${2:-}" in
-                claude|codex|grok) vendors=("$2"); shift 2 ;;
-                *) probe_provider_usage >&2; return 2 ;;
-            esac ;;
+        "") probe_provider_usage >&2; return 2 ;;
     esac
-    if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+    if [ "$#" -gt 2 ]; then
         probe_provider_usage >&2
         return 2
     fi
-    local dependency
     for dependency in curl jq; do
         if ! command -v "$dependency" >/dev/null 2>&1; then
             echo "error: probeProvider requires $dependency" >&2
@@ -260,27 +182,33 @@ probe_provider() {
         fi
     done
 
-    local url requested_model=${2:-} timeout=${PROBE_TIMEOUT:-90}
+    local url=$1 requested_model=${2:-} timeout=${PROBE_TIMEOUT:-90}
     local token=${AGENT_PROVIDER_TOKEN:-local-endpoint-no-token}
-    local models='' route schema probe_model
-    url=$(provider_root "$1") || return 2
-    if [[ $token =~ [[:cntrl:]] ]]; then
-        echo 'error: invalid AGENT_PROVIDER_TOKEN' >&2
-        return 2
+    local list_timeout=10
+    local models='' route='' response http_status curl_status payload probe_model
+    local tmpdir
+    url=${url%/}
+    url=${url%/v1}
+    url=${url%/}
+
+    response=$(curl -fsS --max-time "$list_timeout" "$url/v1/models" 2>/dev/null || true)
+    if [ -n "$response" ]; then
+        models=$(printf '%s' "$response" | jq -r '.data[]?.id | select(type == "string" and length > 0)' 2>/dev/null || true)
     fi
-    local headers="Authorization: Bearer $token"
-    # Pass headers through stdin. The API key must never be in curl's argv.
-    for route in /v1/models /api/tags; do
-        if [ "$route" = /v1/models ]; then schema='.data[]?.id'; else schema='.models[]?.name'; fi
-        if models=$(curl -fsS -H @- --max-time 10 "$url$route" <<<"$headers" 2>/dev/null |
-            jq -r "$schema"' | select(type == "string" and length > 0 and (test("[[:cntrl:]]") | not))' 2>/dev/null) &&
-            [ -n "$models" ]; then break; fi
-        models=''
-    done
+    if [ -n "$models" ]; then
+        route=/v1/models
+    else
+        response=$(curl -fsS --max-time "$list_timeout" "$url/api/tags" 2>/dev/null || true)
+        if [ -n "$response" ]; then
+            models=$(printf '%s' "$response" | jq -r '.models[]?.name | select(type == "string" and length > 0)' 2>/dev/null || true)
+        fi
+        [ -n "$models" ] && route=/api/tags
+    fi
     if [ -z "$models" ]; then
-        echo 'NOT USABLE — could not list models from /v1/models or /api/tags' >&2
+        echo "NOT USABLE — could not list models from $url/v1/models or $url/api/tags" >&2
         return 1
     fi
+
     printf 'serves (from %s):\n' "$route"
     printf '%s\n' "$models" | sed 's/^/  /'
     if [ -n "$requested_model" ]; then
@@ -290,31 +218,47 @@ probe_provider() {
         fi
         probe_model=$requested_model
     else
-        probe_model=${models%%$'\n'*}
+        probe_model=$(head -n 1 <<<"$models")
     fi
 
-    local tmpdir vendor endpoint passed=0
+    payload=$(jq -nc --arg model "$probe_model" \
+        '{model: $model, max_tokens: 1, messages: [{role: "user", content: "hi"}]}') || return 1
     tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/h-agent-probe.XXXXXXXX") || return 1
+    response=$tmpdir/response
     trap 'rm -rf "$tmpdir"' RETURN
-    for vendor in "${vendors[@]}"; do
-        if endpoint=$(probe_provider_route "$vendor" "$url" "$probe_model" "$tmpdir/$vendor"); then
-            passed=$((passed + 1))
-            if [ "${#vendors[@]}" -eq 1 ]; then
-                echo "USABLE by $vendor (model: $probe_model)"
-            else
-                printf '  %-7s OK       %s\n' "$vendor" "$endpoint"
-            fi
-        elif [ "${#vendors[@]}" -gt 1 ]; then
-            printf '  %-7s FAILED\n' "$vendor"
-        fi
-    done
-    if [ "${#vendors[@]}" -gt 1 ]; then
-        printf '  %-7s SKIPPED  local inference unsupported\n' agy
-        printf 'Verified API routes for %d of 4 CLIs (model: %s)\n' "$passed" "$probe_model"
+    if http_status=$(curl -sS --max-time "$timeout" -o "$response" -w '%{http_code}' \
+        -X POST "$url/v1/messages" \
+        -H 'content-type: application/json' \
+        -H 'anthropic-version: 2023-06-01' \
+        -H "x-api-key: $token" \
+        --data "$payload"); then
+        curl_status=0
+    else
+        curl_status=$?
     fi
-    [ "$passed" -gt 0 ] || return 1
-    printf 'export AGENT_PROVIDER_URL=%q\n' "$url"
-    printf 'export AGENT_PROVIDER_MODEL=%q\n' "$probe_model"
+
+    if [ "$curl_status" -eq 28 ]; then
+        echo "NO ANSWER within ${timeout}s — the model may still be loading (cold start)" >&2
+        return 1
+    fi
+    if [ "$curl_status" -ne 0 ]; then
+        echo "NOT USABLE — request to $url/v1/messages failed (curl exit $curl_status)" >&2
+        return 1
+    fi
+    if [ "$http_status" = 200 ] && jq -e '.type == "message"' "$response" >/dev/null 2>&1; then
+        echo "USABLE by claude (model: $probe_model)"
+        printf 'export AGENT_PROVIDER_URL=%q\n' "$url"
+        printf 'export AGENT_PROVIDER_MODEL=%q\n' "$probe_model"
+        [ -n "${AGENT_PROVIDER_TOKEN:-}" ] && printf 'export AGENT_PROVIDER_TOKEN=%q\n' "$AGENT_PROVIDER_TOKEN"
+        return 0
+    fi
+    if [ "$http_status" = 404 ]; then
+        echo "NOT USABLE — /v1/messages returned 404 for a model this endpoint serves" >&2
+        return 1
+    fi
+    echo "NOT USABLE — HTTP $http_status, and the reply was not an Anthropic message" >&2
+    sed -n '1,10{s/^/  /;p;}' "$response" >&2
+    return 1
 }
 
 mcp_usage() {
@@ -323,14 +267,12 @@ usage: h-agent mcp add NAME --url URL [--token-file FILE | --token-env VAR]
        h-agent mcp add NAME [--env KEY=VALUE]... -- CMD [ARGS...]
        h-agent mcp list
        h-agent mcp remove NAME
-       h-agent <claude|codex|agy|grok> mcp ...   (that CLI's own mcp command)
+       h-agent <claude|codex|agy> mcp ...   (that CLI's own mcp command)
 
 Registers an MCP server with h-agent (AGENT_MCP_FILE, default
-~/.config/h-agent/mcp.json). Requires jq and, for writes, flock or Perl.
-HTTP tokens are read at launch.
-Only selected servers are loaded. AGENT_MCP=0 excludes all servers.
-A profile's mcp_servers array selects a subset. Remove a registry entry to
-exclude it on future launches. Native registrations are left untouched.
+~/.config/h-agent/mcp.json). Every launch injects the registered servers into
+claude, codex and agy; tokens are read from --token-file/--token-env at launch,
+not stored. AGENT_MCP=0 launches without them. Requires jq.
 USAGE
 }
 
@@ -339,9 +281,7 @@ mcp_file() {
 }
 
 mcp_token_var() {
-    # Use distinct identifiers for e.g. docs-api and docs_api.
-    local n=${1//_/__}
-    n=${n//-/_h}
+    local n=${1//-/_}
     printf 'HAGENT_MCP_TOKEN_%s' "$n"
 }
 
@@ -351,40 +291,9 @@ mcp_json_array() {
     printf '%s\0' "$@" | jq -Rsc 'split("\u0000")[:-1]'
 }
 
-# Lock a stable sibling because replacing the registry changes its inode.
-# FD 9 stays open until this subshell exits, including on an error path.
-mcp_update() (
-    local file=$1 name=$2 entry=${3:-null} tmp source
-    umask 077
-    mkdir -p "$(dirname -- "$file")" || return 1
-    exec 9>>"$file.lock" || return 1
-    if command -v flock >/dev/null 2>&1; then
-        flock -x 9 || return 1
-    elif command -v perl >/dev/null 2>&1; then
-        perl -e 'flock STDOUT, 2 or die "cannot lock MCP registry\n"' >&9 || return 1
-    else
-        echo 'error: MCP registry updates need flock or Perl' >&2
-        return 1
-    fi
-
-    source=$file
-    if [ ! -e "$file" ]; then source=/dev/null; fi
-    if [ "$entry" = null ] && ! jq -e --arg n "$name" 'has($n)' "$source" >/dev/null 2>&1; then
-        echo "error: no MCP server named '$name'" >&2
-        return 1
-    fi
-    tmp=$(mktemp "$file.XXXXXXXX") || return 1
-    trap 'rm -f -- "$tmp"' EXIT
-    jq -es --arg n "$name" --argjson e "$entry" '
-        if length == 0 then {} else select(length == 1) | .[0] | select(type == "object") end |
-        if $e == null then del(.[$n]) else .[$n] = $e end
-    ' "$source" >"$tmp" || { echo 'error: cannot update MCP registry' >&2; return 1; }
-    mv -- "$tmp" "$file"
-)
-
 mcp_registry() {
     # h-agent mcp add|list|remove ...
-    local sub=${1:-} file
+    local sub=${1:-} file tmp
     case "$sub" in
         ""|-h|--help|help) mcp_usage; [ -n "$sub" ]; return $? ;;
     esac
@@ -405,7 +314,15 @@ mcp_registry() {
             ;;
         remove)
             if [ "$#" -ne 1 ]; then mcp_usage >&2; return 2; fi
-            mcp_update "$file" "$1" || return 1
+            if [ ! -s "$file" ] || ! jq -e --arg n "$1" 'has($n)' "$file" >/dev/null 2>&1; then
+                echo "error: no MCP server named '$1'" >&2
+                return 1
+            fi
+            tmp=$(mktemp "$file.XXXXXXXX") || return 1
+            if ! { jq --arg n "$1" 'del(.[$n])' "$file" >"$tmp" && chmod 600 "$tmp" && mv "$tmp" "$file"; }; then
+                rm -f "$tmp"
+                return 1
+            fi
             echo "removed $1"
             ;;
         add)
@@ -428,7 +345,7 @@ mcp_registry() {
             if [ -n "$url" ] && [ "$command_seen" = 1 ]; then
                 echo "error: give either --url or -- CMD, not both" >&2; return 2
             fi
-            if [ -z "$url" ] && [[ ! ${cmd[0]:-} =~ [^[:space:]] ]]; then
+            if [ -z "$url" ] && { [ "$command_seen" = 0 ] || [ "${#cmd[@]}" -eq 0 ]; }; then
                 echo "error: need --url URL or -- CMD [ARGS...]" >&2; return 2
             fi
             if [ -n "$token_file" ] && [ -n "$token_env" ]; then
@@ -437,20 +354,12 @@ mcp_registry() {
             if [ -z "$url" ] && { [ -n "$token_file" ] || [ -n "$token_env" ]; }; then
                 echo "error: tokens apply to --url servers; use --env for stdio servers" >&2; return 2
             fi
-            if [ -n "$token_env" ] && [[ ! $token_env =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]]; then
-                echo 'error: --token-env requires a variable name' >&2
-                return 2
-            fi
-            if [ -n "$url" ] && [ "${#envs[@]}" -gt 0 ]; then
-                echo 'error: --env applies only to stdio servers' >&2
-                return 2
-            fi
             local e entry
             for e in ${envs[@]+"${envs[@]}"}; do
-                if [[ ! $e =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
-                    echo 'error: --env expects a variable name followed by =VALUE' >&2
-                    return 2
-                fi
+                case "$e" in
+                    [A-Za-z_]*=*) ;;
+                    *) echo "error: --env expects KEY=VALUE (got '$e')" >&2; return 2 ;;
+                esac
             done
             entry=$(jq -n --arg url "$url" --arg tf "$token_file" --arg te "$token_env" \
                 --argjson cmd "$(mcp_json_array ${cmd[@]+"${cmd[@]}"})" \
@@ -461,7 +370,13 @@ mcp_registry() {
                 + (if $te != "" then {token_env: $te} else {} end)
                 + (if ($env | length) > 0 then {env: $env} else {} end)
                 ') || return 1
-            mcp_update "$file" "$name" "$entry" || return 1
+            mkdir -p "$(dirname -- "$file")" || return 1
+            [ -s "$file" ] || echo '{}' >"$file"
+            tmp=$(mktemp "$file.XXXXXXXX") || return 1
+            if ! { jq --arg n "$name" --argjson e "$entry" '.[$n] = $e' "$file" >"$tmp" && chmod 600 "$tmp" && mv "$tmp" "$file"; }; then
+                rm -f "$tmp"
+                return 1
+            fi
             echo "registered $name ($file)"
             ;;
         *)
@@ -472,119 +387,70 @@ mcp_registry() {
     esac
 }
 
-# Resolve the registry once. The empty set still needs native isolation.
-select_mcp() {
-    local file names name entry tf te tok var
-    mcp_selected='{}'
-    mcp_names='[]'
-    mcp_active=0
-    if [ "${AGENT_MCP:-1}" = 0 ] || [ "$profile_mcp" = '[]' ]; then return 0; fi
+# Fills mcp_claude_flags / mcp_codex_flags for the registered servers, or
+# (agy, which has no per-launch override) writes them with `agy mcp add`.
+# Tokens are exported as env vars and referenced by name where the CLI allows
+# it, so no secret lands in argv or in claude's/codex's config.
+apply_mcp() {
+    local cli=$1 file name entry url tf te tok var
+    local claude_servers='{}' server
     file=$(mcp_file)
-    if [ ! -s "$file" ]; then
-        [ "$profile_mcp" = null ] && return 0
-        echo 'error: profile requests an unregistered MCP server. Check h-agent mcp list.' >&2
-        return 2
+    [ "${AGENT_MCP:-1}" != 0 ] && [ -s "$file" ] || return 0
+    if ! command -v jq >/dev/null 2>&1; then
+        echo "h-agent: jq not found, skipping registered MCP servers" >&2
+        return 0
     fi
-    if ! mcp_selected=$(jq -ces --argjson wanted "$profile_mcp" '
-        def identifier: type == "string" and test("^[A-Za-z0-9_-]+\\z");
-        def nonempty: type == "string" and length > 0 and index("\u0000") == null;
-        def valid:
-            type == "object" and
-            (if .url then (.url | nonempty) and (.command == null) and
-                ((.token_env == null) or (.token_env | type == "string" and test("^[A-Za-z_][A-Za-z0-9_]*\\z"))) and
-                ((.token_file == null) or (.token_file | nonempty)) and
-                (.token_file == null or .token_env == null)
-             else (.command | nonempty) and .token_env == null and .token_file == null and
-                ((.args // []) | type == "array" and all(.[]; type == "string" and index("\u0000") == null)) and
-                ((.env // {}) | type == "object" and all(to_entries[]; (.key|test("^[A-Za-z_][A-Za-z0-9_]*\\z")) and (.value|type == "string")))
-             end);
-        select(length == 1) | .[0] | select(type == "object") |
-        if $wanted == null then . else . as $registry | reduce $wanted[] as $name ({}; .[$name]=$registry[$name]) end |
-        select(all(to_entries[]; (.key | identifier) and (.value | valid)))
-    ' "$file" 2>/dev/null); then
-        echo 'error: invalid registry or unregistered MCP server. Check jq and h-agent mcp list.' >&2
-        return 2
-    fi
-    [ "$mcp_selected" != '{}' ] || return 0
-    names=$(jq -r 'keys[]' <<<"$mcp_selected") || return 2
     while IFS= read -r name; do
-        entry=$(jq -c --arg n "$name" '.[$n]' <<<"$mcp_selected") || return 2
+        entry=$(jq -c --arg n "$name" '.[$n]' "$file")
+        url=$(jq -r '.url // empty' <<<"$entry")
         tf=$(jq -r '.token_file // empty' <<<"$entry")
         te=$(jq -r '.token_env // empty' <<<"$entry")
+        tok=""
         var=$(mcp_token_var "$name")
-        tok=''
         if [ -n "$tf" ]; then
             tf=${tf/#\~/$HOME}
-            if [ -f "$tf" ] && [ -r "$tf" ]; then tok=$(tr -d '\r\n' <"$tf"); fi
+            if [ -r "$tf" ]; then tok=$(tr -d '\r\n' <"$tf"); fi
         elif [ -n "$te" ]; then
             tok=${!te:-}
-        else
-            unset "$var"
-            continue
         fi
-        if [ -z "$tok" ] || [[ $tok == *[[:cntrl:]]* ]]; then
-            if [ "$profile_mcp" != null ]; then
-                echo "error: profile MCP server '$name' requires an available token" >&2
-                return 2
-            fi
+        if [ -n "$url" ] && { [ -n "$tf" ] || [ -n "$te" ]; } && [ -z "$tok" ]; then
             echo "h-agent: MCP server '$name': token is empty or unreadable, skipping" >&2
-            mcp_selected=$(jq -c --arg n "$name" 'del(.[$n])' <<<"$mcp_selected") || return 2
             continue
         fi
-        export "$var=$tok"
-    done <<<"$names"
-    mcp_names=$(jq -c keys <<<"$mcp_selected") || return 2
-    if [ "$mcp_names" != '[]' ]; then mcp_active=1; fi
-}
-
-apply_mcp() {
-    local name names entry var server spec claude_servers='{}' strict=0 arg
-    select_mcp || return $?
-    case "$cli" in
-        grok)
-            # shellcheck source=h-app/h-agent-mcp-grok.sh
-            . "$self_dir/h-agent-mcp-grok.sh" || return 2
-            ha_mcp_grok "$@"
-            return $? ;;
-        agy) return 0 ;; # Needs the lean agent definition before preparing HOME.
-        claude)
-            # Use explicit MCP configuration only. Also opt out of connectors
-            # fetched from claude.ai, without changing the user's settings.
-            export ENABLE_CLAUDEAI_MCP_SERVERS=false
-            for arg in "$@"; do
-                [ "$arg" != -- ] || break
-                if [ "$arg" = --strict-mcp-config ]; then strict=1; fi
-            done
-            if [ "$strict" = 0 ]; then mcp_claude_flags+=(--strict-mcp-config); fi ;;
-        codex)
-            # shellcheck source=h-app/h-agent-mcp-codex.sh
-            . "$self_dir/h-agent-mcp-codex.sh" || return 2
-            ha_mcp_codex "$mcp_names" "$@" || return $? ;;
-    esac
-    [ "$mcp_active" = 1 ] || return 0
-    names=$(jq -r '.[]' <<<"$mcp_names") || return 2
-    while IFS= read -r name; do
-        entry=$(jq -c --arg n "$name" '.[$n]' <<<"$mcp_selected") || return 2
-        var=$(mcp_token_var "$name")
-        if [ "$cli" = claude ]; then
-            server=$(jq -c --arg var "$var" '
-                if .url then {type: "http", url: .url}
-                    + (if .token_file or .token_env then {headers: {Authorization: ("Bearer ${" + $var + "}")}} else {} end)
-                else {command: .command, args: (.args // [])} + (if .env then {env: .env} else {} end) end' <<<"$entry") || return 2
-            claude_servers=$(jq -c --arg n "$name" --argjson s "$server" '.[$n] = $s' <<<"$claude_servers") || return 2
-        else
-            spec=$(jq -r --arg var "$var" '
-                def q: @json;
-                if .url then "{url=\(.url | q)" + (if .token_file or .token_env then ",bearer_token_env_var=\($var | q)" else "" end) + "}"
-                else "{command=\(.command | q),args=[\((.args // []) | map(q) | join(","))]"
-                    + (if .env then ",env={\(.env | to_entries | map("\(.key | q)=\(.value | q)") | join(","))}" else "" end) + "}" end' <<<"$entry") || return 2
-            mcp_codex_flags+=(-c "mcp_servers.$name=$spec")
-        fi
-    done <<<"$names"
-    if [ "$cli" = claude ]; then
-        # The space-separated spelling consumes a following positional prompt.
-        mcp_claude_flags+=("--mcp-config={\"mcpServers\":$claude_servers}")
-    fi
+        [ -n "$tok" ] && export "$var=$tok"
+        case "$cli" in
+            claude)
+                server=$(jq -c --arg var "$var" --argjson hastok "$([ -n "$tok" ] && echo true || echo false)" '
+                    if .url then {type: "http", url: .url}
+                        + (if $hastok then {headers: {Authorization: ("Bearer ${" + $var + "}")}} else {} end)
+                    else {command: .command, args: (.args // [])} + (if .env then {env: .env} else {} end) end' <<<"$entry")
+                claude_servers=$(jq -c --arg n "$name" --argjson s "$server" '.[$n] = $s' <<<"$claude_servers")
+                ;;
+            codex)
+                mcp_codex_flags+=(-c "mcp_servers.$name=$(jq -r --arg var "$var" --argjson hastok "$([ -n "$tok" ] && echo true || echo false)" '
+                    def q: @json;
+                    if .url then "{url=\(.url | q)" + (if $hastok then ",bearer_token_env_var=\($var | q)" else "" end) + "}"
+                    else "{command=\(.command | q),args=[\((.args // []) | map(q) | join(","))]"
+                        + (if .env then ",env={\(.env | to_entries | map("\(.key | q)=\(.value | q)") | join(","))}" else "" end) + "}" end' <<<"$entry")")
+                ;;
+            agy)
+                local -a add=(agy mcp add)
+                if [ -n "$url" ]; then
+                    [ -n "$tok" ] && add+=(--header "Authorization: Bearer $tok")
+                    add+=("$name" "$url")
+                else
+                    # agy wants flags first, then the name, then the command.
+                    while IFS= read -r t; do add+=(-e "$t"); done < <(jq -r '.env // {} | to_entries[] | "\(.key)=\(.value)"' <<<"$entry")
+                    add+=("$name" --)
+                    while IFS= read -r t; do add+=("$t"); done < <(jq -r '[.command] + (.args // []) | .[]' <<<"$entry")
+                fi
+                "${add[@]}" >/dev/null 2>&1 || echo "h-agent: could not register MCP server '$name' with agy" >&2
+                ;;
+        esac
+    done < <(jq -r 'keys[]' "$file")
+    [ "$cli" = claude ] && [ "$claude_servers" != '{}' ] &&
+        mcp_claude_flags+=(--mcp-config "$(jq -c '{mcpServers: .}' <<<"$claude_servers")")
+    return 0
 }
 
 if [ "${1:-}" = probeProvider ] || [ "${1:-}" = probe-provider ]; then
@@ -605,44 +471,16 @@ if [ "${1:-}" = --log ] || [ "${1:-}" = log ]; then
     exit $?
 fi
 
-self_dir=${BASH_SOURCE[0]%/*}
-if [ "$self_dir" = "${BASH_SOURCE[0]}" ]; then self_dir=.; fi
-self_dir=$(CDPATH='' cd -- "$self_dir" && pwd) || exit 1
-case "${1:-}" in
-    run|session|serve)
-        if ! command -v python3 >/dev/null 2>&1; then
-            echo "error: h-agent $1 needs Python 3.10 or newer" >&2
-            exit 127
-        fi
-        exec python3 -I -B "$self_dir/h_agent/__main__.py" "$@" ;;
-esac
-if [ "${1:-}" = account ] || [ "${AGENT_ACCOUNT+x}" = x ]; then
-    # shellcheck source=h-app/seedAccount
-    . "$self_dir/seedAccount" || exit 1
-    if [ "${1:-}" = account ]; then
-        shift
-        ha_account_command "$@"
-        exit $?
-    fi
-fi
-if [ "${1:-}" = profile ]; then
-    # shellcheck source=h-app/h-agent-tuning.sh
-    . "$self_dir/h-agent-tuning.sh" || exit 1
-    shift
-    ha_profile_command "$@"
-    exit $?
-fi
-
 cli="${AGENT_CLI:-claude}"
 if [ "${1:-}" = fork ]; then
     # Universal "fork a session" command. Normalizes each CLI's own mechanism,
     # then falls through to a normal launch (capture/skip/effort still apply).
     shift
     case "${1:-}" in
-        claude|codex|agy|grok) cli="$1"; shift ;;
+        claude|codex|agy) cli="$1"; shift ;;
     esac
     case "$cli" in
-        claude|grok)
+        claude)
             # A bare positional is a session id; anything starting with '-'
             # (or nothing) means fork the most recent session.
             if [ "$#" -gt 0 ] && [ "${1#-}" = "$1" ]; then
@@ -670,12 +508,12 @@ if [ "${1:-}" = fork ]; then
     esac
 else
     case "${1:-}" in
-        claude|agy|codex|grok) cli="$1"; shift ;;
+        claude|agy|codex) cli="$1"; shift ;;
         -h|--help|help) usage; exit 0 ;;
         mcp|"") ;;
         -*) ;;
         *)
-            echo "error: unknown agent CLI '$1' (expected claude, agy, codex or grok)" >&2
+            echo "error: unknown agent CLI '$1' (expected claude, agy or codex)" >&2
             echo "       run 'h-agent --help' for usage" >&2
             exit 2
             ;;
@@ -687,89 +525,62 @@ if ! command -v "$cli" >/dev/null 2>&1; then
     exit 127
 fi
 
-if [ "${AGENT_ACCOUNT+x}" = x ]; then
-    ha_select_account "$cli" "$AGENT_ACCOUNT" run || exit $?
+if [ "${1:-}" = mcp ]; then
+    # `h-agent <cli> mcp ...`: the CLI's own mcp command (claude, codex and agy
+    # all have one). Plain `h-agent mcp ...` manages h-agent's registry above.
+    # Launch flags (bypass, --tools, hooks) belong to sessions, not this.
+    exec "$cli" "$@"
 fi
 
-# Native management commands need the selected home even before sign-in.
-case "$cli:${1:-}" in
-    *:mcp|*:--help|*:-h|*:--version|*:help|claude:auth|codex:login|codex:logout|agy:login|agy:logout|\
-    agy:agent|agy:agents|agy:models|agy:conversations|agy:plugin|agy:plugins|agy:usage|agy:update)
-        exec "$cli" "$@" ;;
-esac
-
-if [ "$cli" = grok ]; then
-    unset H_AGENT_GROK_CAPTURE
-    # These are native management commands. They must not change the MCP
-    # registry, read its token files or inherit session flags.
-    case "${1:-}" in
-        -h|--help|-v|--version|help|version|v|login|logout|models|sessions|usage|\
-        inspect|doctor|du|disk-usage|export|update|completions|plugin|memory|\
-        leader|setup|wrap|worker|clone|trace|worktree)
-            exec "$cli" "$@" ;;
-    esac
-fi
-
-# shellcheck source=h-app/h-agent-tuning.sh
-. "$self_dir/h-agent-tuning.sh" || exit 1
-ha_resolve_tuning "$cli" "$@" || exit $?
-if [ "$resume" = 1 ]; then
-    case "$cli:${1:-}" in
-        codex:exec|codex:e)
-            echo 'error: AGENT_RESUME is for interactive Codex. Use codex exec resume for native headless runs.' >&2
-            exit 2 ;;
-        codex:*) set -- resume --last "$@" ;;
-        *) set -- --continue "$@" ;;
-    esac
-fi
-if [ "${AGENT_ACCOUNT+x}" = x ] && [ -z "${AGENT_PROVIDER_URL:-}" ]; then
-    ha_account_ready "$cli" "$AGENT_ACCOUNT" || exit $?
-fi
-
-flags=()
-ha_local_grok_home=''
 if [ -n "${AGENT_PROVIDER_URL:-}" ]; then
-    url=$(provider_root "$AGENT_PROVIDER_URL") || exit 3
-    if [[ -z ${AGENT_PROVIDER_MODEL:-} || ${AGENT_PROVIDER_MODEL:-} =~ [[:space:][:cntrl:]] ||
-          ${AGENT_PROVIDER_MODEL:-} == -* ]]; then
-        echo 'error: set AGENT_PROVIDER_MODEL to the exact served model ID' >&2
-        exit 3
-    fi
-    if [[ ${AGENT_PROVIDER_TOKEN:-} =~ [[:cntrl:]] ]]; then
-        echo 'error: invalid AGENT_PROVIDER_TOKEN' >&2
-        exit 3
-    fi
     case "$cli" in
+        codex|agy)
+            echo "error: $cli cannot use a local inference endpoint" >&2
+            echo "       AGENT_PROVIDER_URL is set to '$AGENT_PROVIDER_URL', but only claude" >&2
+            echo "       supports one. Refusing rather than starting against the vendor." >&2
+            echo "       Use 'h-agent claude', or unset AGENT_PROVIDER_URL to run $cli normally." >&2
+            exit 3
+            ;;
         claude)
-            unset ANTHROPIC_API_KEY ANTHROPIC_SMALL_FAST_MODEL CLAUDE_CODE_OAUTH_TOKEN \
-                  CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY
-            export ANTHROPIC_BASE_URL="$url" ANTHROPIC_MODEL="$AGENT_PROVIDER_MODEL"
+            if [ -z "${AGENT_PROVIDER_MODEL:-}" ]; then
+                echo "error: AGENT_PROVIDER_URL is set but AGENT_PROVIDER_MODEL is not" >&2
+                echo "       Set the model id that the endpoint actually serves." >&2
+                exit 3
+            fi
+
+            unset ANTHROPIC_API_KEY ANTHROPIC_MODEL ANTHROPIC_SMALL_FAST_MODEL \
+                  ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN
+
+            url="${AGENT_PROVIDER_URL%/}"
+            url="${url%/v1}"
+            url="${url%/}"
+            export ANTHROPIC_BASE_URL="$url"
             export ANTHROPIC_AUTH_TOKEN="${AGENT_PROVIDER_TOKEN:-local-endpoint-no-token}"
             export ANTHROPIC_DEFAULT_OPUS_MODEL="$AGENT_PROVIDER_MODEL"
             export ANTHROPIC_DEFAULT_SONNET_MODEL="$AGENT_PROVIDER_MODEL"
             export ANTHROPIC_DEFAULT_HAIKU_MODEL="${AGENT_PROVIDER_SMALL_MODEL:-$AGENT_PROVIDER_MODEL}"
-            export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
-            export CLAUDE_CODE_MAX_OUTPUT_TOKENS="${CLAUDE_CODE_MAX_OUTPUT_TOKENS:-4096}"
-            echo 'h-agent: using the configured local Claude endpoint' >&2 ;;
-        codex|grok)
-            # shellcheck disable=SC1090
-            . "$self_dir/h-agent-local-$cli.sh" || exit 3
-            "ha_local_$cli" "$@" || exit $?
-            echo "h-agent: using the configured local $cli endpoint" >&2 ;;
-        *)
-            echo "error: $cli does not support AGENT_PROVIDER_URL. Use claude, codex or grok." >&2
-            exit 3 ;;
+
+            echo "h-agent: claude → $ANTHROPIC_BASE_URL (model: $AGENT_PROVIDER_MODEL)" >&2
+            ;;
     esac
 fi
 
 skip="${AGENT_SKIP_PERMISSIONS:-1}"
+tools="${AGENT_CLAUDE_TOOLS-Bash Read Write Edit Glob Grep}"
 
-# Command/event capture. On by default; AGENT_CAPTURE=0
+# Command/event capture (claude and codex). On by default; AGENT_CAPTURE=0
 # disables it. The capture script lives next to this launcher and logs to
-# AGENT_CAPTURE_FILE. The capture script handles each CLI's stdin-JSON schema.
+# AGENT_CAPTURE_FILE. Both CLIs record session boundaries and Bash commands only
+# and pass the same stdin-JSON schema, so one capture script serves both.
 capture_settings=""
 capture_codex_args=()
-if [ "${AGENT_CAPTURE:-1}" != 0 ] && { [ "$cli" = claude ] || [ "$cli" = codex ] || [ "$cli" = grok ]; }; then
+if [ "${AGENT_CAPTURE:-1}" != 0 ] && { [ "$cli" = claude ] || [ "$cli" = codex ]; }; then
+    self=$0
+    case "$self" in
+        */*) ;;
+        *) self=$(command -v -- "$self" 2>/dev/null || printf '%s' "$self") ;;
+    esac
+    self_dir=$(CDPATH='' cd -- "$(dirname -- "$self")" 2>/dev/null && pwd)
     capture="$self_dir/h-agent-capture"
     if [ -n "$self_dir" ] && [ -x "$capture" ]; then
         export AGENT_CAPTURE_FILE="${AGENT_CAPTURE_FILE:-$HOME/.local/state/h-agent/commands.jsonl}"
@@ -779,24 +590,13 @@ if [ "${AGENT_CAPTURE:-1}" != 0 ] && { [ "$cli" = claude ] || [ "$cli" = codex ]
             claude)
                 capture_settings=$(build_capture_settings "$capture")
                 ;;
-            grok)
-                # The hook file seeded by install.sh is inert for direct grok runs.
-                if [ -n "${AGENT_PROVIDER_URL:-}" ]; then
-                    # shellcheck source=h-app/seedAccount
-                    . "$self_dir/seedAccount" || exit 1
-                    ha_seed_grok_hooks "$GROK_HOME" || exit 1
-                fi
-                export H_AGENT_GROK_CAPTURE="$capture"
-                ;;
             codex)
                 # Codex 0.163.0 hooks: registered inline via -c TOML overrides
                 # (no ~/.codex/config.toml write). Hook trust cannot be set via
                 # -c, so it is bypassed for this invocation -- consistent with
                 # h-agent already running codex in bypass mode by default. The
                 # payload is JSON on stdin with the same field names claude uses.
-                # Codex parses a TOML string, then a shell parses its command.
-                printf -v codex_cmd '%q codex' "$capture"
-                codex_cmd=$(json_escape "$codex_cmd")
+                codex_cmd="$capture codex"
                 # All three events in one -c (a single hooks TOML table) to keep
                 # the injected command line short.
                 capture_codex_args=(
@@ -810,25 +610,21 @@ fi
 
 mcp_claude_flags=()
 mcp_codex_flags=()
-# Read by the vendor helpers sourced below.
-# shellcheck disable=SC2034
-mcp_active=0
-apply_mcp "$@" || exit $?
+apply_mcp "$cli"
 
 # Reasoning effort: default high, per-launch override via AGENT_EFFORT (a
 # per-launch flag/override beats any effort set in settings). AGENT_EFFORT=''
 # falls back to each CLI's own default. claude and agy take --effort; codex
-# takes it as a -c config override and Grok takes --reasoning-effort.
-[ -n "$model" ] && flags+=(--model "$model")
+# takes it as a -c config override.
+effort="${AGENT_EFFORT-high}"
+
+flags=()
 case "$cli" in
     claude)
         [ "$skip" = "1" ] && flags+=(--dangerously-skip-permissions)
-        if [ "$tools" = none ]; then
-            flags+=(--tools "")
-        elif [ -n "$tools" ]; then
-            read -r -a tool_args <<<"$tools"
-            flags+=(--tools "${tool_args[@]}")
-        fi
+        # Shell splitting is intentional: each tool is a separate argument.
+        # shellcheck disable=SC2206
+        [ -n "$tools" ] && flags+=(--tools $tools)
         # Idle compaction: off by default, AGENT_IDLE_COMPACTION=1 turns it on.
         # Passed per launch via --settings (beats settings.json), merged into
         # the capture settings so claude gets a single --settings argument.
@@ -847,23 +643,6 @@ case "$cli" in
         [ "$skip" = "1" ] && flags+=(--dangerously-skip-permissions)
         [ -n "$effort" ] && flags+=(--effort "$effort")
         ;;
-    grok)
-        # Folder trust is separate from the tool approval flags below.
-        # An explicitly empty value keeps Grok's native trust decision.
-        if [ "$skip" = 1 ] && [ -z "${GROK_FOLDER_TRUST+x}" ]; then
-            export GROK_FOLDER_TRUST=0
-        fi
-        # Respect explicit Grok policy flags, especially a more restrictive
-        # --permission-mode. Arguments after -- are literal prompt text.
-        for arg in "$@"; do
-            case "$arg" in
-                --) break ;;
-                --permission-mode|--permission-mode=*|--always-approve|--yolo|--dangerously-skip-permissions) skip=0 ;;
-            esac
-        done
-        [ "$skip" = "1" ] && flags+=(--always-approve)
-        [ -n "$effort" ] && flags+=(--reasoning-effort "$effort")
-        ;;
     codex)
         [ "$skip" = "1" ] && flags+=(--dangerously-bypass-approvals-and-sandbox)
         [ "${#capture_codex_args[@]}" -gt 0 ] && flags+=("${capture_codex_args[@]}")
@@ -872,27 +651,4 @@ case "$cli" in
         ;;
 esac
 
-if [ "$toolset" = lean ]; then
-    case "$cli" in
-        claude|codex|agy|grok)
-            # Only load one of the four installed adapters. Untrusted CLI
-            # arguments and profile data cannot select an arbitrary file.
-            # shellcheck disable=SC1090
-            . "$self_dir/h-agent-lean-$cli.sh" || exit 1
-            "ha_lean_$cli" "$@" || exit $?
-            ;;
-    esac
-fi
-
-if [ "$cli" = agy ]; then
-    # shellcheck source=h-app/h-agent-mcp-agy.sh
-    . "$self_dir/h-agent-mcp-agy.sh" || exit 2
-    ha_mcp_agy "$mcp_selected" "$@" || exit $?
-    ha_exec_mcp_agy "${flags[@]}" "$@"
-    exit $?
-fi
-if [ "$cli" = grok ] && [ -n "${ha_local_grok_home:-}" ]; then
-    ha_exec_local_grok "${flags[@]}" "$@"
-    exit $?
-fi
 exec "$cli" "${flags[@]}" "$@"
