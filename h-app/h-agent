@@ -43,9 +43,8 @@ Any further arguments are passed straight to the chosen CLI.
 
 Environment:
   AGENT_CLI               default CLI when none is named (default: claude)
-  AGENT_SKIP_PERMISSIONS  1 (default) skips approval prompts; 0 defers to the
-                          CLI's native tool approval. Codex capture still
-                          bypasses hook trust at 0 (see AGENT_CAPTURE)
+  AGENT_SKIP_PERMISSIONS  1 (default) adds unattended flags; 0 defers to the
+                          CLI's native tool approval
   AGENT_CLAUDE_TOOLS      claude's tool list (default:
                           "Bash Read Write Edit Glob Grep"; empty = unrestricted)
   AGENT_EFFORT            reasoning effort for all CLIs (default: high)
@@ -53,8 +52,8 @@ Environment:
   AGENT_IDLE_COMPACTION   0 (default) turns claude's idle compaction off; 1 on
   AGENT_CAPTURE           1 (default) logs agent hook events; 0 disables
                           (agy and grok need hooks seeded by install.sh).
-                          For codex, 1 bypasses hook trust for every enabled
-                          hook in that run, even with AGENT_SKIP_PERMISSIONS=0
+                          For codex, 1 also bypasses trust for all enabled
+                          hooks, even with AGENT_SKIP_PERMISSIONS=0
   AGENT_CAPTURE_FILE      capture log path
                           (default: ~/.local/state/h-agent/commands.jsonl)
   AGENT_MCP               1 (default) injects registered MCP servers; 0 skips
@@ -102,10 +101,9 @@ build_capture_settings() {
 }
 
 show_log() {
-    # Print the capture log, optionally filtered. Read-only. With perl it
-    # formats each line and matches the agent or instance name exactly, or a
-    # session id exactly or by prefix. Without perl it prints raw JSON Lines and
-    # matches only an exact agent, name or full session id field.
+    # Print the capture log, optionally filtered by agent, instance name or
+    # session id. Without perl the lines stay raw JSON and a session id must be
+    # given in full; with perl a prefix such as the short #id also matches.
     case "${1:-}" in
         -h|--help|help) echo "usage: h-agent --log [agent-name]"; return 0 ;;
     esac
@@ -151,7 +149,6 @@ PERL
 )
         "$perl_bin" -e "$perl_src" -- "$agent" <"$log"
     elif [ -n "$agent" ]; then
-        # No perl: exact field match on the raw text; no session id prefixes.
         grep -F -e "\"agent\":\"$agent\"" -e "\"name\":\"$agent\"" \
             -e "\"session_id\":\"$agent\"" "$log" || true
     else
@@ -540,8 +537,8 @@ if [ "${1:-}" = fork ]; then
             fi
             ;;
         codex)
-            # codex fork is a subcommand, not a flag, so it goes first. Global
-            # flags (capture, bypass) are prepended by the launch path below.
+            # codex fork is a subcommand. The launch path below puts the
+            # global flags (capture, bypass) before it.
             if [ "$#" -gt 0 ] && [ "${1#-}" = "$1" ]; then
                 fork_sid="$1"; shift
                 set -- fork "$fork_sid" "$@"
@@ -631,9 +628,7 @@ fi
 skip="${AGENT_SKIP_PERMISSIONS:-1}"
 tools="${AGENT_CLAUDE_TOOLS-Bash Read Write Edit Glob Grep}"
 
-# Command/event capture. On by default; AGENT_CAPTURE=0
-# disables it. The capture script lives next to this launcher and logs to
-# AGENT_CAPTURE_FILE. The capture script handles each CLI's stdin-JSON schema.
+# Capture uses the h-agent-capture script next to this launcher.
 capture_settings=""
 capture_codex_args=()
 if [ "${AGENT_CAPTURE:-1}" != 0 ] && { [ "$cli" = claude ] || [ "$cli" = codex ] || [ "$cli" = grok ]; }; then
@@ -653,16 +648,13 @@ if [ "${AGENT_CAPTURE:-1}" != 0 ] && { [ "$cli" = claude ] || [ "$cli" = codex ]
                 capture_settings=$(build_capture_settings "$capture")
                 ;;
             grok)
-                # The hook file seeded by install.sh is inert for direct grok runs.
+                # install.sh's grok hooks run the script only when this is set.
                 export H_AGENT_GROK_CAPTURE="$capture"
                 ;;
             codex)
-                # Hooks are registered inline via -c TOML overrides (no
-                # ~/.codex/config.toml write). Hook trust cannot be set via -c,
-                # so --dangerously-bypass-hook-trust is added. It applies to
-                # every enabled hook in this invocation, not only this one, and
-                # is independent of AGENT_SKIP_PERMISSIONS: it is added at 0
-                # too. The payload is JSON on stdin with claude's field names.
+                # Inline -c hooks avoid writing ~/.codex/config.toml, but hook
+                # trust cannot be set with -c. The bypass covers every enabled
+                # hook in this run, even at AGENT_SKIP_PERMISSIONS=0.
                 codex_cmd="$capture codex"
                 # All three events in one -c (a single hooks TOML table) to keep
                 # the injected command line short.

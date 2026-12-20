@@ -485,9 +485,8 @@ seed_agy_hooks() {
 }
 
 seed_grok_hooks() {
-    # Grok merges separate JSON files. Each hook runs the capture script only
-    # when H_AGENT_GROK_CAPTURE is set; the launcher sets it for capture-enabled
-    # runs, and a grok session without it records nothing.
+    # Grok merges separate JSON files. The hooks run the capture script only
+    # when H_AGENT_GROK_CAPTURE is set, as the launcher does with capture on.
     local dir=${GROK_HOME:-$HOME/.grok}/hooks
     local target=$dir/h-agent-capture.json
     [ ! -e "$target" ] && [ ! -L "$target" ] || return 0
