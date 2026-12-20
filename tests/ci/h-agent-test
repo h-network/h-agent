@@ -20,6 +20,7 @@ printf 'AGYAC=%s\n' "${AGY_CLI_AUTO_COMPACT_OVERRIDE-}"
 printf 'GROKPCT=%s\n' "${GROK_AUTO_COMPACT_THRESHOLD_PERCENT-}"
 printf 'ARG=%s\n' "$@"
 if [ "${FAKE_READ_STDIN:-}" = 1 ]; then printf 'STDIN=%s\n' "$(cat)"; fi
+if [ -n "${FAKE_STDIN_FILE:-}" ]; then cat >"$FAKE_STDIN_FILE"; fi
 exit "${FAKE_STATUS:-0}"
 EOF
     chmod +x "$tmp/$name"
@@ -383,6 +384,7 @@ unset AGENT_LAUNCH_PROFILE
 
 # h-agent run: one answer with the interactive preferences. The last argument
 # is the prompt and stays literal; - reads it from stdin.
+# shellcheck disable=SC2016 # the expansion must stay literal
 prompt='-p "$(touch injected)" two words'
 output=$(cd "$tmp" && FAKE_READ_STDIN=1 FAKE_STATUS=7 "$root/h-agent" run claude --model m1 "$prompt") && fail 'run lost the exit status' || [ $? = 7 ] || fail 'run changed the exit status'
 assert_has "$output" 'ARG=-p'
@@ -401,18 +403,35 @@ assert_has "$output" 'ARG=--prompt-file'
 assert_has "$output" 'ARG=/dev/stdin'
 assert_has "$output" "STDIN=$prompt"
 assert_has "$output" 'ARG=--no-memory'
-output=$("$root/h-agent" run agy "$prompt" </dev/null)
-assert_has "$output" "ARG=--print=$prompt"
+output=$(FAKE_READ_STDIN=1 "$root/h-agent" run agy "$prompt")
+assert_has "$output" "STDIN=$prompt"
+assert_lacks "$output" 'ARG=--print'
 assert_has "$output" 'AGYAC=600000'
-assert_has "$("$root/h-agent" run agy - <<<'agy stdin')" 'ARG=--print=agy stdin'
+# Prompts arrive byte for byte, trailing newlines included, in both forms.
+printf -v exact '%s\n\n' "$prompt"
+for cli in claude agy codex grok; do
+    FAKE_STDIN_FILE="$tmp/got" "$root/h-agent" run "$cli" "$exact" >/dev/null
+    [ "$(od -c "$tmp/got")" = "$(printf '%s' "$exact" | od -c)" ] || fail "$cli run prompt changed"
+    printf '%s' "$exact" | FAKE_STDIN_FILE="$tmp/got" "$root/h-agent" run "$cli" - >/dev/null
+    [ "$(od -c "$tmp/got")" = "$(printf '%s' "$exact" | od -c)" ] || fail "$cli run stdin changed"
+done
+# Codex takes approval before exec and exec's own options after it.
+output=$("$root/h-agent" run codex -a on-request --json -m m1 hello </dev/null)
+args=$(grep '^ARG=' <<<"$output" | tr '\n' ' ')
+assert_has_sub "$args" 'ARG=-a ARG=on-request ARG=exec ARG=--json ARG=-m ARG=m1 ARG=- '
+assert_lacks "$output" 'ARG=--dangerously-bypass-approvals-and-sandbox'
+# A run variable inherited from the environment does not select run mode.
+assert_has "$(run=1 "$root/h-agent" codex --version)" 'ARG=--version'
+assert_lacks "$(run=1 "$root/h-agent" claude </dev/null)" 'ARG=-p'
 # Explicit native choices still win over the profile in one-shot runs.
 output=$("$root/h-agent" run claude --permission-mode plan --effort low hello </dev/null)
 assert_lacks "$output" '--dangerously-skip-permissions'
 [ "$(count "$output" 'ARG=--effort')" = 1 ] || fail 'run effort duplicated'
 for args in '' 'claude' 'nope hello'; do
     # shellcheck disable=SC2086
-    if "$root/h-agent" run $args </dev/null >/dev/null 2>&1; then fail "run accepted: $args"; fi
+    "$root/h-agent" run $args </dev/null >/dev/null 2>&1 && fail "run accepted: $args" || [ $? = 2 ] || fail "run usage status: $args"
 done
+assert_has_sub "$("$root/h-agent" run --help)" 'usage: h-agent run'
 
 # --help shows the banner.
 assert_has_sub "$("$root/h-agent" --help 2>&1)" 'h-network/h-agent'

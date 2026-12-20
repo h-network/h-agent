@@ -59,7 +59,8 @@ Environment:
                           (default: ~/.local/state/h-agent/commands.jsonl)
   AGENT_MCP               1 (default) injects registered MCP servers; 0 skips
   AGENT_MCP_FILE          registry path (default: ~/.config/h-agent/mcp.json)
-  AGENT_LAUNCH_PROFILE    interactive launch profile name (default: default), read from
+  AGENT_LAUNCH_PROFILE    launch profile for interactive sessions and h-agent run
+                          (default: default), read from
                           ${XDG_CONFIG_HOME:-~/.config}/h-agent/profiles/<name>.json;
                           sets model, effort, memory, subagents, web search and the
                           auto-compact target (600000) unless given natively
@@ -524,6 +525,7 @@ if [ "${1:-}" = --log ] || [ "${1:-}" = log ]; then
 fi
 
 cli="${AGENT_CLI:-claude}"
+run=0
 if [ "${1:-}" = fork ]; then
     # Universal "fork a session" command. Normalizes each CLI's own mechanism,
     # then falls through to a normal launch (capture/skip/effort still apply).
@@ -564,7 +566,8 @@ elif [ "${1:-}" = run ]; then
     shift
     case "${1:-}" in
         claude|agy|codex|grok) cli="$1"; shift ;;
-        -h|--help|help|"") echo 'usage: h-agent run <claude|agy|codex|grok> [native options] <prompt|->'; [ -n "${1:-}" ]; exit $? ;;
+        -h|--help|help) echo 'usage: h-agent run <claude|agy|codex|grok> [native options] <prompt|->'; exit 0 ;;
+        "") echo 'usage: h-agent run <claude|agy|codex|grok> [native options] <prompt|->' >&2; exit 2 ;;
         *) echo "error: unknown agent CLI '$1' (expected claude, agy, codex or grok)" >&2; exit 2 ;;
     esac
     if [ "$#" -eq 0 ]; then
@@ -593,7 +596,7 @@ if ! command -v "$cli" >/dev/null 2>&1; then
     exit 127
 fi
 
-if [ "${run:-0}" != 1 ] && [ "${1:-}" = mcp ]; then
+if [ "$run" != 1 ] && [ "${1:-}" = mcp ]; then
     # Plain `h-agent mcp ...` manages h-agent's registry above.
     # Launch flags (bypass, --tools, hooks) belong to sessions, not this.
     exec "$cli" "$@"
@@ -603,7 +606,7 @@ if [ "$cli" = grok ]; then
     unset H_AGENT_GROK_CAPTURE
     # These are native management commands. They must not change the MCP
     # registry, read its token files or inherit session flags.
-    [ "${run:-0}" = 1 ] || case "${1:-}" in
+    [ "$run" = 1 ] || case "${1:-}" in
         -h|--help|-v|--version|help|version|v|login|logout|models|sessions|usage|\
         inspect|doctor|du|disk-usage|export|update|completions|plugin|memory|\
         leader|setup|wrap|worker|clone|trace|worktree)
@@ -809,7 +812,7 @@ interactive_launch() {
 # Explicit native arguments and vendor variables keep precedence. A
 # rejected profile stops before any MCP registration below.
 profile=0
-if [ "${run:-0}" = 1 ] || interactive_launch "$@"; then
+if [ "$run" = 1 ] || interactive_launch "$@"; then
     profile_dir=${BASH_SOURCE[0]%/*}
     [ "$profile_dir" != "${BASH_SOURCE[0]}" ] || profile_dir=.
     # shellcheck source=h-app/h-agent-launch-profile.sh
@@ -980,19 +983,40 @@ case "$cli" in
         ;;
 esac
 
-if [ "${run:-0}" = 1 ]; then
-    # Each CLI's own one-shot form. The prompt travels on stdin where the CLI
-    # reads it there, so leading dashes and newlines stay literal.
-    if [ "$cli" = agy ]; then
-        [ "$run_prompt" != - ] || run_prompt=$(cat)
-        exec agy "${flags[@]}" "$@" "--print=$run_prompt"
-    fi
+if [ "$run" = 1 ]; then
+    # Each CLI's own one-shot form. The prompt travels byte for byte on
+    # stdin, so leading dashes and newlines stay literal.
     case "$cli" in
         claude) set -- "${flags[@]}" -p "$@" ;;
-        codex) set -- "${flags[@]}" exec "$@" - ;;
+        codex)
+            # Approval and other top-level-only options go before exec,
+            # exec's own options after it.
+            codex_top=() codex_exec=()
+            while [ "$#" -gt 0 ]; do
+                case "$1" in
+                    --) codex_exec+=("$@"); break ;;
+                    -a|--ask-for-approval|--remote|--remote-auth-token-env)
+                        codex_top+=("${@:1:2}"); shift; [ "$#" -eq 0 ] || shift; continue ;;
+                    -a?*|--ask-for-approval=*|--remote=*|--remote-auth-token-env=*|--search|--no-alt-screen|--no-daemon)
+                        codex_top+=("$1") ;;
+                    -c|--config|--enable|--disable|-i|--image|-m|--model|--local-provider|-p|--profile|\
+                    -s|--sandbox|-C|--cd|--add-dir|--thread-source|--cyber-access-program|--output-schema|\
+                    --color|-o|--output-last-message)
+                        codex_exec+=("${@:1:2}"); shift; [ "$#" -eq 0 ] || shift; continue ;;
+                    *) codex_exec+=("$1") ;;
+                esac
+                shift
+            done
+            set -- "${flags[@]}" ${codex_top[@]+"${codex_top[@]}"} exec ${codex_exec[@]+"${codex_exec[@]}"} - ;;
         grok) set -- "${flags[@]}" "$@" --prompt-file /dev/stdin ;;
+        # agy answers a piped prompt once and exits; a terminal opens its TUI.
+        agy) set -- "${flags[@]}" "$@" ;;
     esac
-    [ "$run_prompt" = - ] && exec "$cli" "$@"
-    exec "$cli" "$@" <<<"$run_prompt"
+    if [ "$run_prompt" != - ]; then
+        exec "$cli" "$@" < <(printf '%s' "$run_prompt")
+    elif [ "$cli" = agy ] && [ -t 0 ]; then
+        exec agy "$@" < <(cat)
+    fi
+    exec "$cli" "$@"
 fi
 exec "$cli" "${flags[@]}" "$@"
