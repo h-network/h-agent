@@ -92,8 +92,9 @@ grep -Fqx 'native mcp' "$tmp/out"
 expect_argv mcp list
 agent grok login --device-auth
 expect_argv login --device-auth
-AGENT_MCP=0 agent grok
-expect_argv --always-approve --reasoning-effort high
+# An explicit --always-approve is not added a second time.
+AGENT_MCP=0 agent grok --always-approve
+expect_argv --reasoning-effort high --always-approve
 agent grok >"$tmp/out"
 test ! -s "$tmp/out" || fail 'registration output leaked to stdout'
 grep -Fqx present "$HOME/session" || fail 'missing token reference'

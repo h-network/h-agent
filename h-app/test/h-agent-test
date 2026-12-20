@@ -245,6 +245,7 @@ assert_has_sub "$hb" 'url="https://mcp.example/mcp"'
 assert_has_sub "$hb" 'bearer_token_env_var="HAGENT_MCP_TOKEN_hb"'
 fs=$(grep -F 'ARG=mcp_servers.fs=' <<<"$output") || fail 'codex fs server missing'
 assert_has_sub "$fs" 'command="npx"'
+assert_has_sub "$fs" 'args=["-y","srv"]'
 assert_has_sub "$fs" '"K"="a=b"'
 
 output=$(AGENT_MCP=0 "$root/h-agent" claude)
