@@ -17,6 +17,8 @@ license:
   (https://antigravity.google/terms)
   Copyright (c) Google LLC
 
+- Grok Build (https://github.com/xai-org/grok-build) — Apache License 2.0
+
 This project does not modify or redistribute the source of the above
 component(s) — it is used as an unmodified dependency. No rights are
 claimed over it, and its own license terms continue to apply to it in
