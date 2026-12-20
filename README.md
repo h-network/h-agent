@@ -311,7 +311,8 @@ With the selector unset or set to `default`, h-agent uses `default.json` if
 present. Otherwise it uses the built-in settings without requiring `jq`.
 Each file overrides only the built-in settings. Named profiles never inherit
 from `default.json`. Explicit CLI and environment choices take precedence,
-including zero and empty values.
+including `AGENT_SKIP_PERMISSIONS=0`. An empty `AGENT_SKIP_PERMISSIONS`
+retains its legacy value of `1`.
 
 | JSON field | Built-in setting |
 | --- | --- |
@@ -322,8 +323,12 @@ including zero and empty values.
 | `auto_compact` | Target 600000 tokens where supported |
 | `context_window` | Unset. Supply the known model window in tokens for percentage-based controls such as Grok's |
 
+agy keeps its native memory, subagent and web search behavior. Grok rounds
+the compaction target to the nearest whole percentage only when a suitable
+context window is supplied.
+
 Files require `jq` and one JSON object. Use single-line strings for model
-and effort, booleans for switches, and positive integers for token counts.
+and effort, booleans for switches, and token counts from 1 to 999999999 (integers only).
 Names may contain letters, digits, underscores, hyphens and dots, with no
 leading dot or `..`. Missing named files, invalid fields and unknown keys
 stop the launch. Keep credentials out of these files. Launch profiles leave

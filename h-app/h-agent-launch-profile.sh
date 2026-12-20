@@ -29,13 +29,14 @@ hap_resolve_launch_profile() {
                 if .key == "model" or .key == "effort" then
                     .value | type == "string" and (test("[[:cntrl:]]") | not)
                 elif .key == "auto_compact" or .key == "context_window" then
-                    .value | type == "number" and isfinite and . > 0 and . == floor
+                    .value | type == "number" and . > 0 and . <= 999999999 and . == floor
                 elif (.key | IN("skip_permissions", "memory", "subagents", "web_search")) then
                     .value | type == "boolean"
                 else false end;
             if length == 1 and (.[0] | type == "object" and all(to_entries[]; valid)) then
                 .[0] | to_entries[] | .key + "=" + (.value |
-                    if . == true then "1" elif . == false then "0" else tostring end)
+                    if . == true then "1" elif . == false then "0"
+                    elif type == "number" then floor | tostring else . end)
             else error("invalid launch profile") end
         ' <"$file" 2>/dev/null) || {
             echo "error: invalid launch profile: $file" >&2
@@ -46,5 +47,7 @@ hap_resolve_launch_profile() {
         done <<<"$values"
     fi
     hap_effort=${AGENT_EFFORT-$hap_effort}
-    hap_skip_permissions=${AGENT_SKIP_PERMISSIONS-$hap_skip_permissions}
+    if [[ ${AGENT_SKIP_PERMISSIONS+x} ]]; then
+        hap_skip_permissions=${AGENT_SKIP_PERMISSIONS:-1}
+    fi
 }

@@ -84,6 +84,8 @@ mkdir -p "$profiles"
 echo '{"memory":true,"skip_permissions":false}' >"$profiles/default.json"
 hap_resolve_launch_profile
 test "$hap_memory:$hap_skip_permissions" = 1:0
+AGENT_SKIP_PERMISSIONS='' hap_resolve_launch_profile
+test "$hap_skip_permissions" = 1
 cat >"$profiles/work.json" <<'JSON'
 {"model":"lab=v2","effort":"medium","web_search":true,"subagents":true,
  "auto_compact":400000,"context_window":500000}
@@ -97,7 +99,8 @@ test "$hap_effort:$hap_skip_permissions" = :0
 
 AGENT_LAUNCH_PROFILE=../work expect_status 2 hap_resolve_launch_profile
 AGENT_LAUNCH_PROFILE=missing expect_status 2 hap_resolve_launch_profile
-for invalid in '{' '{} {}' '{"unknown":1}' '{"memory":0}' '{"auto_compact":0}' '{"context_window":1.5}'; do
+for invalid in '{' '{} {}' '{"unknown":1}' '{"memory":0}' '{"auto_compact":0}' \
+    '{"context_window":1.5}' '{"auto_compact":1e30}' '{"context_window":1000000000}'; do
     echo "$invalid" >"$profiles/work.json"
     expect_status 2 hap_resolve_launch_profile
 done
