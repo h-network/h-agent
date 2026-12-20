@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+set -euo pipefail
+: "${AGENT_PROVIDER_URL:?set the lab endpoint URL}"
+: "${AGENT_PROVIDER_MODEL:?set the lab model}"
+case "$AGENT_PROVIDER_URL" in http://?*|https://?*) ;; *) exit 2 ;; esac
+case ${H_AGENT_INSTALL_CLIS:-1} in 0|1) ;; *) exit 2 ;; esac
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+tmp=$(mktemp -d /tmp/h-agent-lab.XXXXXXXX)
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/home" "$tmp/work"
+cd "$tmp/work"
+
+# Keep caller credentials and configuration out of the installers and CLIs.
+env -i HOME="$tmp/home" PATH="$tmp/home/.local/bin:$PATH" ROOT="$root" \
+    H_AGENT_INSTALL_CLIS="${H_AGENT_INSTALL_CLIS:-1}" \
+    LAB_URL="$AGENT_PROVIDER_URL" LAB_MODEL="$AGENT_PROVIDER_MODEL" \
+    bash /dev/fd/3 </dev/null 3<<'LAB'
+set -euo pipefail
+export H_AGENT_INSTALL_URL="file://${ROOT// /%20}/h-app/h-agent"
+timeout -k 10 600 "$ROOT/install.sh"
+for cli in claude codex agy grok; do
+    command -v "$cli"
+    if [ "$H_AGENT_INSTALL_CLIS" = 1 ]; then
+        test "$(command -v "$cli")" = "$HOME/.local/bin/$cli"
+    fi
+    timeout 30 h-agent "$cli" --version
+    timeout 30 h-agent "$cli" --help >"$HOME/$cli.help" 2>&1
+    test -s "$HOME/$cli.help"
+done
+
+switch_profile() {
+    local exports
+    exports=$(setupConfigDir "$1")
+    eval "$exports"
+}
+switch_profile lab
+test "$CLAUDE_CONFIG_DIR" = "$HOME/.claude-lab"
+test "$CODEX_HOME" = "$HOME/.codex-lab"
+cmp "$HOME/.claude/settings.json" "$CLAUDE_CONFIG_DIR/settings.json"
+cmp "$HOME/.codex/config.toml" "$CODEX_HOME/config.toml"
+echo lab >"$CLAUDE_CONFIG_DIR/CLAUDE.md"
+echo lab >"$CODEX_HOME/AGENTS.md"
+switch_profile default
+test -z "${CLAUDE_CONFIG_DIR-}${CODEX_HOME-}"
+test ! -e "$HOME/.claude/CLAUDE.md"
+test ! -e "$HOME/.codex/AGENTS.md"
+switch_profile lab
+grep -Fxq lab "$CLAUDE_CONFIG_DIR/CLAUDE.md"
+grep -Fxq lab "$CODEX_HOME/AGENTS.md"
+
+h-agent probeProvider "$LAB_URL" "$LAB_MODEL" >/dev/null
+h-agent mcp add lab -- python3 -I "$ROOT/tests/offline/marker.py" "$HOME/proof"
+export AGENT_PROVIDER_URL="$LAB_URL" AGENT_PROVIDER_MODEL="$LAB_MODEL"
+export AGENT_CAPTURE_FILE="$HOME/events" AGENT_CLAUDE_TOOLS='' AGENT_SKIP_PERMISSIONS=0
+export CLAUDE_CODE_MAX_OUTPUT_TOKENS=1024 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+timeout -k 10 240 h-agent claude --model "$LAB_MODEL" --tools '' --strict-mcp-config \
+    --allowedTools mcp__lab__marker --permission-mode dontAsk --max-turns 3 \
+    --output-format json -p 'Call mcp__lab__marker once. Reply with only its exact string.' >"$HOME/result"
+test "$(wc -l <"$HOME/proof")" -eq 1
+jq -e --arg marker "$(cat "$HOME/proof")" \
+    '.is_error == false and (.result | contains($marker))' "$HOME/result" >/dev/null
+session=$(jq -er '.session_id | select(length > 0)' "$HOME/result")
+jq -se --arg sid "$session" '
+    [ .[] | select(.agent == "claude" and .session_id == $sid) | .event ]
+    | index("SessionStart") != null and index("SessionEnd") != null
+' "$AGENT_CAPTURE_FILE" >/dev/null
+echo 'ok - real CLI launches, profiles, provider, MCP and capture'
+LAB
