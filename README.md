@@ -179,6 +179,13 @@ headless options for JSON or streaming output. Direct commands such as
 `h-agent claude -p "Summarize this repository"` keep their existing behavior
 and skip launch profiles.
 
+In the Codex 0.166.0 lab configuration, both native and wrapped `exec`
+omitted the TUI tools `list_mcp_resource_templates`, `list_mcp_resources`,
+`read_mcp_resource` and `mcp__codex_worktrees`. The `exec` banner showed
+`approval: never` even with `on-request` configured. The check did not
+exercise tool approvals. With `AGENT_SKIP_PERMISSIONS=0`, Codex can reject
+an untrusted working directory outside a Git repository.
+
 ### Grok Build
 
 Sign in once with `h-agent grok login` or use your existing Grok authentication.
