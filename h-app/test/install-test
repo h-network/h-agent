@@ -116,4 +116,33 @@ test "$("$failed/.local/bin/grok" --version)" = unrelated
 test -s "$failed/.claude.json"
 check_install "$failed/.local/bin"
 
+# Real download failures cannot expose a wrong pin, interactive prompt or
+# misplaced binaries. Record each vendor invocation and stop before installation.
+cat >"$tmp/curl" <<'EOF'
+#!/bin/sh
+case "$2" in
+    file:*) exec "$REAL_CURL" "$@" ;;
+    https:*) cat >"$4" <<'RECORDER'
+exec >"$CURL_HOME/${0##*/}.args"
+printf '%s\n' "$@"
+echo "CODEX_NON_INTERACTIVE=$CODEX_NON_INTERACTIVE"
+echo "GROK_BIN_DIR=$GROK_BIN_DIR"
+exit 1
+RECORDER
+    ;;
+    *) exit 1 ;;
+esac
+EOF
+chmod +x "$tmp/curl"
+calls=$tmp/calls
+if install_local "$calls" PATH="$tmp:$PATH" REAL_CURL="$(command -v curl)" \
+    H_AGENT_INSTALL_CLIS=1 CLAUDE_VERSION=9.9.99 >/dev/null 2>&1; then
+    echo 'installer ignored vendor failures' >&2
+    exit 1
+fi
+grep -Fxq '9.9.99' "$tmp/claude-install.sh.args"
+grep -Fxq 'CODEX_NON_INTERACTIVE=1' "$tmp/codex-install.sh.args"
+test "$(head -n 2 "$tmp/agy-install.sh.args")" = "$(printf '%s\n' --dir "$calls/.local/bin")"
+grep -Fxq "GROK_BIN_DIR=$calls/.grok/bin" "$tmp/grok-install.sh.args"
+
 echo 'ok - installer behavior'
