@@ -176,9 +176,9 @@ printf '%s\n' "Review the current diff" | h-agent run codex -
 `run` applies the same [launch profile](#launch-profiles), account, working
 directory, MCP configuration and capture settings as an interactive launch.
 Plain runs pass the prompt on stdin and preserve native output and exit
-status. Claude uses `-p`, Codex uses `exec`, agy reads
-piped text and Grok uses `--prompt-file /dev/stdin`. Use the CLI's native
-headless options for JSON or streaming output. Direct commands such as
+status. Claude uses `-p`, Codex uses `exec`, agy reads piped text and Grok
+uses `--prompt-file /dev/stdin`. Use `run --json` or `run --stream` for
+[shared output formats](#output-and-conversation-history). Direct commands such as
 `h-agent claude -p "Summarize this repository"` keep their existing behavior
 and skip launch profiles.
 
@@ -274,7 +274,7 @@ h-agent fork grok
 h-agent --log grok
 ```
 
-The launcher passes through [Grok's native output](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/14-headless-mode.md),
+Direct `h-agent grok -p` calls pass through [Grok's native output](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/14-headless-mode.md),
 stdin and exit status. `json` returns a single object. `streaming-json` emits
 one event per line. Grok's default launcher flags are `--always-approve` and
 `--reasoning-effort high`. An explicit `--permission-mode`, `--effort` or
@@ -473,7 +473,7 @@ splitting `HOME` entirely rather than pointing an env var elsewhere.
 
 Run `make test` from the repository root for the fast regression suite in
 `tests/ci/`. It uses Bash, Make, GNU coreutils, curl, jq, Perl with
-`JSON::PP`, and Python 3 for a local HTTP server. No vendor downloads or
+`JSON::PP`, and Python 3 for the local HTTP server and headless tests. No vendor downloads or
 credentials are needed. [GitHub Actions](.github/workflows/ci.yml) runs
 the same command and checks the launcher and CI scripts with ShellCheck.
 
