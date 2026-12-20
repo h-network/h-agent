@@ -83,9 +83,18 @@ for tier in jq perl minimal; do
     fi
 done
 
-install_local "$tmp/stage-home" PREFIX=/opt/h-agent DESTDIR="$tmp/stage" >/dev/null
+install_local "$tmp/custom-home" GROK_HOME="$tmp/custom-grok" >/dev/null
+test -s "$tmp/custom-grok/hooks/h-agent-capture.json"
+test ! -e "$tmp/custom-home/.grok"
+
+# Neither staging nor opting out of seeding may write anywhere in HOME.
+mkdir "$tmp/no-seed" "$tmp/stage-home"
+install_local "$tmp/no-seed" PREFIX="$tmp/prefix" H_AGENT_SEED_CONFIG=0 >/dev/null
+check_install "$tmp/prefix/bin"
+install_local "$tmp/stage-home" PREFIX=/opt/h-agent DESTDIR="$tmp/stage" H_AGENT_INSTALL_CLIS=1 >/dev/null
 check_install "$tmp/stage/opt/h-agent/bin"
-test ! -e "$tmp/stage-home/.claude.json"
+rmdir "$tmp/no-seed" "$tmp/stage-home"
+
 if install_local "$tmp/relative" PREFIX=relative >/dev/null 2>&1; then
     echo 'relative PREFIX was accepted' >&2
     exit 1
