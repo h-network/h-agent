@@ -43,7 +43,7 @@ Any further arguments are passed straight to the chosen CLI.
 
 Environment:
   AGENT_CLI               default CLI when none is named (default: claude)
-  AGENT_SKIP_PERMISSIONS  1 (default) adds unattended flags; 0 defers to the
+  AGENT_SKIP_PERMISSIONS  1 (default) adds unattended flags. 0 defers to the
                           CLI's native tool approval
   AGENT_CLAUDE_TOOLS      claude's tool list (default:
                           "Bash Read Write Edit Glob Grep"; empty = unrestricted)
@@ -103,7 +103,8 @@ build_capture_settings() {
 show_log() {
     # Print the capture log, optionally filtered by agent, instance name or
     # session id. Without perl the lines stay raw JSON and a session id must be
-    # given in full; with perl a prefix such as the short #id also matches.
+    # given in full. With perl a prefix also matches, such as the 8 characters
+    # shown after # (without the #).
     case "${1:-}" in
         -h|--help|help) echo "usage: h-agent --log [agent-name]"; return 0 ;;
     esac

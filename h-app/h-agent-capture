@@ -7,8 +7,8 @@
 # Usage (from a hook):  h-agent-capture <agent-name> [<event-name>]
 #
 # Records the event, tool name, ids, cwd and shell command from the JSON payload
-# on stdin. Prompts and tool output are left out; the command is kept verbatim
-# and may contain secrets. Parsing needs perl with JSON::PP; without it the line
+# on stdin. Prompts and tool output are left out. The command is kept verbatim
+# and may contain secrets. Parsing needs perl with JSON::PP. Without it the line
 # has no payload fields. agy passes the event name as an argument because its
 # payload has none.
 
@@ -31,7 +31,7 @@ if [ "$agent" = agy ]; then
     esac
 fi
 
-# AGENT_CAPTURE=0 turns off logging, not the agy reply.
+# AGENT_CAPTURE=0 turns off logging. The agy reply above stays enabled.
 [ "${AGENT_CAPTURE:-1}" = 0 ] && exit 0
 
 # Optional caller-supplied label (e.g. a framework's per-agent instance name),

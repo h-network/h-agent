@@ -56,9 +56,10 @@ hap_seed_claude_onboarding() {
 hap_seed_claude_onboarding_scoped() {
     # hap_seed_claude_onboarding_scoped <dst_dir> <source_json> <trust_path>
     #
-    # Seed onboarding and, if <source_json> has an entry for <trust_path>,
-    # copy only that entry. Unset flags default to true; an explicit false
-    # (a refusal) is kept. An existing .claude.json is left alone.
+    # Seed onboarding. If <source_json> has an entry for <trust_path>, carry
+    # over only its hasTrustDialogAccepted and hasCompletedProjectOnboarding
+    # flags. An unset flag becomes true. An explicit false (a refusal) is kept.
+    # An existing .claude.json is left alone.
     local dst_dir=$1 source_json=$2 trust_path=$3
     [ -f "$dst_dir/.claude.json" ] && return 0
     command -v jq >/dev/null 2>&1 || {

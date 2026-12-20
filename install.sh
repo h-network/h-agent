@@ -263,7 +263,7 @@ seed_claude_state() {
     if command -v "$perl_bin" >/dev/null 2>&1 && perl_merge_into "$defaults" "$target"; then
         return
     fi
-    # Neither jq nor a working perl: add only the onboarding flag after the
+    # Neither jq nor a working perl. Add only the onboarding flag after the
     # first '{' so claude skips its first-run screen. Everything else, including
     # project trust, is left unchanged.
     if ! grep -q '"hasCompletedOnboarding"' "$target"; then
