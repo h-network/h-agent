@@ -1,0 +1,418 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+"""Native stream parsers for h-agent run --json and --stream.
+
+Each adapter names the native output options it needs (ARGS), wraps the
+prompt for the CLI's stdin (stdin), and turns decoded JSON lines into
+progress events. Adapter.result holds the native terminal outcome: status
+completed with response, failed with a fixed safe error, or cancelled, plus
+model, vendor_session_id and usage when the CLI reported them. Tool events
+carry only names and ids, never arguments or output. Native error text is
+never copied, because it can hold provider diagnostics.
+"""
+
+import copy
+import json
+
+METADATA = ("model", "vendor_session_id", "usage", "usage_is_incomplete")
+
+
+def _text(value):
+    return value if isinstance(value, str) and value else None
+
+
+def _error(code, message):
+    return {"status": "failed", "error": {"code": code, "message": message}}
+
+
+def _usage(source, result):
+    if "usage" not in result and isinstance(source.get("usage"), dict):
+        result["usage"] = copy.deepcopy(source["usage"])
+    if "usage_is_incomplete" not in result and isinstance(source.get("usage_is_incomplete"), bool):
+        result["usage_is_incomplete"] = source["usage_is_incomplete"]
+
+
+class Claude:
+    """claude -p --output-format stream-json."""
+
+    ARGS = ["--output-format", "stream-json", "--verbose", "--include-partial-messages"]
+    # Native result subtypes with a fixed message.
+    FAILURES = {
+        "error_max_turns": ("max_turns", "The run stopped at its turn limit."),
+        "error_max_budget_usd": ("budget_exceeded", "The run stopped at its budget limit."),
+        "error_during_execution": ("execution_error", "The run failed during execution."),
+    }
+
+    def __init__(self):
+        self.result = None
+        self._tools = {}
+        self._done = set()
+        self._session = None
+        self._model = None
+
+    @staticmethod
+    def stdin(prompt):
+        return prompt
+
+    def feed(self, event):
+        if self.result is not None:
+            return []
+        kind = event.get("type")
+        if kind == "result":
+            self._finish(event)
+            return []
+        # Subagent traffic is not this run's conversation.
+        if event.get("parent_tool_use_id") is not None:
+            return []
+        if kind == "system" and event.get("subtype") == "init":
+            self._session = _text(event.get("session_id")) or self._session
+            model = _text(event.get("model"))
+            if model and not model.startswith("<"):
+                self._model = model
+        elif kind == "stream_event":
+            inner = event.get("event")
+            delta = inner.get("delta") if isinstance(inner, dict) else None
+            if (inner.get("type") == "content_block_delta" and isinstance(delta, dict)
+                    and delta.get("type") == "text_delta" and _text(delta.get("text"))):
+                return [{"type": "assistant.delta", "text": delta["text"]}]
+        elif kind == "assistant":
+            return self._assistant(event)
+        elif kind == "user":
+            return self._user(event)
+        return []
+
+    def _assistant(self, event):
+        # An API failure arrives as a synthetic message holding provider
+        # text. The terminal result reports it instead.
+        if event.get("is_api_error_message") or event.get("error"):
+            return []
+        message = event.get("message")
+        blocks = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(blocks, list):
+            return []
+        out = []
+        for block in blocks:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "text" and _text(block.get("text")):
+                out.append({"type": "assistant.message", "text": block["text"]})
+            elif block.get("type") == "tool_use":
+                call_id, name = _text(block.get("id")), _text(block.get("name"))
+                if call_id and name:
+                    self._tools[call_id] = name
+                    out.append({"type": "tool.started", "tool": name, "call_id": call_id})
+        return out
+
+    def _user(self, event):
+        message = event.get("message")
+        blocks = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(blocks, list):
+            return []
+        out = []
+        for block in blocks:
+            if not isinstance(block, dict) or block.get("type") != "tool_result":
+                continue
+            call_id = _text(block.get("tool_use_id"))
+            if call_id and call_id not in self._done:
+                self._done.add(call_id)
+                done = {"type": "tool.completed", "call_id": call_id}
+                if call_id in self._tools:
+                    done["tool"] = self._tools[call_id]
+                # is_error alone does not separate a failure from a denial.
+                done["outcome"] = "success" if block.get("is_error") is False else "unknown"
+                out.append(done)
+        return out
+
+    def _finish(self, event):
+        subtype = event.get("subtype")
+        if event.get("is_error") is False and subtype == "success" and isinstance(event.get("result"), str):
+            result = {"status": "completed", "response": event["result"]}
+        else:
+            result = _error(*self.FAILURES.get(subtype, ("vendor_error", "The Claude run failed.")))
+        session = _text(event.get("session_id")) or self._session
+        if session:
+            result["vendor_session_id"] = session
+        if self._model:
+            result["model"] = self._model
+        _usage(event, result)
+        self.result = result
+
+
+class Codex:
+    """codex exec --json. The launcher places --json after exec."""
+
+    ARGS = ["--json"]
+    TOOLS = {
+        "command_execution": "exec_command",
+        "file_change": "apply_patch",
+        "mcp_tool_call": "mcp_tool_call",
+        "web_search": "web_search",
+        "collab_tool_call": "collab_tool_call",
+    }
+
+    def __init__(self):
+        self.result = None
+        self._meta = {}
+        self._answer = None
+        self._done = set()
+
+    @staticmethod
+    def stdin(prompt):
+        return prompt
+
+    def feed(self, event):
+        kind = event.get("type")
+        if self.result is not None:
+            # A stream error may be followed by turn.failed with usage.
+            if kind == "turn.failed" and self.result["status"] == "failed":
+                _usage(event, self.result)
+            return []
+        if kind in ("item.started", "item.completed"):
+            return self._item(kind, event.get("item"))
+        if kind == "thread.started":
+            if _text(event.get("thread_id")):
+                self._meta["vendor_session_id"] = event["thread_id"]
+            return []
+        if _text(event.get("model")):
+            self._meta["model"] = event["model"]
+        if kind == "turn.completed" and self._answer is not None:
+            result = {"status": "completed", "response": self._answer}
+        elif kind in ("turn.cancelled", "turn.canceled"):
+            result = {"status": "cancelled"}
+        elif kind in ("turn.completed", "turn.failed", "error"):
+            result = _error("vendor_error", "Codex failed to complete the turn.")
+        else:
+            return []
+        result.update(self._meta)
+        _usage(event, result)
+        self.result = result
+        return []
+
+    @staticmethod
+    def _outcome(item):
+        status = item.get("status")
+        if status == "failed":
+            return "failed"
+        if status == "declined":
+            return "denied"
+        if status != "completed":
+            return "unknown"
+        if item.get("type") == "command_execution":
+            code = item.get("exit_code")
+            return "unknown" if type(code) is not int else "success" if code == 0 else "failed"
+        if item.get("type") == "mcp_tool_call":
+            res = item.get("result")
+            flagged = isinstance(res, dict) and (res.get("isError") is True or res.get("is_error") is True)
+            return "failed" if flagged or item.get("error") is not None else "success"
+        return "success"
+
+    def _item(self, kind, item):
+        if not isinstance(item, dict):
+            return []
+        name, call_id = item.get("type"), _text(item.get("id"))
+        if name == "agent_message" and kind == "item.completed" and isinstance(item.get("text"), str):
+            self._answer = item["text"]
+            return [{"type": "assistant.message", "text": item["text"]}] if item["text"] else []
+        # Codex also emits nonfatal warning items with type "error".
+        if name not in self.TOOLS or not call_id:
+            return []
+        if kind == "item.started":
+            return [{"type": "tool.started", "tool": self.TOOLS[name], "call_id": call_id}]
+        if call_id in self._done:
+            return []
+        self._done.add(call_id)
+        return [{"type": "tool.completed", "tool": self.TOOLS[name], "call_id": call_id,
+                 "outcome": self._outcome(item)}]
+
+
+class Grok:
+    """grok --output-format streaming-json --prompt-file /dev/stdin."""
+
+    ARGS = ["--output-format", "streaming-json"]
+    LIMITS = ("max_tokens", "max_turn_requests")
+
+    def __init__(self):
+        self.result = None
+        self._segment = ""     # response text in progress
+        self._candidate = ""   # last closed response not followed by a tool
+        self._tools = {}       # call_id -> [name or None, completed]
+
+    @staticmethod
+    def stdin(prompt):
+        return prompt
+
+    def feed(self, event):
+        kind = event.get("type")
+        if self.result is not None:
+            # A failed run may still receive the native end line with usage.
+            if kind == "end" and self.result["status"] == "failed":
+                self._enrich(event)
+            return []
+        if kind == "text" and _text(event.get("data")):
+            self._segment += event["data"]
+            return [{"type": "assistant.delta", "text": event["data"]}]
+        if kind == "usage" and self._segment:
+            self._candidate, self._segment = self._segment, ""
+        elif kind in ("tool_call", "tool_call_update"):
+            return self._tool(kind, event)
+        elif kind == "end":
+            return self._end(event)
+        elif kind == "error":
+            self.result = _error("vendor_error", "Grok reported an error.")
+        return []
+
+    @staticmethod
+    def _outcome(event):
+        if event.get("status") == "failed":
+            return "failed"
+        raw = event.get("rawOutput")
+        if not isinstance(raw, dict):
+            return "unknown"
+        code = raw.get("exit_code")
+        if raw.get("timed_out") is True or raw.get("signal") is not None or (type(code) is int and code):
+            return "failed"
+        return "success" if type(code) is int and raw.get("timed_out") is False else "unknown"
+
+    def _tool(self, kind, event):
+        call_id = _text(event.get("toolCallId"))
+        if not call_id:
+            return []
+        out = []
+        entry = self._tools.get(call_id)
+        if entry is None:
+            if kind == "tool_call_update":
+                return []
+            # Text before a tool call is commentary, not the answer.
+            self._segment = self._candidate = ""
+            entry = self._tools[call_id] = [_text(event.get("toolName")), False]
+            out.append(self._event("tool.started", call_id, entry[0]))
+        elif entry[0] is None:
+            entry[0] = _text(event.get("toolName"))
+        if event.get("status") in ("completed", "failed") and not entry[1]:
+            entry[1] = True
+            out.append(self._event("tool.completed", call_id, entry[0], self._outcome(event)))
+        return out
+
+    @staticmethod
+    def _event(kind, call_id, name, outcome=None):
+        out = {"type": kind, "call_id": call_id}
+        if name:
+            out["tool"] = name
+        if outcome:
+            out["outcome"] = outcome
+        return out
+
+    def _end(self, event):
+        reason = event.get("stopReason")
+        if reason == "end_turn":
+            self.result = {"status": "completed", "response": self._segment or self._candidate}
+        elif reason == "cancelled":
+            self.result = {"status": "cancelled"}
+        elif reason == "refusal":
+            self.result = _error("refused", "Grok declined to answer.")
+        elif reason in self.LIMITS:
+            self.result = _error("limit_reached", "Grok reached a usage or turn limit.")
+        else:
+            self.result = _error("vendor_error", "Grok ended without a usable result.")
+        self._enrich(event)
+        if self.result["status"] == "completed" and self.result["response"]:
+            return [{"type": "assistant.message", "text": self.result["response"]}]
+        return []
+
+    def _enrich(self, event):
+        if "vendor_session_id" not in self.result and _text(event.get("sessionId")):
+            self.result["vendor_session_id"] = event["sessionId"]
+        models = event.get("modelUsage")
+        if "model" not in self.result and isinstance(models, dict) and len(models) == 1:
+            (name,) = models
+            if _text(name):
+                self.result["model"] = name
+        _usage(event, self.result)
+
+
+class Agy:
+    """agy --input-format stream-json --output-format stream-json."""
+
+    ARGS = ["--input-format", "stream-json", "--output-format", "stream-json"]
+    ACTIVE = frozenset({"ACTIVE", "RUNNING", "IN_PROGRESS", "PENDING", "STARTED"})
+    DONE = frozenset({"DONE", "COMPLETED", "ERROR", "FAILED", "CANCELED", "CANCELLED"})
+
+    def __init__(self):
+        self.result = None
+        self._session = None
+        self._model = None
+        self._started = set()
+        self._done = set()
+
+    @staticmethod
+    def stdin(prompt):
+        # One NDJSON user message is one turn.
+        return json.dumps({"event": "user", "message": {"content": prompt}},
+                          ensure_ascii=False, separators=(",", ":")) + "\n"
+
+    def feed(self, event):
+        if self.result is not None:
+            return []
+        self._session = _text(event.get("conversation_id")) or self._session
+        kind = event.get("event")
+        if kind == "init" and isinstance(event.get("init"), dict):
+            init = event["init"]
+            self._session = _text(init.get("conversation_id")) or self._session
+            self._model = _text(init.get("model")) or self._model
+        elif kind == "step_update" and isinstance(event.get("step_update"), dict):
+            return self._step(event["step_update"])
+        elif kind == "result":
+            self._finish(event.get("result"))
+        return []
+
+    def _step(self, step):
+        self._session = _text(step.get("conversation_id")) or self._session
+        if step.get("step_type") == "agent_response":
+            text = _text(step.get("text_delta"))
+            return [{"type": "assistant.delta", "text": text}] if text else []
+        if step.get("step_type") != "tool":
+            return []
+        info = step.get("tool_info") if isinstance(step.get("tool_info"), dict) else {}
+        name = _text(step.get("tool_name")) or _text(info.get("name"))
+        if not name:
+            return []
+        call_id = _text(step.get("call_id")) or _text(info.get("call_id"))
+        index = step.get("step_index")
+        if not call_id and type(index) in (int, str) and index != "":
+            call_id = f"step-{index}"
+        state = step.get("state").strip().upper() if isinstance(step.get("state"), str) else ""
+        base = {"tool": name, **({"call_id": call_id} if call_id else {})}
+        out = []
+        if state in self.ACTIVE or state in self.DONE:
+            if call_id is None or call_id not in self._started:
+                self._started.add(call_id)
+                out.append({"type": "tool.started", **base})
+        if state in self.DONE and (call_id is None or call_id not in self._done):
+            self._done.add(call_id)
+            # DONE looks the same for success, failure and a tool that never
+            # ran. Only an explicit failure state counts.
+            out.append({"type": "tool.completed", **base,
+                        "outcome": "failed" if state in ("ERROR", "FAILED") else "unknown"})
+        return out
+
+    def _finish(self, payload):
+        if not isinstance(payload, dict):
+            self.result = _error("invalid_vendor_output", "agy reported a malformed result.")
+            return
+        status = payload.get("status").strip().upper() if isinstance(payload.get("status"), str) else ""
+        if status == "SUCCESS" and isinstance(payload.get("response"), str):
+            result = {"status": "completed", "response": payload["response"]}
+        elif status in ("CANCELED", "CANCELLED", "INTERRUPTED"):
+            result = {"status": "cancelled"}
+        else:
+            result = _error("vendor_error", "agy run failed.")
+        session = _text(payload.get("conversation_id")) or self._session
+        if session:
+            result["vendor_session_id"] = session
+        model = _text(payload.get("model")) or self._model
+        if model:
+            result["model"] = model
+        _usage(payload, result)
+        self.result = result
+
+
+ADAPTERS = {"claude": Claude, "codex": Codex, "grok": Grok, "agy": Agy}

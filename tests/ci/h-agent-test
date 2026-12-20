@@ -416,9 +416,9 @@ for cli in claude agy codex grok; do
     [ "$(od -c "$tmp/got")" = "$(printf '%s' "$exact" | od -c)" ] || fail "$cli run stdin changed"
 done
 # Codex takes approval before exec and exec's own options after it.
-output=$("$root/h-agent" run codex -a on-request --json -m m1 hello </dev/null)
+output=$("$root/h-agent" run codex -a on-request -o last.txt -m m1 hello </dev/null)
 args=$(grep '^ARG=' <<<"$output" | tr '\n' ' ')
-assert_has_sub "$args" 'ARG=-a ARG=on-request ARG=exec ARG=--json ARG=-m ARG=m1 ARG=- '
+assert_has_sub "$args" 'ARG=-a ARG=on-request ARG=exec ARG=-o ARG=last.txt ARG=-m ARG=m1 ARG=- '
 assert_lacks "$output" 'ARG=--dangerously-bypass-approvals-and-sandbox'
 # A run variable inherited from the environment does not select run mode.
 assert_has "$(run=1 "$root/h-agent" codex --version)" 'ARG=--version'
@@ -432,6 +432,11 @@ for args in '' 'claude' 'nope hello'; do
     "$root/h-agent" run $args </dev/null >/dev/null 2>&1 && fail "run accepted: $args" || [ $? = 2 ] || fail "run usage status: $args"
 done
 assert_has_sub "$("$root/h-agent" run --help)" 'usage: h-agent run'
+# Without a CLI, run uses AGENT_CLI, then claude; a lone argument is the prompt.
+output=$(FAKE_READ_STDIN=1 "$root/h-agent" run 'just this')
+assert_has "$output" 'STDIN=just this'
+assert_has "$output" 'ARG=-p'
+assert_has "$(FAKE_READ_STDIN=1 AGENT_CLI=grok "$root/h-agent" run --model m1 hi)" 'ARG=--prompt-file'
 
 # --help shows the banner.
 assert_has_sub "$("$root/h-agent" --help 2>&1)" 'h-network/h-agent'

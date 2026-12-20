@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+# h-agent run --json/--stream, JSON input and sessions against fake CLIs
+# that replay native stream lines.
+set -euo pipefail
+
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../../h-app" && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+for cli in claude agy codex grok; do
+    cat >"$tmp/$cli" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"$FAKE_DIR/argv"
+cat >"$FAKE_DIR/stdin"
+[ -z "${FAKE_SLEEP:-}" ] || sleep "$FAKE_SLEEP"
+[ -z "${FAKE_STREAM:-}" ] || cat "$FAKE_STREAM"
+exit "${FAKE_STATUS:-0}"
+EOF
+    chmod +x "$tmp/$cli"
+done
+mkdir -p "$tmp/home" "$tmp/out"
+export PATH="$tmp:$PATH" HOME="$tmp/home" FAKE_DIR="$tmp/out" AGENT_MCP=0 AGENT_CAPTURE=0
+unset AGENT_CLI AGENT_EFFORT AGENT_LAUNCH_PROFILE XDG_CONFIG_HOME AGENT_PROVIDER_URL AGENT_NAME
+
+fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
+# check JSON PYTHON-EXPRESSION: evaluates with the parsed value bound to r.
+check() {
+    python3 -c 'import json,sys; r=json.loads(sys.argv[1]); sys.exit(0 if eval(sys.argv[2]) else 1)' \
+        "$1" "$2" || fail "$2 in: $1"
+}
+stream() { cat >"$tmp/$1.jsonl"; }
+
+stream claude <<'EOF'
+{"type":"system","subtype":"init","session_id":"s-claude","model":"claude-test","tools":["Bash"]}
+{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hel"}},"parent_tool_use_id":null}
+{"type":"assistant","message":{"model":"claude-test","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"echo SECRET"}}]},"parent_tool_use_id":null}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"SECRET","is_error":false}]},"parent_tool_use_id":null}
+{"type":"assistant","message":{"model":"claude-test","content":[{"type":"text","text":"Hello"}]},"parent_tool_use_id":null}
+{"type":"result","subtype":"success","is_error":false,"result":"Hello","session_id":"s-claude","usage":{"input_tokens":3,"output_tokens":1}}
+EOF
+stream codex <<'EOF'
+{"type":"thread.started","thread_id":"thread-1"}
+{"type":"turn.started"}
+{"type":"item.started","item":{"id":"c1","type":"command_execution","command":"echo SECRET","status":"in_progress"}}
+{"type":"item.completed","item":{"id":"c1","type":"command_execution","command":"echo SECRET","aggregated_output":"SECRET","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"m1","type":"agent_message","text":"Hello"}}
+{"type":"turn.completed","usage":{"input_tokens":11,"output_tokens":2}}
+EOF
+stream grok <<'EOF'
+{"type":"text","data":"Let me check."}
+{"type":"tool_call","toolCallId":"g1","toolName":"run_terminal_cmd","status":"in_progress","rawInput":{"command":"echo SECRET"}}
+{"type":"tool_call_update","toolCallId":"g1","status":"completed","rawOutput":{"stdout":"SECRET","exit_code":0,"signal":null,"timed_out":false}}
+{"type":"text","data":"Hello"}
+{"type":"end","stopReason":"end_turn","sessionId":"s-grok","usage":{"input_tokens":5}}
+EOF
+stream agy <<'EOF'
+{"event":"init","conversation_id":"c-agy","init":{"model":"gemini-test"}}
+{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"parameters":{"CommandLine":"echo SECRET"}}}}
+{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"agent_response","text_delta":"Hello"}}
+{"event":"result","result":{"conversation_id":"c-agy","status":"SUCCESS","response":"Hello","usage":{"total_tokens":4}}}
+EOF
+
+# One JSON result per CLI, with the native output options in place.
+for cli in claude agy codex grok; do
+    out=$(FAKE_STREAM="$tmp/$cli.jsonl" "$root/h-agent" run "$cli" --json -- '-p literal')
+    check "$out" "r['status'] == 'completed' and r['response'] == 'Hello' and r['provider'] == '$cli'"
+    check "$out" "len(r['run_id']) == 32 and type(r['duration_ms']) is int and 'error' not in r"
+    check "$out" "'sequence' not in r and 'type' not in r and None not in r.values()"
+    case "$cli" in
+        claude) { grep -qx -- '-p' "$tmp/out/argv" && grep -qx stream-json "$tmp/out/argv"; } ||
+                    fail 'claude stream options' ;;
+        codex) [ "$(grep -nx exec "$tmp/out/argv" | cut -d: -f1)" -lt "$(grep -nx -- --json "$tmp/out/argv" | cut -d: -f1)" ] ||
+                    fail 'codex --json before exec' ;;
+        grok) { grep -qx streaming-json "$tmp/out/argv" && [ "$(tail -n 1 "$tmp/out/argv")" = /dev/stdin ]; } ||
+                    fail 'grok stream options' ;;
+        agy) check "$(cat "$tmp/out/stdin")" "r == {'event': 'user', 'message': {'content': '-p literal'}}" ;;
+    esac
+    [ "$cli" = agy ] || [ "$(cat "$tmp/out/stdin")" = '-p literal' ] || fail "$cli prompt changed"
+done
+
+# Stream records are ordered and carry no tool payload.
+out=$(FAKE_STREAM="$tmp/grok.jsonl" "$root/h-agent" run grok --stream hello)
+python3 - "$out" <<'EOF' || fail "grok stream: $out"
+import json, sys
+records = [json.loads(line) for line in sys.argv[1].splitlines()]
+assert [r["sequence"] for r in records] == list(range(1, len(records) + 1))
+assert {r["run_id"] for r in records} == {records[0]["run_id"]}
+assert all(r["provider"] == "grok" for r in records)
+kinds = [r["type"] for r in records]
+assert kinds[0] == "run.started" and kinds[-1] == "run.completed" and kinds.count("run.completed") == 1
+assert "tool.started" in kinds and {"type": "tool.completed", "outcome": "success"}.items() <= records[kinds.index("tool.completed")].items()
+assert records[-1]["response"] == "Hello" and records[-1]["vendor_session_id"] == "s-grok"
+assert "SECRET" not in sys.argv[1]
+EOF
+
+# Failures keep native metadata, drop drafts and native error text.
+stream grokfail <<'EOF'
+{"type":"text","data":"draft"}
+{"type":"error","message":"token xai-SECRET rejected"}
+EOF
+status=0; out=$(FAKE_STREAM="$tmp/grokfail.jsonl" FAKE_STATUS=1 "$root/h-agent" run grok --json hi) || status=$?
+[ "$status" = 1 ] || fail "failed run exit $status"
+check "$out" "r['status'] == 'failed' and r['error']['code'] == 'vendor_error' and r['error']['exit_code'] == 1 and 'response' not in r"
+case "$out" in *SECRET*|*draft*) fail 'native failure text leaked' ;; esac
+status=0; out=$("$root/h-agent" run codex --json hi) || status=$?
+[ "$status" = 1 ] || fail "no result exit $status"
+check "$out" "r['error']['code'] == 'invalid_vendor_output'"
+status=0; out=$(FAKE_STATUS=3 "$root/h-agent" run codex --json hi) || status=$?
+check "$out" "r['error'] == {'code': 'vendor_failed', 'message': 'The CLI exited unsuccessfully.', 'exit_code': 3}"
+mkdir "$tmp/py" && ln -s "$(command -v python3)" "$tmp/py/python3"
+status=0; out=$(PATH="$tmp/py:/usr/bin:/bin" "$root/h-agent" run grok --json hi 2>/dev/null) || status=$?
+[ "$status" = 127 ] || fail "missing CLI exit $status"
+check "$out" "r['error']['code'] == 'missing_vendor'"
+
+# Invalid requests stop before the CLI starts and print nothing on stdout.
+rm -f "$tmp/out/argv"
+for args in '--json --stream hi' '--input-format json hi' '--input-format yaml -' \
+    '--json --output-format text hi' '--json --history-turns x hi' '--session ../x hi' \
+    '--json --session hi' 'nope --json hi'; do
+    status=0
+    # shellcheck disable=SC2086
+    out=$("$root/h-agent" run $args </dev/null 2>/dev/null) || status=$?
+    { [ "$status" = 2 ] && [ -z "$out" ]; } || fail "run $args: exit $status, stdout '$out'"
+done
+status=0; out=$("$root/h-agent" run codex --json '  ' 2>/dev/null) || status=$?
+[ "$status" = 2 ] || fail 'blank prompt accepted'
+[ ! -e "$tmp/out/argv" ] || fail 'an invalid request started the CLI'
+# The last argument is always the prompt, even when it looks like an option.
+FAKE_STREAM="$tmp/codex.jsonl" "$root/h-agent" run codex --json --session >/dev/null
+[ "$(cat "$tmp/out/stdin")" = --session ] || fail 'an option consumed the prompt'
+
+# Without a CLI, run uses AGENT_CLI, then claude. --effort is the launcher's.
+out=$(AGENT_CLI=grok FAKE_STREAM="$tmp/grok.jsonl" "$root/h-agent" run --json --effort low hi)
+check "$out" "r['provider'] == 'grok'"
+{ grep -qx -- --reasoning-effort "$tmp/out/argv" && grep -qx low "$tmp/out/argv"; } || fail 'grok effort'
+FAKE_STREAM="$tmp/codex.jsonl" "$root/h-agent" run codex --effort=medium --json hi >/dev/null
+grep -qx 'model_reasoning_effort="medium"' "$tmp/out/argv" || fail 'codex effort'
+[ "$(FAKE_STREAM="$tmp/claude.jsonl" "$root/h-agent" run --session plain hello)" = Hello ] || fail 'default CLI'
+
+# A session recalls completed exchanges and stores only successes.
+FAKE_STREAM="$tmp/codex.jsonl" "$root/h-agent" run codex --session s1 --json 'first question' >/dev/null
+FAKE_STREAM="$tmp/grokfail.jsonl" "$root/h-agent" run grok --session s1 --json 'lost question' >/dev/null || true
+out=$(FAKE_STREAM="$tmp/grok.jsonl" "$root/h-agent" run grok --session s1 --json 'second question')
+check "$out" "r['history_turns_included'] == 1 and r['history_truncated'] is False"
+grep -q 'first question' "$tmp/out/stdin" || fail 'session history not sent'
+! grep -q 'lost question' "$tmp/out/stdin" || fail 'failed run was stored'
+[ "$(wc -l <"$HOME/.h-agent/sessions/s1.jsonl")" = 2 ] || fail 'session rows'
+
+# External history arrives as JSON on stdin.
+out=$(FAKE_STREAM="$tmp/claude.jsonl" "$root/h-agent" run claude --input-format json --stream - \
+    <<<'{"prompt":"now","history":[{"role":"user","content":"before"},{"role":"assistant","content":"answer"}]}')
+check "$(tail -n 1 <<<"$out")" "r['type'] == 'run.completed' and r['history_turns_included'] == 1"
+{ grep -q before "$tmp/out/stdin" && grep -q now "$tmp/out/stdin"; } || fail 'external history'
+
+# A completed answer that cannot be stored fails without a response.
+stream blank <<'EOF'
+{"type":"text","data":"  "}
+{"type":"end","stopReason":"end_turn"}
+EOF
+status=0; out=$(FAKE_STREAM="$tmp/blank.jsonl" "$root/h-agent" run grok --session s2 --json hi) || status=$?
+[ "$status" = 1 ] || fail "storage failure exit $status"
+check "$out" "r['status'] == 'failed' and r['error']['code'] == 'storage_failed' and 'response' not in r"
+
+# Cancelling stops the CLI and stores nothing.
+FAKE_SLEEP=5 FAKE_STREAM="$tmp/codex.jsonl" "$root/h-agent" run codex --session s3 --stream hi \
+    >"$tmp/cancel.out" &
+pid=$!
+for _ in $(seq 50); do [ -s "$tmp/cancel.out" ] && break; sleep 0.1; done
+kill -TERM "$pid"
+status=0; wait "$pid" || status=$?
+[ "$status" = 130 ] || fail "cancel exit $status"
+check "$(tail -n 1 "$tmp/cancel.out")" "r['type'] == 'run.cancelled' and 'response' not in r"
+[ ! -e "$HOME/.h-agent/sessions/s3.jsonl" ] || fail 'cancelled run was stored'
+
+# Cancelling while another run holds the session never starts the CLI.
+rm -f "$tmp/out/argv"
+python3 -c 'import fcntl,os,sys,time; fd=os.open(sys.argv[1], os.O_RDWR); fcntl.flock(fd, fcntl.LOCK_EX); time.sleep(3)' \
+    "$HOME/.h-agent/sessions/.s1.lock" &
+holder=$!
+sleep 0.5
+FAKE_STREAM="$tmp/codex.jsonl" "$root/h-agent" run codex --session s1 --json hi >"$tmp/queued.out" &
+pid=$!
+sleep 0.5
+kill -TERM "$pid"
+status=0; wait "$pid" || status=$?
+wait "$holder"
+[ "$status" = 130 ] || fail "queued cancel exit $status"
+check "$(cat "$tmp/queued.out")" "r['status'] == 'cancelled'"
+[ ! -e "$tmp/out/argv" ] || fail 'a cancelled queued run started the CLI'
+[ "$(wc -l <"$HOME/.h-agent/sessions/s1.jsonl")" = 2 ] || fail 'queued run stored'
+
+printf 'ok - run output behavior\n'

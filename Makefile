@@ -34,6 +34,7 @@ test:
 	./tests/ci/probe-provider-test
 	./tests/ci/install-test
 	./tests/ci/profile-test
+	./tests/ci/run-output-test
 	python3 -I -B tests/ci/context_test.py
 
 test-offline:

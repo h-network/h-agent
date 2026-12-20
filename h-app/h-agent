@@ -17,7 +17,7 @@ usage() {
   h-network/h-agent // unattended launcher for claude · codex · agy · grok
 
 usage: h-agent [claude|agy|codex|grok] [args...]
-       h-agent run <claude|agy|codex|grok> [native options] <prompt|->
+       h-agent run [claude|agy|codex|grok] [run options] [native options] <prompt|->
        h-agent fork [claude|codex|grok] [session-id]
        h-agent mcp <add|list|remove> ...      (h-agent's MCP registry)
        h-agent [claude|agy|codex|grok] mcp ... (that CLI's own mcp command)
@@ -30,6 +30,15 @@ usage: h-agent [claude|agy|codex|grok] [args...]
   codex    --dangerously-bypass-approvals-and-sandbox
   grok     Grok Build, --always-approve and --reasoning-effort
            h-agent grok -p "Summarize this repo" --output-format streaming-json
+  run      one answer with the same launch preferences, then exit. The last
+           argument is the prompt; - reads it from stdin. Run options:
+             --json | --stream    one JSON result | JSON Lines events
+             --input-format json  read {"prompt", "history"} from stdin
+             --session NAME       keep a local conversation (--history-turns,
+                                  --history-bytes, --history-age limit recall)
+             --effort LEVEL       reasoning effort for this run
+           All but --effort need python3 3.8+. Use 'h-agent <cli> ...' for
+           the CLI's own output formats.
   fork     fork a session into a new one, leaving the original untouched;
            with a session id forks that one, otherwise the most recent
   mcp      register MCP servers once; every launch injects them into
@@ -562,21 +571,65 @@ if [ "${1:-}" = fork ]; then
 elif [ "${1:-}" = run ]; then
     # One answer with the interactive launch preferences. The last argument
     # is the prompt, kept away from option parsing and the shell; - reads it
-    # from stdin. Everything between the CLI and the prompt is native options.
+    # from stdin. h-agent's own options come first, the rest are native.
     shift
+    run_usage='usage: h-agent run [claude|agy|codex|grok] [--json|--stream] [--input-format text|json]
+                 [--session NAME] [--history-turns N] [--history-bytes SIZE]
+                 [--history-age AGE] [--effort LEVEL] [native options] <prompt|->'
+    native_run=0
+    # h_agent_run.py starts the CLI this way: no h-agent options, all native.
+    if [ "${1:-}" = --native-run ]; then native_run=1; shift; fi
     case "${1:-}" in
         claude|agy|codex|grok) cli="$1"; shift ;;
-        -h|--help|help) echo 'usage: h-agent run <claude|agy|codex|grok> [native options] <prompt|->'; exit 0 ;;
-        "") echo 'usage: h-agent run <claude|agy|codex|grok> [native options] <prompt|->' >&2; exit 2 ;;
-        *) echo "error: unknown agent CLI '$1' (expected claude, agy, codex or grok)" >&2; exit 2 ;;
+        -h|--help|help) echo "$run_usage"; exit 0 ;;
+        "") echo "$run_usage" >&2; exit 2 ;;
+        -*) ;;
+        *)
+            if [ "$#" -gt 1 ]; then
+                echo "error: unknown agent CLI '$1' (expected claude, agy, codex or grok)" >&2
+                exit 2
+            fi ;;
     esac
     if [ "$#" -eq 0 ]; then
-        echo 'usage: h-agent run <claude|agy|codex|grok> [native options] <prompt|->' >&2
+        echo "$run_usage" >&2
         exit 2
     fi
     run_prompt=${!#}
     set -- "${@:1:$#-1}"
     run=1
+    run_options=() run_native=()
+    while [ "$native_run" = 0 ] && [ "$#" -gt 0 ]; do
+        case "$1" in
+            --) run_native+=("$@"); break ;;
+            --json|--stream) run_options+=("$1") ;;
+            --input-format=*|--session=*|--history-turns=*|--history-bytes=*|--history-age=*)
+                run_options+=("$1") ;;
+            --effort=*) AGENT_EFFORT=${1#*=} ;;
+            --input-format|--session|--history-turns|--history-bytes|--history-age|--effort)
+                if [ "$#" -lt 2 ]; then
+                    echo "error: $1 needs a value before the prompt" >&2
+                    exit 2
+                fi
+                if [ "$1" = --effort ]; then AGENT_EFFORT=$2; else run_options+=("$1=$2"); fi
+                shift ;;
+            *) run_native+=("$1") ;;
+        esac
+        shift
+    done
+    [ "$native_run" = 1 ] || set -- ${run_native[@]+"${run_native[@]}"}
+    if [ "${#run_options[@]}" -gt 0 ]; then
+        # Normalized output, JSON input and sessions run in Python, which
+        # starts the CLI through this launcher again with --native-run.
+        if ! command -v python3 >/dev/null 2>&1; then
+            echo "error: python3 is required for h-agent run ${run_options[0]%%=*}" >&2
+            exit 127
+        fi
+        [ -z "${AGENT_EFFORT+x}" ] || export AGENT_EFFORT
+        run_dir=${BASH_SOURCE[0]%/*}
+        [ "$run_dir" != "${BASH_SOURCE[0]}" ] || run_dir=.
+        exec python3 -I "$run_dir/h_agent_run.py" "${BASH_SOURCE[0]}" "$cli" "${run_options[@]}" -- \
+            "$@" "$run_prompt"
+    fi
 else
     case "${1:-}" in
         claude|agy|codex|grok) cli="$1"; shift ;;
