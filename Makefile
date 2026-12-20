@@ -23,12 +23,12 @@ uninstall:
 	rm -f "$(DESTDIR)$(bindir)/h-agent-capture"
 
 test:
-	./h-app/test/ci/h-agent-test
-	./h-app/test/ci/grok-test
-	./h-app/test/ci/h-agent-capture-test
-	./h-app/test/ci/probe-provider-test
-	./h-app/test/ci/install-test
-	./h-app/test/ci/profile-test
+	./tests/ci/h-agent-test
+	./tests/ci/grok-test
+	./tests/ci/h-agent-capture-test
+	./tests/ci/probe-provider-test
+	./tests/ci/install-test
+	./tests/ci/profile-test
 
 test-offline:
-	./h-app/test/offline/lab-test
+	./tests/offline/lab-test

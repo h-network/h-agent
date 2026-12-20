@@ -330,14 +330,15 @@ splitting `HOME` entirely rather than pointing an env var elsewhere.
 ## Develop
 
 Run `make test` from the repository root for the fast regression suite in
-`h-app/test/ci/`. It uses Bash, Make, GNU coreutils, curl, jq, Perl with
+`tests/ci/`. It uses Bash, Make, GNU coreutils, curl, jq, Perl with
 `JSON::PP`, and Python 3 for a local HTTP server. No vendor downloads or
 credentials are needed. [GitHub Actions](.github/workflows/ci.yml) runs
 the same command and checks the launcher and CI scripts with ShellCheck.
 
 Run `make test-offline` only in a disposable lab environment. The name
-“offline” means the script `h-app/test/offline/lab-test` runs outside CI.
-It downloads and runs real vendor installers by default. To use
+“offline” means the script `tests/offline/lab-test` runs outside CI.
+The lab exercises real MCP integrations, hooks, and profiles. It downloads
+and runs vendor installers by default. To use
 preinstalled CLI binaries on `PATH`, set `H_AGENT_INSTALL_CLIS=0`.
 
 The lab runs the real Claude CLI against an Anthropic-compatible lab endpoint
