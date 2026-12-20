@@ -13,6 +13,13 @@ for cli in claude agy codex grok; do
 printf '%s\n' "$@" >"$FAKE_DIR/argv"
 cat >"$FAKE_DIR/stdin"
 [ -z "${FAKE_SLEEP:-}" ] || sleep "$FAKE_SLEEP"
+if [ -n "${FAKE_IGNORE_TERM:-}" ]; then
+    # A CLI that ignores SIGTERM, holding stdout open or not.
+    trap '' TERM
+    [ "$FAKE_IGNORE_TERM" != closed ] || exec >&-
+    echo "$$" >"$FAKE_DIR/stubborn"
+    exec sleep 30
+fi
 [ -z "${FAKE_STREAM:-}" ] || cat "$FAKE_STREAM"
 exit "${FAKE_STATUS:-0}"
 EOF
@@ -129,6 +136,18 @@ status=0; out=$("$root/h-agent" run codex --json '  ' 2>/dev/null) || status=$?
 FAKE_STREAM="$tmp/codex.jsonl" "$root/h-agent" run codex --json --session >/dev/null
 [ "$(cat "$tmp/out/stdin")" = --session ] || fail 'an option consumed the prompt'
 
+# An unsupported AGENT_CLI stops run before anything starts; a named CLI wins.
+for args in '--json hi' '--stream hi' 'hi'; do
+    status=0
+    # shellcheck disable=SC2086
+    out=$(AGENT_CLI=badqa "$root/h-agent" run $args 2>"$tmp/err") || status=$?
+    { [ "$status" = 2 ] && [ -z "$out" ] && grep -q badqa "$tmp/err"; } || fail "AGENT_CLI=badqa run $args: $status"
+done
+out=$(AGENT_CLI=badqa FAKE_STREAM="$tmp/grok.jsonl" "$root/h-agent" run grok --json hi)
+check "$out" "r['status'] == 'completed'"
+status=0; AGENT_CLI=badqa "$root/h-agent" --version >/dev/null 2>&1 || status=$?
+[ "$status" = 127 ] || fail "AGENT_CLI=badqa outside run: $status"
+
 # Without a CLI, run uses AGENT_CLI, then claude. --effort is the launcher's.
 out=$(AGENT_CLI=grok FAKE_STREAM="$tmp/grok.jsonl" "$root/h-agent" run --json --effort low hi)
 check "$out" "r['provider'] == 'grok'"
@@ -171,6 +190,26 @@ status=0; wait "$pid" || status=$?
 [ "$status" = 130 ] || fail "cancel exit $status"
 check "$(tail -n 1 "$tmp/cancel.out")" "r['type'] == 'run.cancelled' and 'response' not in r"
 [ ! -e "$HOME/.h-agent/sessions/s3.jsonl" ] || fail 'cancelled run was stored'
+
+# A CLI that ignores SIGTERM is killed after a bounded grace period, whether
+# or not it still holds stdout, and the session stays free and unchanged.
+for mode in open closed; do
+    rm -f "$tmp/out/stubborn"
+    FAKE_IGNORE_TERM=$mode "$root/h-agent" run codex --session s4 --stream hi >"$tmp/stubborn.out" &
+    pid=$!
+    for _ in $(seq 50); do [ -s "$tmp/out/stubborn" ] && break; sleep 0.1; done
+    started=$SECONDS
+    kill -TERM "$pid"
+    status=0; wait "$pid" || status=$?
+    [ "$status" = 130 ] || fail "$mode stubborn CLI exit $status"
+    [ $((SECONDS - started)) -le 6 ] || fail "$mode stubborn CLI took $((SECONDS - started))s"
+    [ "$(grep -c '"type":"run\.' "$tmp/stubborn.out")" = 2 ] || fail "$mode stubborn terminal"
+    check "$(tail -n 1 "$tmp/stubborn.out")" "r['type'] == 'run.cancelled'"
+    ! kill -0 "$(cat "$tmp/out/stubborn")" 2>/dev/null || fail "$mode stubborn CLI left running"
+done
+[ ! -e "$HOME/.h-agent/sessions/s4.jsonl" ] || fail 'stubborn run was stored'
+FAKE_STREAM="$tmp/codex.jsonl" timeout 5 "$root/h-agent" run codex --session s4 --json hi >/dev/null ||
+    fail 'session lock not released'
 
 # Cancelling while another run holds the session never starts the CLI.
 rm -f "$tmp/out/argv"

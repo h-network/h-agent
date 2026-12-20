@@ -164,7 +164,8 @@ any account and home directory:
 ### Headless runs
 
 Use `h-agent run [claude|codex|agy|grok] [options] <prompt|->` for one
-headless task. Omit the CLI to use `AGENT_CLI` (default `claude`). Put the
+headless task. Omit the CLI to use `AGENT_CLI` (default `claude`); an unsupported
+`AGENT_CLI` is rejected with status 2. Put the
 prompt last, quoted as one argument, or use `-` to read stdin through EOF.
 
 ```sh
@@ -216,7 +217,9 @@ its options with a vendor output-format flag.
 
 Use the terminal result for persistence. The runner exits 0 after success
 and any local commit, 1 on failure, 2 for invalid input, 127 for a missing
-executable and 130 on cancellation. Diagnostics go to stderr.
+executable and 130 on cancellation. Diagnostics go to stderr. SIGINT or
+SIGTERM cancels the run: the CLI's process group gets SIGTERM, then SIGKILL
+if it is still running three seconds later. Nothing is stored.
 
 ```sh
 h-agent run --session research "What causes this failure?"

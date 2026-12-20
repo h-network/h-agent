@@ -594,6 +594,10 @@ elif [ "${1:-}" = run ]; then
         echo "$run_usage" >&2
         exit 2
     fi
+    case "$cli" in
+        claude|agy|codex|grok) ;;
+        *) echo "error: AGENT_CLI '$cli' is not claude, agy, codex or grok" >&2; exit 2 ;;
+    esac
     run_prompt=${!#}
     set -- "${@:1:$#-1}"
     run=1

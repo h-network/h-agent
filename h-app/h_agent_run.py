@@ -11,6 +11,7 @@ launcher's plain run, so profiles, precedence, MCP and capture are shared.
 from contextlib import ExitStack
 import json
 import os
+import queue
 import signal
 import subprocess
 import sys
@@ -25,6 +26,8 @@ from h_agent_adapters import ADAPTERS, METADATA  # noqa: E402
 from h_agent_context import prepare_context  # noqa: E402
 
 MAX_LINE = 8 * 1024 * 1024
+# Seconds a cancelled CLI gets between SIGTERM and SIGKILL.
+GRACE = 3
 HISTORY = ("session", "input-format", "history-turns", "history-bytes", "history-age")
 
 
@@ -92,6 +95,7 @@ class Runner:
         self.sequence = 0
         self.started = time.monotonic()
         self.child = None
+        self.term_at = None
         self.phase = "prepare"
         self.cancel = threading.Event()
 
@@ -103,19 +107,32 @@ class Runner:
 
     def signal(self, *_):
         self.cancel.set()
-        if self.phase == "done":
-            return
         if self.phase == "prepare":
             # Waiting for the session lock: nothing has started yet.
             raise Cancelled
-        if self.child is not None:
-            self.stop(signal.SIGTERM)
 
     def stop(self, sig):
+        # Only the CLI's own process group, which this run created.
         try:
             os.killpg(self.child.pid, sig)
         except ProcessLookupError:
             pass
+
+    def running(self):
+        """False once a cancelled CLI has exited.
+
+        Cancellation sends SIGTERM to the CLI's group, then SIGKILL after
+        GRACE seconds, so a CLI that ignores SIGTERM cannot hold the run.
+        """
+        if self.cancel.is_set():
+            if self.term_at is None:
+                self.term_at = time.monotonic()
+                self.stop(signal.SIGTERM)
+            elif time.monotonic() - self.term_at > GRACE:
+                self.stop(signal.SIGKILL)
+            if self.child.poll() is not None:
+                return False
+        return True
 
     def invoke(self, launcher, native, text):
         adapter = ADAPTERS[self.cli]()
@@ -128,11 +145,13 @@ class Runner:
                                           start_new_session=True)
         except OSError:
             return failure("launch_failed", "Unable to start the CLI.")
-        if self.cancel.is_set():
-            self.stop(signal.SIGTERM)
         threading.Thread(target=self.feed_stdin, args=(adapter.stdin(text),), daemon=True).start()
+        lines = queue.Queue()
+        threading.Thread(target=self.pump, args=(lines,), daemon=True).start()
         try:
-            self.read(adapter)
+            self.read(adapter, lines)
+            while self.child.poll() is None and self.running():
+                time.sleep(0.05)
         except ValueError:
             self.stop(signal.SIGKILL)
             self.child.wait()
@@ -140,11 +159,14 @@ class Runner:
         except BaseException:
             # A closed stdout or an internal error must not orphan the CLI.
             self.stop(signal.SIGKILL)
+            self.child.wait()
             raise
-        code = self.child.wait()
         if self.cancel.is_set():
+            # Also ends any descendant still holding the output pipe.
             self.stop(signal.SIGKILL)
+            self.child.wait()
             return cancelled(adapter.result)
+        code = self.child.returncode
         result = adapter.result
         if result and result["status"] != "completed":
             if code and result["status"] == "failed":
@@ -165,10 +187,26 @@ class Runner:
         except OSError:
             pass
 
-    def read(self, adapter):
+    def pump(self, lines):
+        """Hand native stdout lines to the main thread; b"" marks the end."""
+        try:
+            while True:
+                line = self.child.stdout.readline(MAX_LINE + 1)
+                lines.put(line)
+                if not line or len(line) > MAX_LINE:
+                    return
+        except (OSError, ValueError):
+            lines.put(b"")
+
+    def read(self, adapter, lines):
         size = 0
         while True:
-            line = self.child.stdout.readline(MAX_LINE + 1)
+            try:
+                line = lines.get(timeout=0.05)
+            except queue.Empty:
+                if self.running():
+                    continue
+                return
             if not line:
                 return
             if len(line) > MAX_LINE:
