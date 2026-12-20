@@ -329,13 +329,28 @@ splitting `HOME` entirely rather than pointing an env var elsewhere.
 
 ## Develop
 
-Run `make test` from the repository root to run the offline scripts in
-`h-app/test/offline/`. GitHub Actions uses the same command in
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) and runs ShellCheck separately.
+Run `make test` from the repository root for the fast regression suite in
+`tests/ci/`. It uses Bash, Make, GNU coreutils, curl, jq, Perl with
+`JSON::PP`, and Python 3 for a local HTTP server. No vendor downloads or
+credentials are needed. [GitHub Actions](.github/workflows/ci.yml) runs
+the same command and checks the launcher and CI scripts with ShellCheck.
 
-The tests use Bash, Make, GNU coreutils, curl, jq, Perl with `JSON::PP`, and
-Python 3 for a local HTTP server. They require no vendor credentials. Verify
-live vendor installations and model responses separately.
+Run `make test-offline` only in a disposable lab VM. “Offline” means
+`tests/offline/lab-test` runs outside CI. By default it downloads and runs
+vendor installers. Set `H_AGENT_INSTALL_CLIS=0` to use preinstalled CLIs
+on `PATH`.
+
+The command checks `--version` and `--help` for Claude, Codex, agy, and Grok,
+then switches Claude and Codex profiles and verifies that changes persist.
+Only Claude runs live inference. It calls a real MCP tool and the lab checks
+the session start and end hooks. No cloud login is needed. Replace both
+placeholders with an Anthropic-compatible lab endpoint and a model it serves.
+
+```sh
+AGENT_PROVIDER_URL='https://lab.example.invalid' \
+AGENT_PROVIDER_MODEL='your-lab-model' \
+make test-offline
+```
 
 ## License
 

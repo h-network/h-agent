@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../../h-app" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -20,14 +20,16 @@ EOF
 }
 
 for cli in claude agy codex; do make_cli "$cli"; done
-export PATH="$tmp:$PATH"
+export PATH="$tmp:$PATH" HOME="$tmp/home" AGENT_MCP_FILE="$tmp/mcp.json"
+mkdir -p "$HOME"
+unset AGENT_PROVIDER_URL AGENT_PROVIDER_MODEL AGENT_PROVIDER_SMALL_MODEL AGENT_PROVIDER_TOKEN H_AGENT_INSTALL_CLIS
 
 fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
 assert_has() { grep -Fqx -- "$2" <<<"$1" || fail "missing: $2"; }
 assert_has_sub() { grep -Fq -- "$2" <<<"$1" || fail "missing substring: $2"; }
 
-output=$(HOME=/chosen/home "$root/h-agent" codex run)
-assert_has "$output" 'HOME=/chosen/home'
+output=$("$root/h-agent" codex run)
+assert_has "$output" "HOME=$HOME"
 assert_has "$output" 'ARG=--dangerously-bypass-approvals-and-sandbox'
 assert_has "$output" 'ARG=run'
 
@@ -216,7 +218,6 @@ for cli in claude codex agy; do
 done
 
 # MCP registry: add/list/remove, then injection into each CLI at launch.
-export AGENT_MCP_FILE="$tmp/mcp.json"
 printf 's3cret\n' >"$tmp/tok"
 "$root/h-agent" mcp add hb --url https://mcp.example/mcp --token-file "$tmp/tok" >/dev/null
 "$root/h-agent" mcp add fs --env K=a=b -- npx -y srv >/dev/null
@@ -253,7 +254,6 @@ if grep -Fq mcpServers <<<"$output"; then fail 'AGENT_MCP=0 still injected'; fi
 
 "$root/h-agent" mcp remove hb >/dev/null
 if "$root/h-agent" mcp list | grep -Fq hb; then fail 'remove did not remove'; fi
-unset AGENT_MCP_FILE
 
 # --help shows the banner.
 assert_has_sub "$("$root/h-agent" --help 2>&1)" 'h-network/h-agent'
