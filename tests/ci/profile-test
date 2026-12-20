@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../../h-app" && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export HOME=$tmp
+mkdir -p "$HOME/.claude/skills" "$HOME/.codex"
+echo '{"settings":"default"}' >"$HOME/.claude/settings.json"
+echo 'a-skill' >"$HOME/.claude/skills/a-skill"
+echo 'approval_policy = "never"' >"$HOME/.codex/config.toml"
+echo '{"token":"fixture-claude"}' >"$HOME/.claude/.credentials.json"
+echo '{"token":"fixture-codex"}' >"$HOME/.codex/auth.json"
+
+# Reject traversal before either command can seed a directory.
+expect_status() {
+    local expected=$1 status=0
+    shift
+    "$@" >"$tmp/out" 2>&1 || status=$?
+    test "$status" -eq "$expected"
+}
+expect_status 2 "$root/seedProfile" claude '../etc'
+grep -Fq '..' "$tmp/out"
+expect_status 2 "$root/setupConfigDir" '../etc'
+grep -Fq '..' "$tmp/out"
+expect_status 3 "$root/seedProfile" agy work
+grep -Fq 'config-dir override' "$tmp/out"
+expect_status 2 "$root/seedProfile" bogus work
+
+# Copy assets once. Only /workspace inherits trust, including an explicit refusal.
+echo '{"projects":{"/workspace":{},"/other":{"secret":"x"}}}' >"$HOME/.claude.json"
+"$root/seedProfile" claude work >/dev/null
+cmp "$HOME/.claude/settings.json" "$HOME/.claude-work/settings.json"
+cmp "$HOME/.claude/skills/a-skill" "$HOME/.claude-work/skills/a-skill"
+jq -e '.hasCompletedOnboarding and (.projects | keys) == ["/workspace"]
+       and .projects["/workspace"].hasTrustDialogAccepted
+       and .projects["/workspace"].hasCompletedProjectOnboarding' "$HOME/.claude-work/.claude.json" >/dev/null
+echo modified >"$HOME/.claude-work/settings.json"
+"$root/seedProfile" claude work >/dev/null
+grep -Fxq modified "$HOME/.claude-work/settings.json"
+
+echo '{"projects":{"/workspace":{"hasTrustDialogAccepted":false,"hasCompletedProjectOnboarding":false}}}' \
+    >"$HOME/.claude.json"
+"$root/seedProfile" claude revoked >/dev/null
+jq -e '.projects["/workspace"] | .hasTrustDialogAccepted == false and .hasCompletedProjectOnboarding == false' \
+    "$HOME/.claude-revoked/.claude.json" >/dev/null
+
+test "$("$root/seedProfile" --export codex work)" = "export CODEX_HOME=$HOME/.codex-work"
+test "$("$root/seedProfile" codex work)" = "CODEX_HOME=$HOME/.codex-work"
+cmp "$HOME/.codex/config.toml" "$HOME/.codex-work/config.toml"
+
+# setupConfigDir seeds onboarding without project trust or credentials.
+"$root/setupConfigDir" fresh >"$tmp/out" 2>"$tmp/err"
+grep -Fq 'config-dir override' "$tmp/err"
+grep -Fxq "export CLAUDE_CONFIG_DIR=$HOME/.claude-fresh" "$tmp/out"
+grep -Fxq "export CODEX_HOME=$HOME/.codex-fresh" "$tmp/out"
+jq -e '.hasCompletedOnboarding and (has("projects") | not)' "$HOME/.claude-fresh/.claude.json" >/dev/null
+for name in work fresh; do
+    test ! -e "$HOME/.claude-$name/.credentials.json"
+    test ! -e "$HOME/.codex-$name/auth.json"
+done
+
+"$root/setupConfigDir" linked --same >/dev/null 2>&1
+for credential in .claude/.credentials.json .codex/auth.json; do
+    copy="$HOME/${credential%%/*}-linked/${credential#*/}"
+    cmp "$HOME/$credential" "$copy"
+    test "$(stat -c '%a' "$copy")" = 600
+done
+for name in default shared; do
+    test "$("$root/setupConfigDir" "$name" 2>/dev/null)" = $'unset CLAUDE_CONFIG_DIR\nunset CODEX_HOME'
+done
+
+echo 'ok - profile management behavior'

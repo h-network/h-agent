@@ -8,6 +8,7 @@ url=${H_AGENT_INSTALL_URL:-https://raw.githubusercontent.com/$repo/$version/h-ap
 destdir=${DESTDIR:-}
 claude_version=${CLAUDE_VERSION:-2.1.311}
 codex_version=${CODEX_VERSION:-0.166.0}
+grok_version=${GROK_VERSION:-1.0.112}
 # Merging h-agent's defaults into a pre-existing config file needs a JSON
 # parser. We try jq first, then perl (its JSON::PP is a core module, and perl
 # ships by default on Ubuntu/Debian/macOS where jq does not), then fall back to
@@ -163,6 +164,38 @@ install_agy() {
     fi
 }
 
+install_grok() {
+    local binary=$HOME/.local/bin/grok installer=$tmpdir/grok-install.sh \
+        grok_bin=$HOME/.grok/bin url=https://x.ai/cli/install.sh
+    if installed_version_is "$binary" "$grok_version"; then
+        echo "Grok Build $grok_version is already installed"
+        return
+    fi
+    # Only expose grok on PATH. The vendor installer also creates 'agent'
+    # and 'gork' aliases and may edit a shell startup file by default.
+    if { [ -e "$binary" ] || [ -L "$binary" ]; } && [ "$(readlink "$binary")" != "$grok_bin/grok" ]; then
+        echo "error: $binary already exists and is not managed by h-agent, leaving it untouched" >&2
+        return 1
+    fi
+    if ! installed_version_is "$grok_bin/grok" "$grok_version"; then
+        if ! download_file "$url" "$installer"; then
+            echo "error: could not download the Grok Build installer ($url) — skipping grok, continuing" >&2
+            return 1
+        fi
+        if ! GROK_BIN_DIR="$grok_bin" PATH="$grok_bin:$PATH" SHELL=/bin/sh \
+            bash "$installer" "$grok_version"; then
+            echo "error: Grok Build $grok_version installer failed — skipping grok, continuing" >&2
+            return 1
+        fi
+    fi
+    if ! installed_version_is "$grok_bin/grok" "$grok_version" ||
+        ! mkdir -p "$HOME/.local/bin" ||
+        { [ ! -L "$binary" ] && ! ln -s "$grok_bin/grok" "$binary"; }; then
+        echo "error: Grok Build $grok_version installation could not be verified — skipping grok, continuing" >&2
+        return 1
+    fi
+}
+
 print_path_instruction() {
     local shell_name config command_path
     shell_name=${SHELL:-}
@@ -230,14 +263,9 @@ seed_claude_state() {
     if command -v "$perl_bin" >/dev/null 2>&1 && perl_merge_into "$defaults" "$target"; then
         return
     fi
-    # Neither jq nor a working perl. claude's own installer already created this
-    # file, so the fresh-write path above never runs on a real install. Without
-    # the onboarding flag claude shows its interactive first-run screen, so seed
-    # just that flag with plain shell, leaving everything else (login, settings,
-    # trusted projects) untouched. claude writes a well-formed object, so inject
-    # the key after the first '{'. The per-project trust block is left to the
-    # jq / perl / fresh-write paths; --dangerously-skip-permissions already
-    # covers the trust dialog.
+    # Neither jq nor a working perl. Add only the onboarding flag after the
+    # first '{' so claude skips its first-run screen. Everything else, including
+    # project trust, is left unchanged.
     if ! grep -q '"hasCompletedOnboarding"' "$target"; then
         tmp=$(mktemp "$HOME/.claude.json.tmp.XXXXXXXX")
         if awk '!seeded && /{/ { sub(/{/, "{\n  \"hasCompletedOnboarding\": true,"); seeded=1 } { print }' \
@@ -456,6 +484,24 @@ seed_agy_hooks() {
     fi
 }
 
+seed_grok_hooks() {
+    # Grok merges separate JSON files. The hooks run the capture script only
+    # when H_AGENT_GROK_CAPTURE is set, as the launcher does with capture on.
+    local dir=${GROK_HOME:-$HOME/.grok}/hooks
+    local target=$dir/h-agent-capture.json
+    [ ! -e "$target" ] && [ ! -L "$target" ] || return 0
+    mkdir -p "$dir"
+    cat >"$target" <<'EOF'
+{
+  "hooks": {
+    "SessionStart": [{"hooks": [{"type": "command", "command": "if [ -n \"$H_AGENT_GROK_CAPTURE\" ]; then \"$H_AGENT_GROK_CAPTURE\" grok; fi"}]}],
+    "PreToolUse": [{"matcher": "^run_terminal_command$", "hooks": [{"type": "command", "command": "if [ -n \"$H_AGENT_GROK_CAPTURE\" ]; then \"$H_AGENT_GROK_CAPTURE\" grok; fi"}]}],
+    "SessionEnd": [{"hooks": [{"type": "command", "command": "if [ -n \"$H_AGENT_GROK_CAPTURE\" ]; then \"$H_AGENT_GROK_CAPTURE\" grok; fi"}]}]
+  }
+}
+EOF
+}
+
 seed_cli_config() {
     umask 077
     mkdir -p "$HOME"
@@ -463,6 +509,7 @@ seed_cli_config() {
     seed_claude_settings
     seed_claude_statusline
     seed_agy_hooks
+    seed_grok_hooks
     seed_codex_config
 }
 base_download_url=${url%/h-agent}
@@ -494,6 +541,7 @@ if [ -z "$destdir" ] && [ "${H_AGENT_INSTALL_CLIS:-1}" = 1 ]; then
     if install_claude; then cli_ok+=(claude); else cli_failed+=(claude); fi
     if install_codex; then cli_ok+=(codex); else cli_failed+=(codex); fi
     if install_agy; then cli_ok+=(agy); else cli_failed+=(agy); fi
+    if install_grok; then cli_ok+=(grok); else cli_failed+=(grok); fi
 fi
 if [ -z "$destdir" ] && [ "${H_AGENT_SEED_CONFIG:-1}" = 1 ]; then
     seed_cli_config

@@ -2,7 +2,7 @@ PREFIX ?= /usr/local
 bindir ?= $(PREFIX)/bin
 DESTDIR ?=
 
-.PHONY: all install uninstall test
+.PHONY: all install uninstall test test-offline
 
 all:
 	@:
@@ -23,8 +23,12 @@ uninstall:
 	rm -f "$(DESTDIR)$(bindir)/h-agent-capture"
 
 test:
-	./h-app/test/h-agent-test
-	./h-app/test/h-agent-capture-test
-	./h-app/test/probe-provider-test
-	./h-app/test/install-test
-	./h-app/test/profile-test
+	./tests/ci/h-agent-test
+	./tests/ci/grok-test
+	./tests/ci/h-agent-capture-test
+	./tests/ci/probe-provider-test
+	./tests/ci/install-test
+	./tests/ci/profile-test
+
+test-offline:
+	./tests/offline/lab-test

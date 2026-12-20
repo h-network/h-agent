@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Copyright 2026 h-network
 #
-# h-agent — launch an agent CLI with safe, configurable defaults.
+# h-agent — launch an agent CLI with configurable defaults.
 set -uo pipefail
 
 usage() {
@@ -14,12 +14,12 @@ usage() {
   ██║  ██║     ██║  ██║╚██████╔╝███████╗██║ ╚████║   ██║
   ╚═╝  ╚═╝     ╚═╝  ╚═╝ ╚═════╝ ╚══════╝╚═╝  ╚═══╝   ╚═╝
 
-  h-network/h-agent // unattended launcher for claude · codex · agy
+  h-network/h-agent // unattended launcher for claude · codex · agy · grok
 
-usage: h-agent [claude|agy|codex] [args...]
-       h-agent fork [claude|codex] [session-id]
+usage: h-agent [claude|agy|codex|grok] [args...]
+       h-agent fork [claude|codex|grok] [session-id]
        h-agent mcp <add|list|remove> ...      (h-agent's MCP registry)
-       h-agent [claude|agy|codex] mcp ...     (that CLI's own mcp command)
+       h-agent [claude|agy|codex|grok] mcp ... (that CLI's own mcp command)
        h-agent probeProvider <url> [model-id]
        h-agent --log [agent-name]
 
@@ -27,29 +27,33 @@ usage: h-agent [claude|agy|codex] [args...]
            Bash/Read/Write/Edit/Glob/Grep
   agy      --dangerously-skip-permissions
   codex    --dangerously-bypass-approvals-and-sandbox
+  grok     Grok Build, --always-approve and --reasoning-effort
+           h-agent grok -p "Summarize this repo" --output-format streaming-json
   fork     fork a session into a new one, leaving the original untouched;
            with a session id forks that one, otherwise the most recent
   mcp      register MCP servers once; every launch injects them into
-           claude, codex and agy (see 'h-agent mcp --help')
+           claude, codex, agy and grok (see 'h-agent mcp --help')
   probeProvider
            verify that an endpoint serves Claude's Anthropic protocol
   --log    print the capture log (AGENT_CAPTURE_FILE); optionally filtered
-           to one CLI (claude/codex), AGENT_NAME label, or session id
+           to one CLI, AGENT_NAME label, or session id
 
 With no CLI named, starts $AGENT_CLI (default: claude).
 Any further arguments are passed straight to the chosen CLI.
 
 Environment:
   AGENT_CLI               default CLI when none is named (default: claude)
-  AGENT_SKIP_PERMISSIONS  1 (default) skips approval prompts; 0 keeps them
+  AGENT_SKIP_PERMISSIONS  1 (default) adds unattended flags. 0 defers to the
+                          CLI's native tool approval
   AGENT_CLAUDE_TOOLS      claude's tool list (default:
                           "Bash Read Write Edit Glob Grep"; empty = unrestricted)
-  AGENT_EFFORT            reasoning effort for claude, codex and agy (default:
-                          high; empty = each CLI's default). low|medium|high|
-                          xhigh|max (codex also accepts ultra)
+  AGENT_EFFORT            reasoning effort for all CLIs (default: high)
+                          empty = CLI default. Supported levels vary by model.
   AGENT_IDLE_COMPACTION   0 (default) turns claude's idle compaction off; 1 on
   AGENT_CAPTURE           1 (default) logs agent hook events; 0 disables
-                          (claude and codex)
+                          (agy and grok need hooks seeded by install.sh).
+                          For codex, 1 also bypasses trust for all enabled
+                          hooks, even with AGENT_SKIP_PERMISSIONS=0
   AGENT_CAPTURE_FILE      capture log path
                           (default: ~/.local/state/h-agent/commands.jsonl)
   AGENT_MCP               1 (default) injects registered MCP servers; 0 skips
@@ -57,7 +61,7 @@ Environment:
   AGENT_NAME              instance label recorded as "name" in each log entry
                           (for distinguishing agents spun up by a framework)
 
-Local inference endpoint (claude only — codex and agy refuse):
+Local inference endpoint (claude only — codex, agy and grok refuse):
   AGENT_PROVIDER_URL          endpoint base, e.g. http://10.0.0.5:8000
                               a trailing /v1 is stripped here
   AGENT_PROVIDER_MODEL        model id, exactly as the endpoint serves it
@@ -97,9 +101,10 @@ build_capture_settings() {
 }
 
 show_log() {
-    # Print the capture log, optionally filtered to one agent name. Read-only;
-    # formats with perl when available, otherwise prints raw JSON Lines (still
-    # filterable by a substring match on the agent field).
+    # Print the capture log, optionally filtered by agent, instance name or
+    # session id. Without perl the lines stay raw JSON and a session id must be
+    # given in full. With perl a prefix also matches, such as the 8 characters
+    # shown after # (without the #).
     case "${1:-}" in
         -h|--help|help) echo "usage: h-agent --log [agent-name]"; return 0 ;;
     esac
@@ -145,7 +150,6 @@ PERL
 )
         "$perl_bin" -e "$perl_src" -- "$agent" <"$log"
     elif [ -n "$agent" ]; then
-        # No perl: substring-match the CLI, the instance name, or a session id.
         grep -F -e "\"agent\":\"$agent\"" -e "\"name\":\"$agent\"" \
             -e "\"session_id\":\"$agent\"" "$log" || true
     else
@@ -267,12 +271,13 @@ usage: h-agent mcp add NAME --url URL [--token-file FILE | --token-env VAR]
        h-agent mcp add NAME [--env KEY=VALUE]... -- CMD [ARGS...]
        h-agent mcp list
        h-agent mcp remove NAME
-       h-agent <claude|codex|agy> mcp ...   (that CLI's own mcp command)
+       h-agent <claude|codex|agy|grok> mcp ...   (that CLI's own mcp command)
 
 Registers an MCP server with h-agent (AGENT_MCP_FILE, default
-~/.config/h-agent/mcp.json). Every launch injects the registered servers into
-claude, codex and agy; tokens are read from --token-file/--token-env at launch,
-not stored. AGENT_MCP=0 launches without them. Requires jq.
+~/.config/h-agent/mcp.json). Requires jq. HTTP tokens are read at launch.
+Claude and Codex use per-run settings. agy and Grok persist registrations.
+AGENT_MCP=0 skips registration. Remove persistent entries with the native
+CLI's mcp remove command as well as h-agent mcp remove.
 USAGE
 }
 
@@ -281,7 +286,14 @@ mcp_file() {
 }
 
 mcp_token_var() {
-    local n=${1//-/_}
+    local n
+    if [ "$2" = grok ]; then
+        # Keep foo-bar and foo_bar distinct in persistent token references.
+        n=${1//_/__}
+        n=${n//-/_h}
+    else
+        n=${1//-/_}
+    fi
     printf 'HAGENT_MCP_TOKEN_%s' "$n"
 }
 
@@ -387,18 +399,36 @@ mcp_registry() {
     esac
 }
 
-# Fills mcp_claude_flags / mcp_codex_flags for the registered servers, or
-# (agy, which has no per-launch override) writes them with `agy mcp add`.
-# Tokens are exported as env vars and referenced by name where the CLI allows
-# it, so no secret lands in argv or in claude's/codex's config.
+# Grok can have both project and user definitions for one name. Check all
+# matches before exporting a bearer or allowing 'mcp add' to write a file.
+grok_mcp_state() {
+    jq -r --arg name "$1" --argjson entry "$2" --arg auth "$3" '
+        map(select(.name == $name)) |
+        if length == 0 then "missing"
+        elif all(.[];
+            if $entry.url then .url == $entry.url and (.headers.Authorization // "") == $auth
+            else .command == $entry.command and (.args // []) == ($entry.args // [])
+                 and (.env // {}) == ($entry.env // {}) end)
+        then "present"
+        else "conflict" end'
+}
+
+# Claude and Codex take per-launch overrides. agy and Grok use persistent
+# native registrations. Grok expands references in HTTP headers on launch.
 apply_mcp() {
     local cli=$1 file name entry url tf te tok var
-    local claude_servers='{}' server
+    local claude_servers='{}' server grok_servers header register
     file=$(mcp_file)
     [ "${AGENT_MCP:-1}" != 0 ] && [ -s "$file" ] || return 0
     if ! command -v jq >/dev/null 2>&1; then
         echo "h-agent: jq not found, skipping registered MCP servers" >&2
         return 0
+    fi
+    if [ "$cli" = grok ]; then
+        if ! grok_servers=$(grok mcp list --json </dev/null 2>/dev/null | jq -ce 'select(type == "array")'); then
+            echo "h-agent: could not list Grok MCP servers, skipping registration" >&2
+            return 0
+        fi
     fi
     while IFS= read -r name; do
         entry=$(jq -c --arg n "$name" '.[$n]' "$file")
@@ -406,7 +436,18 @@ apply_mcp() {
         tf=$(jq -r '.token_file // empty' <<<"$entry")
         te=$(jq -r '.token_env // empty' <<<"$entry")
         tok=""
-        var=$(mcp_token_var "$name")
+        var=$(mcp_token_var "$name" "$cli")
+        if [ "$cli" = grok ]; then
+            header=""
+            if [ -n "$tf" ] || [ -n "$te" ]; then header="Bearer \${$var}"; fi
+            case "$(grok_mcp_state "$name" "$entry" "$header" <<<"$grok_servers")" in
+                missing) register=1 ;;
+                present) register=0 ;;
+                *)
+                    echo "h-agent: MCP server '$name' differs in Grok, keeping its native configuration" >&2
+                    continue ;;
+            esac
+        fi
         if [ -n "$tf" ]; then
             tf=${tf/#\~/$HOME}
             if [ -r "$tf" ]; then tok=$(tr -d '\r\n' <"$tf"); fi
@@ -433,10 +474,16 @@ apply_mcp() {
                     else "{command=\(.command | q),args=[\((.args // []) | map(q) | join(","))]"
                         + (if .env then ",env={\(.env | to_entries | map("\(.key | q)=\(.value | q)") | join(","))}" else "" end) + "}" end' <<<"$entry")")
                 ;;
-            agy)
-                local -a add=(agy mcp add)
+            agy|grok)
+                local -a add=("$cli" mcp add)
+                if [ "$cli" = grok ] && [ "$register" = 0 ]; then continue; fi
                 if [ -n "$url" ]; then
-                    [ -n "$tok" ] && add+=(--header "Authorization: Bearer $tok")
+                    if [ "$cli" = grok ]; then
+                        add+=(--transport http)
+                        [ -n "$header" ] && add+=(--header "Authorization: $header")
+                    elif [ -n "$tok" ]; then
+                        add+=(--header "Authorization: Bearer $tok")
+                    fi
                     add+=("$name" "$url")
                 else
                     # agy wants flags first, then the name, then the command.
@@ -444,7 +491,7 @@ apply_mcp() {
                     add+=("$name" --)
                     while IFS= read -r t; do add+=("$t"); done < <(jq -r '[.command] + (.args // []) | .[]' <<<"$entry")
                 fi
-                "${add[@]}" >/dev/null 2>&1 || echo "h-agent: could not register MCP server '$name' with agy" >&2
+                "${add[@]}" </dev/null >/dev/null 2>&1 || echo "h-agent: could not register MCP server '$name' with $cli" >&2
                 ;;
         esac
     done < <(jq -r 'keys[]' "$file")
@@ -477,10 +524,10 @@ if [ "${1:-}" = fork ]; then
     # then falls through to a normal launch (capture/skip/effort still apply).
     shift
     case "${1:-}" in
-        claude|codex|agy) cli="$1"; shift ;;
+        claude|codex|agy|grok) cli="$1"; shift ;;
     esac
     case "$cli" in
-        claude)
+        claude|grok)
             # A bare positional is a session id; anything starting with '-'
             # (or nothing) means fork the most recent session.
             if [ "$#" -gt 0 ] && [ "${1#-}" = "$1" ]; then
@@ -491,9 +538,8 @@ if [ "${1:-}" = fork ]; then
             fi
             ;;
         codex)
-            # codex fork is a subcommand, not a flag. Global flags (capture,
-            # bypass) are prepended by the normal launch path below. Unverified
-            # against a live codex -- confirm the hook fires on a forked session.
+            # codex fork is a subcommand. The launch path below puts the
+            # global flags (capture, bypass) before it.
             if [ "$#" -gt 0 ] && [ "${1#-}" = "$1" ]; then
                 fork_sid="$1"; shift
                 set -- fork "$fork_sid" "$@"
@@ -508,12 +554,12 @@ if [ "${1:-}" = fork ]; then
     esac
 else
     case "${1:-}" in
-        claude|agy|codex) cli="$1"; shift ;;
+        claude|agy|codex|grok) cli="$1"; shift ;;
         -h|--help|help) usage; exit 0 ;;
         mcp|"") ;;
         -*) ;;
         *)
-            echo "error: unknown agent CLI '$1' (expected claude, agy or codex)" >&2
+            echo "error: unknown agent CLI '$1' (expected claude, agy, codex or grok)" >&2
             echo "       run 'h-agent --help' for usage" >&2
             exit 2
             ;;
@@ -526,10 +572,21 @@ if ! command -v "$cli" >/dev/null 2>&1; then
 fi
 
 if [ "${1:-}" = mcp ]; then
-    # `h-agent <cli> mcp ...`: the CLI's own mcp command (claude, codex and agy
-    # all have one). Plain `h-agent mcp ...` manages h-agent's registry above.
+    # Plain `h-agent mcp ...` manages h-agent's registry above.
     # Launch flags (bypass, --tools, hooks) belong to sessions, not this.
     exec "$cli" "$@"
+fi
+
+if [ "$cli" = grok ]; then
+    unset H_AGENT_GROK_CAPTURE
+    # These are native management commands. They must not change the MCP
+    # registry, read its token files or inherit session flags.
+    case "${1:-}" in
+        -h|--help|-v|--version|help|version|v|login|logout|models|sessions|usage|\
+        inspect|doctor|du|disk-usage|export|update|completions|plugin|memory|\
+        leader|setup|wrap|worker|clone|trace|worktree)
+            exec "$cli" "$@" ;;
+    esac
 fi
 
 if [ -n "${AGENT_PROVIDER_URL:-}" ]; then
@@ -539,6 +596,10 @@ if [ -n "${AGENT_PROVIDER_URL:-}" ]; then
             echo "       AGENT_PROVIDER_URL is set to '$AGENT_PROVIDER_URL', but only claude" >&2
             echo "       supports one. Refusing rather than starting against the vendor." >&2
             echo "       Use 'h-agent claude', or unset AGENT_PROVIDER_URL to run $cli normally." >&2
+            exit 3
+            ;;
+        grok)
+            echo "error: AGENT_PROVIDER_URL is a Claude-only setting. Unset it to use Grok's native model configuration." >&2
             exit 3
             ;;
         claude)
@@ -568,13 +629,10 @@ fi
 skip="${AGENT_SKIP_PERMISSIONS:-1}"
 tools="${AGENT_CLAUDE_TOOLS-Bash Read Write Edit Glob Grep}"
 
-# Command/event capture (claude and codex). On by default; AGENT_CAPTURE=0
-# disables it. The capture script lives next to this launcher and logs to
-# AGENT_CAPTURE_FILE. Both CLIs record session boundaries and Bash commands only
-# and pass the same stdin-JSON schema, so one capture script serves both.
+# Capture uses the h-agent-capture script next to this launcher.
 capture_settings=""
 capture_codex_args=()
-if [ "${AGENT_CAPTURE:-1}" != 0 ] && { [ "$cli" = claude ] || [ "$cli" = codex ]; }; then
+if [ "${AGENT_CAPTURE:-1}" != 0 ] && { [ "$cli" = claude ] || [ "$cli" = codex ] || [ "$cli" = grok ]; }; then
     self=$0
     case "$self" in
         */*) ;;
@@ -590,12 +648,14 @@ if [ "${AGENT_CAPTURE:-1}" != 0 ] && { [ "$cli" = claude ] || [ "$cli" = codex ]
             claude)
                 capture_settings=$(build_capture_settings "$capture")
                 ;;
+            grok)
+                # install.sh's grok hooks run the script only when this is set.
+                export H_AGENT_GROK_CAPTURE="$capture"
+                ;;
             codex)
-                # Codex 0.163.0 hooks: registered inline via -c TOML overrides
-                # (no ~/.codex/config.toml write). Hook trust cannot be set via
-                # -c, so it is bypassed for this invocation -- consistent with
-                # h-agent already running codex in bypass mode by default. The
-                # payload is JSON on stdin with the same field names claude uses.
+                # Inline -c hooks avoid writing ~/.codex/config.toml, but hook
+                # trust cannot be set with -c. The bypass covers every enabled
+                # hook in this run, even at AGENT_SKIP_PERMISSIONS=0.
                 codex_cmd="$capture codex"
                 # All three events in one -c (a single hooks TOML table) to keep
                 # the injected command line short.
@@ -615,7 +675,7 @@ apply_mcp "$cli"
 # Reasoning effort: default high, per-launch override via AGENT_EFFORT (a
 # per-launch flag/override beats any effort set in settings). AGENT_EFFORT=''
 # falls back to each CLI's own default. claude and agy take --effort; codex
-# takes it as a -c config override.
+# takes it as a -c config override and Grok takes --reasoning-effort.
 effort="${AGENT_EFFORT-high}"
 
 flags=()
@@ -642,6 +702,19 @@ case "$cli" in
     agy)
         [ "$skip" = "1" ] && flags+=(--dangerously-skip-permissions)
         [ -n "$effort" ] && flags+=(--effort "$effort")
+        ;;
+    grok)
+        # Respect explicit Grok policy flags, especially a more restrictive
+        # --permission-mode. Arguments after -- are literal prompt text.
+        for arg in "$@"; do
+            case "$arg" in
+                --) break ;;
+                --permission-mode|--permission-mode=*|--always-approve|--yolo|--dangerously-skip-permissions) skip=0 ;;
+                --reasoning-effort|--reasoning-effort=*|--effort|--effort=*) effort="" ;;
+            esac
+        done
+        [ "$skip" = "1" ] && flags+=(--always-approve)
+        [ -n "$effort" ] && flags+=(--reasoning-effort "$effort")
         ;;
     codex)
         [ "$skip" = "1" ] && flags+=(--dangerously-bypass-approvals-and-sandbox)
