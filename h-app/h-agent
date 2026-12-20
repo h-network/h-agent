@@ -17,6 +17,7 @@ usage() {
   h-network/h-agent // unattended launcher for claude · codex · agy · grok
 
 usage: h-agent [claude|agy|codex|grok] [args...]
+       h-agent run <claude|agy|codex|grok> [native options] <prompt|->
        h-agent fork [claude|codex|grok] [session-id]
        h-agent mcp <add|list|remove> ...      (h-agent's MCP registry)
        h-agent [claude|agy|codex|grok] mcp ... (that CLI's own mcp command)
@@ -556,6 +557,23 @@ if [ "${1:-}" = fork ]; then
             exit 2
             ;;
     esac
+elif [ "${1:-}" = run ]; then
+    # One answer with the interactive launch preferences. The last argument
+    # is the prompt, kept away from option parsing and the shell; - reads it
+    # from stdin. Everything between the CLI and the prompt is native options.
+    shift
+    case "${1:-}" in
+        claude|agy|codex|grok) cli="$1"; shift ;;
+        -h|--help|help|"") echo 'usage: h-agent run <claude|agy|codex|grok> [native options] <prompt|->'; [ -n "${1:-}" ]; exit $? ;;
+        *) echo "error: unknown agent CLI '$1' (expected claude, agy, codex or grok)" >&2; exit 2 ;;
+    esac
+    if [ "$#" -eq 0 ]; then
+        echo 'usage: h-agent run <claude|agy|codex|grok> [native options] <prompt|->' >&2
+        exit 2
+    fi
+    run_prompt=${!#}
+    set -- "${@:1:$#-1}"
+    run=1
 else
     case "${1:-}" in
         claude|agy|codex|grok) cli="$1"; shift ;;
@@ -575,7 +593,7 @@ if ! command -v "$cli" >/dev/null 2>&1; then
     exit 127
 fi
 
-if [ "${1:-}" = mcp ]; then
+if [ "${run:-0}" != 1 ] && [ "${1:-}" = mcp ]; then
     # Plain `h-agent mcp ...` manages h-agent's registry above.
     # Launch flags (bypass, --tools, hooks) belong to sessions, not this.
     exec "$cli" "$@"
@@ -585,7 +603,7 @@ if [ "$cli" = grok ]; then
     unset H_AGENT_GROK_CAPTURE
     # These are native management commands. They must not change the MCP
     # registry, read its token files or inherit session flags.
-    case "${1:-}" in
+    [ "${run:-0}" = 1 ] || case "${1:-}" in
         -h|--help|-v|--version|help|version|v|login|logout|models|sessions|usage|\
         inspect|doctor|du|disk-usage|export|update|completions|plugin|memory|\
         leader|setup|wrap|worker|clone|trace|worktree)
@@ -791,7 +809,7 @@ interactive_launch() {
 # Explicit native arguments and vendor variables keep precedence. A
 # rejected profile stops before any MCP registration below.
 profile=0
-if interactive_launch "$@"; then
+if [ "${run:-0}" = 1 ] || interactive_launch "$@"; then
     profile_dir=${BASH_SOURCE[0]%/*}
     [ "$profile_dir" != "${BASH_SOURCE[0]}" ] || profile_dir=.
     # shellcheck source=h-app/h-agent-launch-profile.sh
@@ -962,4 +980,19 @@ case "$cli" in
         ;;
 esac
 
+if [ "${run:-0}" = 1 ]; then
+    # Each CLI's own one-shot form. The prompt travels on stdin where the CLI
+    # reads it there, so leading dashes and newlines stay literal.
+    if [ "$cli" = agy ]; then
+        [ "$run_prompt" != - ] || run_prompt=$(cat)
+        exec agy "${flags[@]}" "$@" "--print=$run_prompt"
+    fi
+    case "$cli" in
+        claude) set -- "${flags[@]}" -p "$@" ;;
+        codex) set -- "${flags[@]}" exec "$@" - ;;
+        grok) set -- "${flags[@]}" "$@" --prompt-file /dev/stdin ;;
+    esac
+    [ "$run_prompt" = - ] && exec "$cli" "$@"
+    exec "$cli" "$@" <<<"$run_prompt"
+fi
 exec "$cli" "${flags[@]}" "$@"
