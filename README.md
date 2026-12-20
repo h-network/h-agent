@@ -335,15 +335,16 @@ Run `make test` from the repository root for the fast regression suite in
 credentials are needed. [GitHub Actions](.github/workflows/ci.yml) runs
 the same command and checks the launcher and CI scripts with ShellCheck.
 
-Run `make test-offline` only in a disposable lab environment. The name
-“offline” means the script `tests/offline/lab-test` runs outside CI.
-The lab exercises real MCP integrations, hooks, and profiles. It downloads
-and runs vendor installers by default. To use
-preinstalled CLI binaries on `PATH`, set `H_AGENT_INSTALL_CLIS=0`.
+Run `make test-offline` only in a disposable lab VM. “Offline” means
+`tests/offline/lab-test` runs outside CI. By default it downloads and runs
+vendor installers. Set `H_AGENT_INSTALL_CLIS=0` to use preinstalled CLIs
+on `PATH`.
 
-The lab runs the real Claude CLI against an Anthropic-compatible lab endpoint
-without a cloud login. Supply both the endpoint URL and a model it serves.
-Replace the placeholders before running this example.
+The command checks `--version` and `--help` for Claude, Codex, agy, and Grok,
+then switches Claude and Codex profiles and verifies that changes persist.
+Only Claude runs live inference. It calls a real MCP tool and the lab checks
+the session start and end hooks. No cloud login is needed. Replace both
+placeholders with an Anthropic-compatible lab endpoint and a model it serves.
 
 ```sh
 AGENT_PROVIDER_URL='https://lab.example.invalid' \
