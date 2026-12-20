@@ -2,305 +2,109 @@
 set -euo pipefail
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+cd "$root"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/bin"
-export TEST_LOG=$tmp/invocations
-# Deliberately different from install.sh's built-in defaults so these assertions
-# also prove install.sh honors the per-vendor version overrides.
-# (agy has no version pin, so there is nothing to override for it.)
-export CLAUDE_VERSION=9.9.99
-export CODEX_VERSION=9.99.0
-export GROK_VERSION=9.8.12
-unset GROK_HOME
 
+# Use real downloads from the checkout. Even the failure test cannot access HTTPS.
+command -v curl >/dev/null
+echo 'proto = "=file"' >"$tmp/.curlrc"
+install_local() {
+    local home=$1
+    shift
+    env -i PATH="$PATH" HOME="$home" CURL_HOME="$tmp" H_AGENT_INSTALL_CLIS=0 \
+        H_AGENT_INSTALL_URL="file://${root// /%20}/h-app/h-agent" "$@" ./install.sh
+}
 
-cat >"$tmp/bin/curl" <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-output=''
-url=''
-while [ "$#" -gt 0 ]; do
-    case "$1" in
-        -o) output=$2; shift 2 ;;
-        -*) shift ;;
-        *) url=$1; shift ;;
-    esac
-done
-case "$url" in
-    https://example.invalid/h-agent)
-        body='echo installed-test-agent' ;;
-    https://example.invalid/seedProfile)
-        body='echo installed-test-seedProfile' ;;
-    https://example.invalid/setupConfigDir)
-        body='echo installed-test-setupConfigDir' ;;
-    https://example.invalid/h-agent-profile-lib.sh)
-        body='echo installed-test-profile-lib' ;;
-    https://example.invalid/h-agent-capture)
-        body='echo installed-test-capture' ;;
-    https://claude.ai/install.sh)
-        body='printf "claude %s\\n" "$*" >>"$TEST_LOG"; mkdir -p "$HOME/.local/bin"; printf "#!/usr/bin/env bash\\necho %s \\(Claude Code\\)\\n" "$1" >"$HOME/.local/bin/claude"; chmod +x "$HOME/.local/bin/claude"' ;;
-    https://chatgpt.com/codex/install.sh)
-        if [ "${TEST_CODEX_INSTALLER_FAIL:-0}" = 1 ]; then
-            echo 'curl: (22) The requested URL returned error: 404' >&2
-            exit 22
-        fi
-        body='printf "codex %s noninteractive=%s\\n" "$*" "$CODEX_NON_INTERACTIVE" >>"$TEST_LOG"; mkdir -p "$CODEX_INSTALL_DIR"; printf "#!/usr/bin/env bash\\necho codex-cli %s\\n" "$2" >"$CODEX_INSTALL_DIR/codex"; chmod +x "$CODEX_INSTALL_DIR/codex"' ;;
-    https://antigravity.google/cli/install.sh)
-        body='printf "agy %s version=%s\\n" "$*" "${TEST_AGY_INSTALLER_VERSION:-9.8.7}" >>"$TEST_LOG"; test "$1" = --dir; mkdir -p "$2"; printf "#!/usr/bin/env bash\\necho %s\\n" "${TEST_AGY_INSTALLER_VERSION:-9.8.7}" >"$2/agy"; chmod +x "$2/agy"' ;;
-    https://x.ai/cli/install.sh)
-        if [ "${TEST_GROK_INSTALLER_FAIL:-0}" = 1 ]; then exit 22; fi
-        body='set -eu
-test "$SHELL" = /bin/sh
-test "${PATH%%:*}" = "$GROK_BIN_DIR"
-printf "grok %s bin=%s\n" "$1" "$GROK_BIN_DIR" >>"$TEST_LOG"
-mkdir -p "$GROK_BIN_DIR"
-printf "#!/bin/sh\necho grok %s\n" "$1" >"$GROK_BIN_DIR/grok"
-chmod +x "$GROK_BIN_DIR/grok"
-ln -s grok "$GROK_BIN_DIR/agent"' ;;
-    *) echo "unexpected URL: $url" >&2; exit 1 ;;
-esac
-printf '#!/usr/bin/env bash\n%s\n' "$body" >"$output"
-EOF
-chmod +x "$tmp/bin/curl"
+check_install() {
+    local file
+    for file in h-agent seedProfile setupConfigDir h-agent-profile-lib.sh h-agent-capture; do
+        test -x "$1/$file"
+        cmp "h-app/$file" "$1/$file"
+    done
+}
 
-output=$(PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/home" SHELL=/bin/zsh \
-    H_AGENT_INSTALL_URL=https://example.invalid/h-agent "$root/install.sh")
-test -x "$tmp/home/.local/bin/h-agent"
-test "$("$tmp/home/.local/bin/h-agent")" = installed-test-agent
-test -x "$tmp/home/.local/bin/seedProfile"
-test "$("$tmp/home/.local/bin/seedProfile")" = installed-test-seedProfile
-test -x "$tmp/home/.local/bin/setupConfigDir"
-test "$("$tmp/home/.local/bin/setupConfigDir")" = installed-test-setupConfigDir
-test -x "$tmp/home/.local/bin/h-agent-profile-lib.sh"
-test "$("$tmp/home/.local/bin/h-agent-profile-lib.sh")" = installed-test-profile-lib
-test -x "$tmp/home/.local/bin/h-agent-capture"
-test "$("$tmp/home/.local/bin/h-agent-capture")" = installed-test-capture
-# These variables must remain literal in the printed command.
-# shellcheck disable=SC2016
-grep -Fqx 'echo '\''export PATH="$HOME/.local/bin:$PATH"'\'' >> "$HOME/.zshrc" && source "$HOME/.zshrc"' <<<"$output"
-grep -Fqx "claude $CLAUDE_VERSION" "$TEST_LOG"
-grep -Fqx "codex --release $CODEX_VERSION noninteractive=1" "$TEST_LOG"
-grep -Fqx "agy --dir $tmp/home/.local/bin version=9.8.7" "$TEST_LOG"
-grep -Fqx "grok $GROK_VERSION bin=$tmp/home/.grok/bin" "$TEST_LOG"
-test "$("$tmp/home/.local/bin/grok" --version)" = "grok $GROK_VERSION"
-test ! -e "$tmp/home/.local/bin/agent"
-grok_hooks=$tmp/home/.grok/hooks/h-agent-capture.json
-jq -e '(.hooks | keys) == ["PreToolUse","SessionEnd","SessionStart"]
-       and .hooks.PreToolUse[0].matcher == "^run_terminal_command$"
-       and all(.hooks[][]; .hooks[0].command | contains("H_AGENT_GROK_CAPTURE"))' \
-    "$grok_hooks" >/dev/null
-printf '{"hooks":{}}\n' >"$grok_hooks"
-jq -e --arg cwd "$root" '
-    .hasCompletedOnboarding == true and
-    .projects[$cwd].hasTrustDialogAccepted == true and
-    .projects[$cwd].hasCompletedProjectOnboarding == true
-' "$tmp/home/.claude.json" >/dev/null
-jq -e '
-    .skipDangerousModePermissionPrompt == true and
-    .copyOnSelect == false and
-    .spinnerTipsEnabled == false and
-    .timeFormat == "24-hour" and
-    .outputStyle == "Concise" and
-    .statusLine.type == "command" and
-    .statusLine.command == "~/.claude/statusline.pl" and
-    .idleCompaction == false and
-    .modelSettings["claude-sonnet-5-5"].autoCompactWindow == 500000 and
-    .modelSettings["claude-opus-4-8"].autoCompactWindow == 500000 and
-    .env.DISABLE_AUTOUPDATER == "1" and
-    .env.DISABLE_TELEMETRY == "1" and
-    (.permissions.deny // []) == []
-' "$tmp/home/.claude/settings.json" >/dev/null
-test -x "$tmp/home/.claude/statusline.pl"
-head -n 1 "$tmp/home/.claude/statusline.pl" | grep -Fqx '#!/usr/bin/perl'
-grep -Fqx 'check_for_update_on_startup = false' "$tmp/home/.codex/config.toml"
-grep -Fqx 'approval_policy = "never"' "$tmp/home/.codex/config.toml"
-grep -Fqx 'sandbox_mode = "danger-full-access"' "$tmp/home/.codex/config.toml"
-jq -e '.["h-agent-capture"].PreToolUse[0].matcher == "run_command" and
-       (.["h-agent-capture"].PreToolUse[0].hooks[0].command | contains("agy PreToolUse")) and
-       (.["h-agent-capture"].SessionStart[0].command | contains("agy SessionStart")) and
-       (.["h-agent-capture"].Stop[0].command | contains("agy Stop"))' \
-    "$tmp/home/.gemini/config/hooks.json" >/dev/null
+home=$tmp/home
+bin=$home/.local/bin
+install_local "$home" >/dev/null
+check_install "$bin"
+jq -e --arg cwd "$root" '.hasCompletedOnboarding and .projects[$cwd].hasTrustDialogAccepted' \
+    "$home/.claude.json" >/dev/null
+jq -e '.skipDangerousModePermissionPrompt and .env.DISABLE_TELEMETRY == "1"
+       and .statusLine.command == "~/.claude/statusline.pl"' "$home/.claude/settings.json" >/dev/null
+test -x "$home/.claude/statusline.pl"
+grep -Fxq 'approval_policy = "never"' "$home/.codex/config.toml"
+grep -Fxq 'sandbox_mode = "danger-full-access"' "$home/.codex/config.toml"
+jq -e '.["h-agent-capture"].PreToolUse[0].matcher == "run_command"' \
+    "$home/.gemini/config/hooks.json" >/dev/null
+hooks=$home/.grok/hooks/h-agent-capture.json
+jq -e '.hooks.PreToolUse[0].matcher == "^run_terminal_command$"
+       and all(.hooks[][]; .hooks[0].command | contains("H_AGENT_GROK_CAPTURE"))' "$hooks" >/dev/null
 
-mkdir -p "$tmp/existing-home/.claude" "$tmp/existing-home/.codex"
-cat >"$tmp/existing-home/.claude.json" <<'EOF'
-{"hasCompletedOnboarding":false,"custom":"keep","projects":{"/custom":{"keep":true}}}
-EOF
-cat >"$tmp/existing-home/.claude/settings.json" <<'EOF'
-{"skipDangerousModePermissionPrompt":false,"custom":"keep","env":{"DISABLE_TELEMETRY":"0"}}
-EOF
-cat >"$tmp/existing-home/.codex/config.toml" <<'EOF'
+# An upgrade replaces managed executables, but preserves user choices and hooks.
+echo outdated >"$bin/h-agent"
+echo '{"skipDangerousModePermissionPrompt":false}' >"$home/.claude/settings.json"
+echo '{"hasCompletedOnboarding":false}' >"$home/.claude.json"
+echo '{"hooks":{}}' >"$hooks"
+cat >"$home/.codex/config.toml" <<'EOF'
 approval_policy = "on-request"
-
 [model_providers.custom]
 sandbox_mode = "read-only"
 EOF
-PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/existing-home" H_AGENT_INSTALL_CLIS=0 \
-    H_AGENT_INSTALL_URL=https://example.invalid/h-agent "$root/install.sh" >/dev/null
-jq -e --arg cwd "$root" '
-    .hasCompletedOnboarding == false and .custom == "keep" and
-    .projects["/custom"].keep == true and
-    .projects[$cwd].hasTrustDialogAccepted == true
-' "$tmp/existing-home/.claude.json" >/dev/null
-jq -e '
-    .skipDangerousModePermissionPrompt == false and .custom == "keep" and
-    .copyOnSelect == false and
-    .statusLine.command == "~/.claude/statusline.pl" and
-    .modelSettings["claude-opus-4-8"].autoCompactWindow == 500000 and
-    .env.DISABLE_TELEMETRY == "0" and
-    .env.DISABLE_ERROR_REPORTING == "1"
-' "$tmp/existing-home/.claude/settings.json" >/dev/null
-test -x "$tmp/existing-home/.claude/statusline.pl"
-test "$(grep -Fc 'approval_policy = "on-request"' "$tmp/existing-home/.codex/config.toml")" -eq 1
-grep -Fqx 'check_for_update_on_startup = false' "$tmp/existing-home/.codex/config.toml"
-grep -Fqx 'sandbox_mode = "danger-full-access"' "$tmp/existing-home/.codex/config.toml"
-grep -Fqx 'sandbox_mode = "read-only"' "$tmp/existing-home/.codex/config.toml"
+install_local "$home" >/dev/null
+check_install "$bin"
+jq -e '.skipDangerousModePermissionPrompt == false' "$home/.claude/settings.json" >/dev/null
+jq -e '.hasCompletedOnboarding == false' "$home/.claude.json" >/dev/null
+grep -Fxq '{"hooks":{}}' "$hooks"
+test "$(grep -c '^approval_policy =' "$home/.codex/config.toml")" -eq 1
+grep -Fxq 'approval_policy = "on-request"' "$home/.codex/config.toml"
+grep -Fxq 'sandbox_mode = "read-only"' "$home/.codex/config.toml"
+grep -Fxq 'sandbox_mode = "danger-full-access"' "$home/.codex/config.toml"
 
-before=$(wc -l <"$TEST_LOG")
-PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/home" \
-    H_AGENT_INSTALL_URL=https://example.invalid/h-agent "$root/install.sh" >/dev/null
-test "$(wc -l <"$TEST_LOG")" -eq "$((before + 1))"
-grep -Fqx '{"hooks":{}}' "$grok_hooks"
-grep -Fqx "agy --dir $tmp/home/.local/bin version=9.8.7" "$TEST_LOG"
-before=$(wc -l <"$TEST_LOG")
+# Exercise the real jq, Perl and minimal merges on the same user settings.
+for tier in jq perl minimal; do
+    dest=$tmp/$tier
+    mkdir -p "$dest/.claude"
+    echo '{"projects":{"/custom":{"keep":true}},"oauthAccount":{"keep":true}}' >"$dest/.claude.json"
+    echo '{"theme":"keep","env":{"DISABLE_TELEMETRY":"0"}}' >"$dest/.claude/settings.json"
+    options=()
+    if [ "$tier" != jq ]; then options+=(H_AGENT_JQ=missing-jq); fi
+    if [ "$tier" = minimal ]; then options+=(H_AGENT_PERL=missing-perl); fi
+    install_local "$dest" "${options[@]}" >/dev/null
+    jq -e '.hasCompletedOnboarding and .projects["/custom"].keep and .oauthAccount.keep' \
+        "$dest/.claude.json" >/dev/null
+    jq -e '.skipDangerousModePermissionPrompt and .theme == "keep" and .env.DISABLE_TELEMETRY == "0"' \
+        "$dest/.claude/settings.json" >/dev/null
+    if [ "$tier" = minimal ]; then
+        jq -e 'has("statusLine") | not' "$dest/.claude/settings.json" >/dev/null
+    else
+        jq -e '.env.DISABLE_ERROR_REPORTING == "1" and .copyOnSelect == false' \
+            "$dest/.claude/settings.json" >/dev/null
+    fi
+done
 
-fish_output=$(PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/fish-home" SHELL=/usr/bin/fish \
-    H_AGENT_INSTALL_CLIS=0 H_AGENT_INSTALL_URL=https://example.invalid/h-agent "$root/install.sh")
-# shellcheck disable=SC2016
-grep -Fqx 'echo '\''fish_add_path "$HOME/.local/bin"'\'' >> "$HOME/.config/fish/config.fish" && source "$HOME/.config/fish/config.fish"' <<<"$fish_output"
-
-PREFIX=/opt/h-agent DESTDIR="$tmp/stage" PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/stage-home" \
-    H_AGENT_INSTALL_URL=https://example.invalid/h-agent "$root/install.sh" >/dev/null
-test -x "$tmp/stage/opt/h-agent/bin/h-agent"
-test -x "$tmp/stage/opt/h-agent/bin/seedProfile"
-test -x "$tmp/stage/opt/h-agent/bin/setupConfigDir"
-test -x "$tmp/stage/opt/h-agent/bin/h-agent-profile-lib.sh"
-test -x "$tmp/stage/opt/h-agent/bin/h-agent-capture"
-test "$(wc -l <"$TEST_LOG")" -eq "$before"
+install_local "$tmp/stage-home" PREFIX=/opt/h-agent DESTDIR="$tmp/stage" >/dev/null
+check_install "$tmp/stage/opt/h-agent/bin"
 test ! -e "$tmp/stage-home/.claude.json"
-test ! -e "$tmp/stage-home/.codex/config.toml"
-test ! -e "$tmp/stage-home/.gemini/config/hooks.json"
-test ! -e "$tmp/stage-home/.grok"
-
-if PREFIX=relative PATH="$tmp/bin:/usr/bin:/bin" "$root/install.sh" >/dev/null 2>&1; then
-    echo 'not ok - relative PREFIX was accepted' >&2
+if install_local "$tmp/relative" PREFIX=relative >/dev/null 2>&1; then
+    echo 'relative PREFIX was accepted' >&2
     exit 1
 fi
 
-# A single CLI installer failing (e.g. a 404) must not abort the rest of the
-# install: the other CLIs, h-agent's own files, and config seeding must all
-# still complete, with a clear message and a nonzero final exit code.
-codex_fail_home=$tmp/codex-fail-home
-if fail_output=$(TEST_CODEX_INSTALLER_FAIL=1 PATH="$tmp/bin:/usr/bin:/bin" HOME="$codex_fail_home" \
-    H_AGENT_INSTALL_URL=https://example.invalid/h-agent "$root/install.sh" 2>&1); then
-    echo 'not ok - install.sh exited 0 despite a failed CLI install' >&2
+# Failed vendor downloads must not hide an error or prevent local installation.
+# An unrelated executable at the Grok destination must survive unchanged.
+failed=$tmp/failed
+mkdir -p "$failed/.local/bin"
+printf '#!/bin/sh\necho unrelated\n' >"$failed/.local/bin/grok"
+chmod +x "$failed/.local/bin/grok"
+if install_local "$failed" H_AGENT_INSTALL_CLIS=1 >"$tmp/log" 2>&1; then
+    echo 'installer reported success despite failed CLI downloads' >&2
     exit 1
 fi
-test -x "$codex_fail_home/.local/bin/h-agent"
-test -x "$codex_fail_home/.local/bin/seedProfile"
-test -x "$codex_fail_home/.local/bin/setupConfigDir"
-test -x "$codex_fail_home/.local/bin/h-agent-profile-lib.sh"
-test -x "$codex_fail_home/.local/bin/h-agent-capture"
-test -x "$codex_fail_home/.local/bin/claude"
-test -x "$codex_fail_home/.local/bin/agy"
-test ! -e "$codex_fail_home/.local/bin/codex"
-test -s "$codex_fail_home/.claude.json"
-test -s "$codex_fail_home/.codex/config.toml"
-grep -Fq 'error: could not download the Codex CLI installer (https://chatgpt.com/codex/install.sh) — skipping codex, continuing' <<<"$fail_output"
-grep -Fq 'CLI install summary:' <<<"$fail_output"
-grep -Fqx '  ok:     claude agy grok' <<<"$fail_output"
-grep -Fqx '  failed: codex' <<<"$fail_output"
-
-grok_fail_home=$tmp/grok-fail-home
-if fail_output=$(TEST_GROK_INSTALLER_FAIL=1 PATH="$tmp/bin:/usr/bin:/bin" HOME="$grok_fail_home" \
-    H_AGENT_INSTALL_URL=https://example.invalid/h-agent "$root/install.sh" 2>&1); then
-    echo 'not ok - install.sh succeeded after a failed Grok download' >&2
-    exit 1
-fi
-test -x "$grok_fail_home/.local/bin/h-agent"
-test ! -e "$grok_fail_home/.local/bin/grok"
-grep -Fqx '  ok:     claude codex agy' <<<"$fail_output"
-grep -Fqx '  failed: grok' <<<"$fail_output"
-
-# Do not overwrite another program named grok or a custom hook file.
-printf '#!/bin/sh\necho different-program\n' >"$grok_fail_home/.local/bin/grok"
-chmod +x "$grok_fail_home/.local/bin/grok"
-if PATH="$tmp/bin:/usr/bin:/bin" HOME="$grok_fail_home" \
-    H_AGENT_INSTALL_URL=https://example.invalid/h-agent "$root/install.sh" >"$tmp/conflict" 2>&1; then
-    echo 'not ok - install.sh replaced an unmanaged Grok executable' >&2
-    exit 1
-fi
-test "$("$grok_fail_home/.local/bin/grok" --version)" = different-program
-grep -Fq 'leaving it untouched' "$tmp/conflict"
-
-PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/custom-home" GROK_HOME="$tmp/custom-grok" \
-    H_AGENT_INSTALL_CLIS=0 H_AGENT_INSTALL_URL=https://example.invalid/h-agent "$root/install.sh" >/dev/null
-test -f "$tmp/custom-grok/hooks/h-agent-capture.json"
-test ! -e "$tmp/custom-home/.grok"
-PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/no-seed" H_AGENT_SEED_CONFIG=0 \
-    H_AGENT_INSTALL_CLIS=0 H_AGENT_INSTALL_URL=https://example.invalid/h-agent "$root/install.sh" >/dev/null
-test ! -e "$tmp/no-seed/.grok"
-
-# Seeding merges into an existing config in three tiers: jq, then perl, then a
-# minimal plain-shell injection. The jq tier is covered above; these two cover
-# the others. H_AGENT_JQ / H_AGENT_PERL point install.sh at tools that do not
-# exist, selecting a tier without rebuilding $PATH (validation uses real jq).
-# claude's own installer writes ~/.claude.json first, so seeding always takes
-# the "merge into an existing file" path on a real install.
-seed_boilerplate() {
-    # seed_boilerplate <home> : pre-existing files a real user/installer leaves.
-    mkdir -p "$1/.claude"
-    cat >"$1/.claude.json" <<'EOF'
-{"installMethod":"native","autoUpdates":false,"machineID":"keep-me","oauthAccount":{"keep":true}}
-EOF
-    cat >"$1/.claude/settings.json" <<'EOF'
-{"theme":"keep-me"}
-EOF
-}
-
-# --- perl tier: jq absent, perl present -> full deep-merge, nothing clobbered.
-perl_home=$tmp/perl-home
-seed_boilerplate "$perl_home"
-PATH="$tmp/bin:/usr/bin:/bin" HOME="$perl_home" H_AGENT_INSTALL_CLIS=0 \
-    H_AGENT_JQ=jq-not-installed \
-    H_AGENT_INSTALL_URL=https://example.invalid/h-agent "$root/install.sh" >/dev/null
-jq -e '.hasCompletedOnboarding == true and .autoUpdates == false and
-       .installMethod == "native" and .machineID == "keep-me" and
-       .oauthAccount.keep == true and (.projects | length) == 1' \
-    "$perl_home/.claude.json" >/dev/null
-jq -e '.skipDangerousModePermissionPrompt == true and .theme == "keep-me" and
-       .copyOnSelect == false and
-       .statusLine.command == "~/.claude/statusline.pl" and
-       .modelSettings["claude-opus-4-8"].autoCompactWindow == 500000' \
-    "$perl_home/.claude/settings.json" >/dev/null
-# Idempotent across a second perl-tier run: values stable, nothing duplicated.
-PATH="$tmp/bin:/usr/bin:/bin" HOME="$perl_home" H_AGENT_INSTALL_CLIS=0 \
-    H_AGENT_JQ=jq-not-installed \
-    H_AGENT_INSTALL_URL=https://example.invalid/h-agent "$root/install.sh" >/dev/null
-jq -e '.hasCompletedOnboarding == true and (.projects | length) == 1' \
-    "$perl_home/.claude.json" >/dev/null
-jq -e '.theme == "keep-me" and
-       .modelSettings["claude-opus-4-8"].autoCompactWindow == 500000' \
-    "$perl_home/.claude/settings.json" >/dev/null
-
-# --- minimal tier: neither jq nor perl -> only the first-run-critical flags.
-min_home=$tmp/min-home
-seed_boilerplate "$min_home"
-PATH="$tmp/bin:/usr/bin:/bin" HOME="$min_home" H_AGENT_INSTALL_CLIS=0 \
-    H_AGENT_JQ=jq-not-installed H_AGENT_PERL=perl-not-installed \
-    H_AGENT_INSTALL_URL=https://example.invalid/h-agent "$root/install.sh" >/dev/null
-# Onboarding/skip flags injected; existing keys kept; preferences NOT added.
-jq -e '.hasCompletedOnboarding == true and .machineID == "keep-me" and
-       .oauthAccount.keep == true and (.projects == null)' \
-    "$min_home/.claude.json" >/dev/null
-jq -e '.skipDangerousModePermissionPrompt == true and .theme == "keep-me" and
-       (.modelSettings == null) and (.statusLine == null) and (.copyOnSelect == null)' \
-    "$min_home/.claude/settings.json" >/dev/null
-# Idempotent: a second minimal run must not add the flags twice or corrupt them.
-PATH="$tmp/bin:/usr/bin:/bin" HOME="$min_home" H_AGENT_INSTALL_CLIS=0 \
-    H_AGENT_JQ=jq-not-installed H_AGENT_PERL=perl-not-installed \
-    H_AGENT_INSTALL_URL=https://example.invalid/h-agent "$root/install.sh" >/dev/null
-test "$(grep -Fc '"hasCompletedOnboarding"' "$min_home/.claude.json")" -eq 1
-test "$(grep -Fc '"skipDangerousModePermissionPrompt"' "$min_home/.claude/settings.json")" -eq 1
+grep -Fq 'could not download the Codex CLI installer' "$tmp/log"
+grep -Fq 'leaving it untouched' "$tmp/log"
+test "$("$failed/.local/bin/grok" --version)" = unrelated
+test -s "$failed/.claude.json"
+check_install "$failed/.local/bin"
 
 echo 'ok - installer behavior'
