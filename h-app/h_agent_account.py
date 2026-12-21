@@ -9,7 +9,7 @@ import stat
 import sys
 
 
-def account_dir(cli, name, *, prepare=False):
+def account_dir(cli, name, action):
     if (cli not in ("claude", "codex", "grok") or name == "default" or ".." in name
             or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,254}", name)):
         raise ValueError("invalid CLI or account name")
@@ -18,6 +18,9 @@ def account_dir(cli, name, *, prepare=False):
         raise ValueError("invalid account configuration path")
 
     target = config / "h-agent" / "accounts" / cli / name
+    # Compare inherited roots before login creates any directories.
+    if action == "path":
+        return target
     flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
     fd = os.open(target.anchor, flags)
     try:
@@ -25,7 +28,7 @@ def account_dir(cli, name, *, prepare=False):
         current = Path(target.anchor)
         for part in target.parts[1:]:
             current /= part
-            if prepare:
+            if action == "prepare":
                 with suppress(FileExistsError):
                     os.mkdir(part, 0o700, dir_fd=fd)
             child = os.open(part, flags, dir_fd=fd)
@@ -44,14 +47,14 @@ def account_dir(cli, name, *, prepare=False):
 
 
 def main(args):
-    if len(args) != 3 or args[0] not in ("prepare", "resolve"):
-        print("usage: h_agent_account.py prepare|resolve CLI NAME", file=sys.stderr)
+    if len(args) != 3 or args[0] not in ("path", "prepare", "resolve"):
+        print("usage: h_agent_account.py path|prepare|resolve CLI NAME", file=sys.stderr)
         return 2
     action, cli, name = args
     if action == "prepare":
         os.umask(0o077)
     try:
-        path = account_dir(cli, name, prepare=action == "prepare")
+        path = account_dir(cli, name, action)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
