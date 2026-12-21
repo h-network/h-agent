@@ -1419,9 +1419,12 @@ esac
 
 if [ "$run" = 1 ]; then
     # Each CLI's own one-shot form. The prompt travels byte for byte on
-    # stdin, so leading dashes and newlines stay literal.
+    # stdin, so leading dashes and newlines stay literal. Claude and Codex
+    # keep no native transcript of the run; agy and Grok have no such switch.
     case "$cli" in
-        claude) set -- "${flags[@]}" -p "$@" ;;
+        claude)
+            has_option --no-session-persistence "$@" || set -- --no-session-persistence "$@"
+            set -- "${flags[@]}" -p "$@" ;;
         codex)
             # Approval and other top-level-only options go before exec,
             # exec's own options after it.
@@ -1441,6 +1444,7 @@ if [ "$run" = 1 ]; then
                 esac
                 shift
             done
+            has_option --ephemeral ${codex_exec[@]+"${codex_exec[@]}"} || codex_exec=(--ephemeral ${codex_exec[@]+"${codex_exec[@]}"})
             set -- "${flags[@]}" ${codex_top[@]+"${codex_top[@]}"} exec ${codex_exec[@]+"${codex_exec[@]}"} - ;;
         grok) set -- "${flags[@]}" "$@" --prompt-file /dev/stdin ;;
         # agy answers a piped prompt once and exits; a terminal opens its TUI.
