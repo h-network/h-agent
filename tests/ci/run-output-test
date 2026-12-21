@@ -271,9 +271,10 @@ assert_usage forget --help
 assert_usage forget -h
 status=0; "$root/h-agent" session forget -dash 2>/dev/null || status=$?
 [ "$status" = 2 ] || fail "option-like name without --: $status"
-[ -e "$HOME/.h-agent/sessions/--help.jsonl" ] && [ -e "$HOME/.h-agent/sessions/-dash.jsonl" ] ||
+{ [ -e "$HOME/.h-agent/sessions/--help.jsonl" ] && [ -e "$HOME/.h-agent/sessions/-dash.jsonl" ]; } ||
     fail 'an option deleted a session'
-"$root/h-agent" session forget -- --help && "$root/h-agent" session forget -- -dash || fail 'forget -- NAME'
+"$root/h-agent" session forget -- --help || fail 'forget -- --help'
+"$root/h-agent" session forget -- -dash || fail 'forget -- -dash'
 
 [ -z "$("$root/h-agent" session forget beta 2>&1)" ] || fail 'forget is not silent'
 [ "$("$root/h-agent" session list)" = alpha ] || fail 'forget removed the wrong session'
