@@ -161,6 +161,10 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(("127.0.0.1", 0)
     assert code == 0 and saved("nowin") == {"provider_url": url, "model": "ready"}, out
     code, out = probe(url, "--save-profile", "abort", tty_input="9\n")
     assert code == 1 and saved("abort") is None, out
+    code, out = probe(url, "--save-profile", "blank", tty_input="1\n\n")
+    assert code == 0 and saved("blank") == {"provider_url": url, "model": "ready"}, out
+    code, out = probe(url, "--save-profile", "eof", tty_input="1\n\x04")
+    assert code == 1 and "aborted" in out and saved("eof") is None, out
     assert "/v1/responses" in open(home + "/curl-argv").read()
     server.shutdown()
 PY

@@ -392,7 +392,11 @@ probe_provider() {
     if [[ $advertised =~ ^[1-9][0-9]{0,8}$ ]] && [ -t 0 ]; then
         printf 'Save context_window %s (the endpoint'"'"'s max_model_len for %s)? [y/N] ' \
             "$advertised" "$model" >&2
-        IFS= read -r answer || answer=''
+        # End of input aborts; a blank line declines.
+        if ! IFS= read -r answer; then
+            echo 'aborted; nothing saved' >&2
+            return 1
+        fi
         case "$answer" in y|Y|yes|YES) window=$advertised ;; esac
     fi
     hap_save_provider_profile "$save" "$url" "$model" "$window"
