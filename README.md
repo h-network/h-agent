@@ -459,27 +459,54 @@ uses `--resume ID --fork-session`. Grok keeps its own session files.
 Use a [named account](#vendor-accounts) for a separate Grok configuration
 directory. Prepare its capture hooks separately if you need command logging.
 
-#### MCP servers in Grok
+### MCP servers
 
-`h-agent mcp add` manages the shared registry. On launch, h-agent uses
-`grok mcp add` for missing HTTP and stdio servers. Grok saves these entries
-in its user configuration. A same-name native entry is preserved. If the
-settings differ, h-agent warns and keeps the native configuration.
-To apply a changed registry entry, remove the old native entry first.
+Use `h-agent mcp add` to register a local stdio command or an explicit
+HTTPS endpoint. The registry requires `jq` and defaults to
+`~/.config/h-agent/mcp.json`. Set `AGENT_MCP_FILE` to use another file.
 
 ```sh
-h-agent mcp add docs --url https://docs.example.org/mcp --token-file "$HOME/.config/docs/token"
-h-agent grok
-h-agent grok mcp list
-h-agent mcp remove docs
-h-agent grok mcp remove --scope user docs
+h-agent mcp add localdocs -- python3 /opt/tools/docs_server.py
+h-agent mcp add publicdocs --url https://docs.example.org/mcp
+h-agent mcp add issues --url https://issues.example.org/mcp --token-env ISSUES_TOKEN
+h-agent mcp add wiki --url https://wiki.example.org/mcp --token-file "$HOME/.config/wiki/token"
+h-agent mcp list
 ```
 
-HTTP bearer tokens are resolved at launch. Grok stores an environment
-reference in the header. Stdio `--env` values are stored literally in
-both configurations, so avoid putting secrets there. `AGENT_MCP=0` skips
-registration and token loading. Servers already in Grok's configuration
-remain registered until removed with its native command.
+For bearer authentication, choose either a token file or the name of an
+exported variable. h-agent reads it at launch and skips the entry if the
+token is missing or empty. Stdio `--env KEY=VALUE` entries are stored
+literally, so keep secrets out of them.
+
+Claude and Codex receive registry entries per launch. Grok saves missing
+entries in its user configuration and stores a reference to the bearer
+variable. It keeps existing same-name entries and warns on conflicts.
+To replace or remove one, update the registry and remove the native
+entry in the same Grok account.
+
+```sh
+h-agent mcp remove wiki
+h-agent grok mcp remove --scope user wiki
+```
+
+#### Provider-managed connectors
+
+Interactive launches and `h-agent run` (including `serve` turns) ask the CLI
+to disable provider-managed connectors by default. To use native discovery,
+set `"cloud_mcp": true` in a [launch profile](#launch-profiles). This
+doesn't force connectors on. Direct native management commands skip the
+profile. agy keeps its own MCP configuration and ignores the registry.
+
+| CLI | Default request | Explicit launch override |
+| --- | --- | --- |
+| Claude | `ENABLE_CLAUDEAI_MCP_SERVERS=false` | An existing value of that variable wins |
+| Codex | `-c features.apps=false` | A native `features.apps` override, `--enable apps` or `--disable apps` wins |
+| Grok | `GROK_MANAGED_MCPS_ENABLED=false` and `GROK_MANAGED_MCP_GATEWAY_TOOLS_ENABLED=false` | Each existing variable wins independently |
+
+These preferences leave explicitly registered stdio and HTTPS servers
+available. `AGENT_MCP=0` independently skips h-agent registry loading and
+token resolution. Neither control removes existing registrations, filters
+project or plugin servers, blocks network access or guarantees isolation.
 
 ### Command capture
 
@@ -619,6 +646,7 @@ retains its legacy value of `1`.
 | `effort` | `"high"` |
 | `skip_permissions` | `true` for externally sandboxed sessions |
 | `memory`, `subagents`, `web_search` | `false` requests disabling each feature where supported. `true` leaves native behavior in place |
+| `cloud_mcp` | `false` requests disabling [provider-managed connectors](#provider-managed-connectors). `true` leaves native behavior in place |
 | `auto_compact` | Target 600000 tokens where supported |
 | `context_window` | Unset. Optional model capacity in tokens. See [local inference](#local-inference) |
 
@@ -631,7 +659,7 @@ and effort, booleans for switches, and token counts from 1 to 999999999 (integer
 Names may contain letters, digits, underscores, hyphens and dots, with no
 leading dot or `..`. Missing named files, invalid fields and unknown keys
 stop the launch. Keep credentials out of these files. Launch profiles leave
-login directories, MCP, capture hooks and idle compaction settings alone.
+login directories, explicit MCP registrations, capture hooks and idle compaction settings alone.
 
 ### Local inference
 
