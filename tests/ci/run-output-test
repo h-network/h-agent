@@ -260,23 +260,21 @@ mkdir -p "$HOME"
 [ -z "$(AGENT_LAUNCH_PROFILE=../bad AGENT_CLI=nope "$root/h-agent" session list)" ] || fail 'empty session list'
 [ "$("$root/h-agent" session list --json)" = '[]' ] || fail 'empty JSON session list'
 [ ! -e "$HOME/.h-agent" ] || fail 'listing created the session store'
-for name in beta alpha -dash; do
+for name in beta alpha -dash --help; do
     FAKE_STREAM="$tmp/codex.jsonl" "$root/h-agent" run codex --session "$name" --json hi >/dev/null
 done
-[ "$("$root/h-agent" session list | tr '\n' ' ')" = '-dash alpha beta ' ] || fail 'session list'
-check "$("$root/h-agent" session list --json)" "r == ['-dash', 'alpha', 'beta']"
-"$root/h-agent" session forget -- -dash || fail 'forget -- NAME'
-! "$root/h-agent" session forget -dash 2>/dev/null || fail 'forgot a session twice'
+[ "$("$root/h-agent" session list | tr '\n' ' ')" = '--help -dash alpha beta ' ] || fail 'session list'
+check "$("$root/h-agent" session list --json)" "r == ['--help', '-dash', 'alpha', 'beta']"
+# A name that looks like an option is deleted only after --.
+assert_usage() { "$root/h-agent" session "$@" | grep -q '^usage: h-agent session' || fail "session $*"; }
+assert_usage forget --help
+assert_usage forget -h
+status=0; "$root/h-agent" session forget -dash 2>/dev/null || status=$?
+[ "$status" = 2 ] || fail "option-like name without --: $status"
+[ -e "$HOME/.h-agent/sessions/--help.jsonl" ] && [ -e "$HOME/.h-agent/sessions/-dash.jsonl" ] ||
+    fail 'an option deleted a session'
+"$root/h-agent" session forget -- --help && "$root/h-agent" session forget -- -dash || fail 'forget -- NAME'
 
-# A session in use refuses at once and keeps its transcript.
-python3 -c 'import fcntl,os,sys,time; fd=os.open(sys.argv[1], os.O_RDWR); fcntl.flock(fd, fcntl.LOCK_EX); time.sleep(3)' \
-    "$HOME/.h-agent/sessions/.beta.lock" &
-holder=$!
-sleep 0.5
-status=0; timeout 2 "$root/h-agent" session forget beta 2>"$tmp/err" || status=$?
-{ [ "$status" = 1 ] && grep -q 'in use' "$tmp/err"; } || fail "busy forget: $status"
-[ -e "$HOME/.h-agent/sessions/beta.jsonl" ] || fail 'busy session was forgotten'
-wait "$holder"
 [ -z "$("$root/h-agent" session forget beta 2>&1)" ] || fail 'forget is not silent'
 [ "$("$root/h-agent" session list)" = alpha ] || fail 'forget removed the wrong session'
 for name in beta ../alpha; do

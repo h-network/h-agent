@@ -328,9 +328,14 @@ def session(argv):
             for name in names:
                 print(name)
         return 0
-    # NAME is never an option; -- may precede one that starts with a dash.
+    # Only after -- may a name start with a dash, so no option deletes.
+    if argv[:1] == ["forget"] and argv[1:2] in (["-h"], ["--help"]):
+        sys.stdout.write(SESSION_USAGE)
+        return 0
     if argv[1:2] == ["--"]:
         argv = argv[:1] + argv[2:]
+    elif argv[1:2] and argv[1].startswith("-"):
+        argv = []
     if len(argv) != 2 or argv[0] != "forget":
         sys.stderr.write(SESSION_USAGE)
         return 2
