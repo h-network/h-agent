@@ -173,6 +173,37 @@ testing only, set it to a loopback HTTP Bot API stub for both commands and
 use fake tokens. This override is never saved. In an h-ui checkout,
 `python3 -s tools/demo_telegram.py` runs a separate scripted preview.
 
+### Spoken replies (preview)
+
+The preview needs the companion h-ui checkout with voice support. The
+bundled [h-ui version](#install-the-client) still supports text only.
+Keep your existing bot pairing. Stop its current poller before starting
+the preview.
+
+```sh
+h-agent setup voice
+H_AGENT_UI_PATH=/absolute/path/to/voice-enabled/h-ui \
+  h-agent serve --client telegram:work --voice ospf
+```
+
+Setup downloads Piper, FFmpeg and the English Bryce Medium voice. It needs
+Python 3.10+, pip, compatible binary wheels and about 425 MiB of installed
+space. It checks both model files and renders a test phrase before making
+the voice available. Running setup again checks the installed voice locally.
+The files live under `${XDG_DATA_HOME:-~/.local/share}/h-agent/telegram-voice/`
+in a directory for the current Python version.
+
+With `--voice`, the bot sends the complete text first, then a voice note at
+1.2× speed. For long answers it reads up to 600 characters and points you
+to the text. Use `/voice off` to mute or `/voice on` to resume for this
+process. Start without `--voice` for text only. Each bot has its own switch.
+
+Speech runs locally on the CPU. Telegram still receives the text and voice
+note. Your selected model provider is unchanged. The bot speaks only successful
+answers, skips progress and errors, and keeps audio out of session history.
+A failed render, busy speech worker or failed upload leaves the text available.
+Voice input is outside this preview.
+
 ## CLI coverage
 
 Paths in this table are relative to `/api/v1`. Inspect `GET /capabilities`
@@ -216,7 +247,7 @@ an account on the host.
 | `account login`, interactive launch, native `fork` or resume | `POST /host-requests` | Local operator controls the terminal and decision. |
 | `serve --requests`, `--consent ID`, `--deny ID` | Local shell only | A bearer cannot grant its own request. |
 | Other `<cli> mcp …`, arbitrary vendor flags, login options, raw command or credential bindings | Use the corresponding CLI directly on the host | Unrestricted arguments would expose program execution, files or credentials. |
-| `setup PROVIDER`, `setup telegram [NAME]`, `serve [--port N] [--client telegram[:NAME]] [--manage LIST] SESSION`, cwd, account roots, installation and seeding | Host setup | Enter credentials locally. No HTTP bind, install, root or directory switch. |
+| `setup PROVIDER`, `setup telegram [NAME]`, `setup voice`, `serve [--port N] [--client telegram[:NAME] [--voice]] [--manage LIST] SESSION`, cwd, account roots, installation and seeding | Host setup | Enter credentials locally. No HTTP bind, install, root or directory switch. |
 
 ### Switch CLI without losing the conversation
 

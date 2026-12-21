@@ -3,7 +3,7 @@
 Telegram client, and stop both together.
 
 The launcher execs this file as
-    python3 -I h_agent_serve_cli.py serve [--port N] [--client telegram[:NAME]] [--manage GROUPS] SESSION
+    python3 -I h_agent_serve_cli.py serve [--port N] [--client telegram[:NAME] [--voice]] [--manage GROUPS] SESSION
     python3 -I h_agent_serve_cli.py serve --requests | --consent ID | --deny ID
 """
 
@@ -26,24 +26,27 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from h_agent_client import load_client, telegram_api_base, validate_name
 
-USAGE = ("usage: h-agent serve [--port N] [--client telegram[:NAME]] [--manage GROUPS] SESSION\n"
+USAGE = ("usage: h-agent serve [--port N] [--client telegram[:NAME] [--voice]] [--manage GROUPS] SESSION\n"
          "       h-agent serve --requests | --consent ID | --deny ID\n\n"
          "Use 'h-agent setup telegram [NAME]' to pair a bot. An explicit name always\n"
-         "uses that saved bot. Plain telegram uses the environment pair or the saved default.\n")
+         "uses that saved bot. Plain telegram uses the environment pair or the saved default.\n"
+         "Use 'h-agent setup voice' once before adding --voice for spoken replies.\n")
 CLIENT_MODULE = "h_ui.surfaces.telegram"
 UI_REVISION = "3eeabb79a81a066abc8b4beac4fb1e0ced3608dc"
 # The client runs isolated (-I) from an explicit checkout, the pinned
 # installation or site-packages, never through cwd or PYTHONPATH.
 CLIENT_BOOT = (
     "import importlib.util, runpy, sys\n"
-    "root, check = sys.argv[1], sys.argv[2] == 'check'\n"
+    "root, mode = sys.argv[1:3]\n"
     "del sys.argv[1:]\n"
     "if root: sys.path.insert(0, root)\n"
-    "if check: sys.exit(0 if importlib.util.find_spec(%r) else 1)\n"
+    "if mode != 'run':\n"
+    "    name = %r + ('.voice' if mode == 'check-voice' else '')\n"
+    "    sys.exit(0 if importlib.util.find_spec(name) else 1)\n"
     "runpy.run_module(%r, run_name='__main__', alter_sys=True)\n" % (CLIENT_MODULE, CLIENT_MODULE))
 # Secrets for the API and the client never reach the CLI the service runs.
 WITHHELD = ("H_AGENT_SERVE_TOKEN", "BACKEND_URL", "BACKEND_TOKEN", "TELEGRAM_BOT_TOKEN",
-            "TELEGRAM_ALLOWED_CHAT_IDS", "TELEGRAM_API_BASE")
+            "TELEGRAM_ALLOWED_CHAT_IDS", "TELEGRAM_API_BASE", "TELEGRAM_VOICE_HELPER", "TELEGRAM_VOICE_DIR")
 GROUPS = ("read", "log", "accounts", "probe", "mcp", "host")
 # Host settings serve reads from the caller; all other H_AGENT_SERVE_* are its own.
 OPERATOR = ("H_AGENT_SERVE_PROBE_ORIGINS",)
@@ -56,6 +59,7 @@ class Usage(Exception):
 
 def parse(argv):
     port, client, manage, names = 0, None, [], []
+    voice = False
     args = list(argv)
     while args:
         arg = args.pop(0)
@@ -87,13 +91,17 @@ def parse(argv):
                     except ValueError as exc:
                         raise Usage(str(exc)) from None
                 client = value
+        elif arg == "--voice":
+            voice = True
         elif arg.startswith("-"):
             raise Usage(f"unknown option {arg}")
         else:
             names.append(arg)
     if len(names) != 1:
         raise Usage("give exactly one SESSION")
-    return port, client, sorted(set(manage)), names[0]
+    if voice and not client:
+        raise Usage("--voice requires --client telegram[:NAME]")
+    return port, client, sorted(set(manage)), names[0], voice
 
 
 def client_env(client, token):
@@ -137,8 +145,8 @@ def client_command(mode):
     return [sys.executable, "-I", "-B", "-c", CLIENT_BOOT, root, mode]
 
 
-def client_installed():
-    result = subprocess.run(client_command("check"), env={"PATH": os.environ.get("PATH", "")},
+def client_installed(mode="check"):
+    result = subprocess.run(client_command(mode), env={"PATH": os.environ.get("PATH", "")},
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return result.returncode == 0
 
@@ -262,7 +270,7 @@ def serve(argv):
             print(f"h-agent serve: {exc}", file=sys.stderr)
             return 2
     try:
-        port, client, manage, session = parse(argv)
+        port, client, manage, session, voice = parse(argv)
         token = os.environ.get("H_AGENT_SERVE_TOKEN", "")
         if token and (len(token) < 16 or re.search(r"[\s\x00-\x1f\x7f]", token)):
             raise Usage("H_AGENT_SERVE_TOKEN must be at least 16 visible characters")
@@ -272,6 +280,15 @@ def serve(argv):
         if client and not client_installed():
             raise Usage(f"--client telegram needs the h-ui Telegram client ({CLIENT_MODULE}): install it"
                         " or set H_AGENT_UI_PATH to an h-ui checkout")
+        if voice:
+            import h_agent_voice
+            bundle = h_agent_voice.directory()
+            if not h_agent_voice.ready(bundle):
+                raise Usage("run 'h-agent setup voice' before using --voice")
+            if not client_installed("check-voice"):
+                raise Usage("--voice needs an h-ui client with voice support. Check H_AGENT_UI_PATH.")
+            cenv["TELEGRAM_VOICE_HELPER"] = str(Path(h_agent_voice.__file__).resolve())
+            cenv["TELEGRAM_VOICE_DIR"] = str(bundle)
     except Usage as exc:
         print(f"h-agent serve: {exc}", file=sys.stderr)
         return 2

@@ -20,6 +20,7 @@ from h_agent_account import account_dir, saved_token, update_token, validate_tok
 PROVIDERS = ("claude", "codex", "grok", "agy")
 USAGE = """usage: h-agent setup <claude|codex|grok|agy>
        h-agent setup telegram [NAME]
+       h-agent setup voice
 
 Enter an account name (default, work, etc.) and an optional hidden
 Claude OAuth token, OpenAI API key or xAI API key. Enter keeps an existing
@@ -29,7 +30,8 @@ Repeat for another account, then select it with 'run --account NAME'.
 Save a bot for one private chat. NAME defaults to default. Stop any other
 poller for this bot first. Enter the token at the hidden prompt, then
 pair with a one-time /start link or enter a known private chat ID.
-Run 'h-agent serve --client telegram:NAME SESSION' to use the saved bot."""
+Run 'h-agent serve --client telegram:NAME SESSION' to use the saved bot.
+Use 'h-agent setup voice' to install optional local speech for --voice."""
 PAIR_SECONDS = 120
 
 
@@ -225,8 +227,17 @@ def setup(name):
 
 def main(argv):
     if argv in (["-h"], ["--help"], ["help"]) or (len(argv) == 2 and
-            argv[0] in (*PROVIDERS, "telegram") and argv[1] in ("-h", "--help")):
+            argv[0] in (*PROVIDERS, "telegram", "voice") and argv[1] in ("-h", "--help")):
         print(USAGE)
+        return 0
+    if argv == ["voice"]:
+        from h_agent_voice import install
+        try:
+            install()
+        except (ValueError, OSError) as exc:
+            print(f"h-agent setup: {exc}", file=sys.stderr)
+            return 1
+        print("Voice ready. Run 'h-agent serve --client telegram --voice SESSION'.")
         return 0
     if len(argv) == 1 and argv[0] in PROVIDERS:
         if not sys.stdin.isatty():
