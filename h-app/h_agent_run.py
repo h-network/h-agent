@@ -151,6 +151,9 @@ class Runner:
         threading.Thread(target=self.pump, args=(lines,), daemon=True).start()
         try:
             self.read(adapter, lines)
+            if not self.cancel.is_set() and hasattr(adapter, "flush"):
+                # The stream ended: let the adapter settle a pending failure.
+                adapter.flush()
             while self.child.poll() is None and self.running():
                 time.sleep(0.05)
         except ValueError:

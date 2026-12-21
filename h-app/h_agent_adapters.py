@@ -20,6 +20,12 @@ def _text(value):
     return value if isinstance(value, str) and value else None
 
 
+# Fixed messages for the failures a CLI identifies reliably.
+RATE_LIMITED = ("rate_limited", "The provider rate-limited the request.")
+AUTH_REQUIRED = ("auth_required", "The provider rejected the credentials.")
+PROVIDER_ERROR = ("provider_error", "The provider reported a server error.")
+
+
 def _error(code, message):
     return {"status": "failed", "error": {"code": code, "message": message}}
 
@@ -49,6 +55,7 @@ class Claude:
         self._session = None
         self._model = None
         self._answer_model = None
+        self._api_error = None  # (category, HTTP status) of the last API error line
 
     @staticmethod
     def stdin(prompt):
@@ -83,8 +90,12 @@ class Claude:
 
     def _assistant(self, event):
         # An API failure arrives as a synthetic message holding provider
-        # text. The terminal result reports it instead.
-        if event.get("is_api_error_message") or event.get("error"):
+        # text. Only its category and HTTP status are kept, for the result.
+        if event.get("is_api_error_message") is True:
+            status = event.get("api_error_status")
+            self._api_error = (event.get("error"), status if type(status) is int else None)
+            return []
+        if event.get("error"):
             return []
         message = event.get("message")
         blocks = message.get("content") if isinstance(message, dict) else None
@@ -125,13 +136,29 @@ class Claude:
                 out.append(done)
         return out
 
+    def _api_failure(self, event):
+        """Classify a failed run only on Claude's own category and HTTP status."""
+        if event.get("terminal_reason") != "api_error" or self._api_error is None:
+            return None
+        category, status = self._api_error
+        if status is None or event.get("api_error_status") != status:
+            return None
+        if category == "rate_limit" and status == 429:
+            return RATE_LIMITED
+        if category == "authentication_failed" and status == 401:
+            return AUTH_REQUIRED
+        if category == "server_error" and 500 <= status <= 599:
+            return PROVIDER_ERROR
+        return None
+
     def _finish(self, event):
         subtype = event.get("subtype")
         if event.get("is_error") is False and subtype == "success" and isinstance(event.get("result"), str):
             result = {"status": "completed", "response": event["result"]}
             self._model = self._answer_model or self._model
         else:
-            result = _error(*self.FAILURES.get(subtype, ("vendor_error", "The Claude run failed.")))
+            result = _error(*(self._api_failure(event) or
+                              self.FAILURES.get(subtype, ("vendor_error", "The Claude run failed."))))
         session = _text(event.get("session_id")) or self._session
         if session:
             result["vendor_session_id"] = session
@@ -158,6 +185,7 @@ class Codex:
         self._meta = {}
         self._answer = None
         self._done = set()
+        self._saw_error = False
 
     @staticmethod
     def stdin(prompt):
@@ -166,9 +194,11 @@ class Codex:
     def feed(self, event):
         kind = event.get("type")
         if self.result is not None:
-            # A stream error may be followed by turn.failed with usage.
-            if kind == "turn.failed" and self.result["status"] == "failed":
-                _usage(event, self.result)
+            return []
+        if kind == "error":
+            # Codex also reports retries this way ("Reconnecting... 2/5"), so
+            # only turn.failed ends the run.
+            self._saw_error = True
             return []
         if kind in ("item.started", "item.completed"):
             return self._item(kind, event.get("item"))
@@ -182,13 +212,21 @@ class Codex:
             result = {"status": "completed", "response": self._answer}
         elif kind in ("turn.cancelled", "turn.canceled"):
             result = {"status": "cancelled"}
-        elif kind in ("turn.completed", "turn.failed", "error"):
+        elif kind in ("turn.completed", "turn.failed"):
+            # Codex failures carry only message text, which providers can
+            # control, so none is classified further.
             result = _error("vendor_error", "Codex failed to complete the turn.")
         else:
             return []
         result.update(self._meta)
         _usage(event, result)
         self.result = result
+        return []
+
+    def flush(self):
+        """At the end of the stream, an error line without a turn result fails the run."""
+        if self.result is None and self._saw_error:
+            self.result = {**_error("vendor_error", "Codex failed to complete the turn."), **self._meta}
         return []
 
     @staticmethod

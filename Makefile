@@ -37,6 +37,7 @@ test:
 	./tests/ci/run-output-test
 	python3 -I -B tests/ci/context_test.py
 	python3 -I -B tests/ci/account_test.py
+	python3 -I -B tests/ci/adapter_test.py
 
 test-offline:
 	./tests/offline/lab-test
