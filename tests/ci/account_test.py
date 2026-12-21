@@ -31,6 +31,7 @@ class AccountTests(unittest.TestCase):
 
     def test_prepare_is_private_and_idempotent(self):
         path = self.root / "claude/work"
+        self.assertEqual(self.call("path"), str(path))
         self.call("resolve", status=3)
         self.assertFalse(self.root.parent.parent.exists())
         with ThreadPoolExecutor(max_workers=4) as pool:
