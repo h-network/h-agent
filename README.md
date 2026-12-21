@@ -397,6 +397,10 @@ The hidden prompt accepts the BotFather token. Open the pairing link in
 your private chat, press Start and confirm the chat ID in the terminal.
 The approved chat can run tools with your OS account's access.
 
+Send `/menu` to see the available CLIs, model, effort and memory controls.
+Changing CLIs keeps the same session. Use `/settings` to check the active
+selection and `/cancel` to stop a turn.
+
 Use a separate name and bot token for each additional bot. The bot, vendor
 account, launch profile and session are independent. Omit the name in both
 commands to use the default. See [selection and storage](docs/serve.md#telegram-setup)

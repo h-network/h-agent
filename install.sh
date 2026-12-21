@@ -151,7 +151,7 @@ install_grok() {
 }
 
 install_ui() {
-    local pin=652321d2f3295df896ba71c66574c1afd339cb48 archive=${H_AGENT_UI_ARCHIVE:-}
+    local pin=3eeabb79a81a066abc8b4beac4fb1e0ced3608dc archive=${H_AGENT_UI_ARCHIVE:-}
     if [ -z "$archive" ]; then
         archive=$tmpdir/h-ui.tar.gz
         download_file "https://codeload.github.com/h-network/h-ui/tar.gz/$pin" "$archive" || return 1
@@ -168,7 +168,7 @@ import sys
 import tarfile
 import tempfile
 
-expected = "d1c7ef73076f41e28c0ac2e72100fe07ac221b7cc2f6a806ca81406b0df73d74"
+expected = "c31c9c1e4ec1cd9c98332889a6c3aaad97996254774c955efe2be37c522ec64b"
 limit = 8 * 1024 * 1024
 
 

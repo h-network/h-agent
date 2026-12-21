@@ -196,9 +196,9 @@ ui=$tmp/ui
 pin=$(sed -nE 's/^UI_REVISION = "([a-f0-9]{40})"$/\1/p' h-app/h_agent_serve_cli.py)
 test -n "$pin"
 package=$ui/tree/h-ui-$pin/h_ui
-mkdir -p "$package/surfaces/telegram_fixed"
+mkdir -p "$package/surfaces/telegram"
 touch "$package/__init__.py" "$package/surfaces/__init__.py"
-echo pass >"$package/surfaces/telegram_fixed/__init__.py"
+echo pass >"$package/surfaces/telegram/__init__.py"
 echo 'never copy project files' >"$ui/tree/h-ui-$pin/README.md"
 tar -czf "$ui/source.tar.gz" -C "$ui/tree" "h-ui-$pin"
 ui_stage() {
@@ -210,7 +210,7 @@ grep -q 'does not match the pinned revision' "$tmp/log"
 test ! -e "$ui/stage"
 ui_stage H_AGENT_INSTALL_UI=0 >/dev/null
 test ! -e "$ui/stage/usr/local/lib"
-sed -E 's/^expected = "[a-f0-9]{64}"$/expected = "ebb1844269dffd806bfe1f74edaef20e2c2dd27050c0997acd3bbf5ac07b4fd9"/' \
+sed -E 's/^expected = "[a-f0-9]{64}"$/expected = "7612925f12ab9412f07ed04dbc2b76c5b442f52f0f103f1cce84ff890d6c0d70"/' \
     ./install.sh >"$ui/test-installer.sh"
 chmod +x "$ui/test-installer.sh"
 installer=$ui/test-installer.sh ui_stage H_AGENT_INSTALL_UI=1 >/dev/null
