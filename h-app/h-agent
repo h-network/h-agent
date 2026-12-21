@@ -23,6 +23,7 @@ usage: h-agent [claude|agy|codex|grok] [args...]
        h-agent [claude|agy|codex|grok] mcp ... (that CLI's own mcp command)
        h-agent probeProvider [--cli claude|codex|grok] <url> [model-id] [--save-profile NAME]
        h-agent --log [agent-name]
+       h-agent session list [--json] | forget [--] NAME
 
   claude   --dangerously-skip-permissions, tools limited to
            Bash/Read/Write/Edit/Glob/Grep
@@ -47,6 +48,9 @@ usage: h-agent [claude|agy|codex|grok] [args...]
            check a local endpoint's model on the claude, codex and grok API
            routes; --save-profile NAME saves it as a launch profile
            (see 'h-agent probeProvider --help')
+  session  list the local conversations kept by 'h-agent run --session NAME'
+           (one name per line, or a JSON array), or forget one; native CLI
+           sessions are not touched
   --log    print the capture log (AGENT_CAPTURE_FILE); optionally filtered
            to one CLI, AGENT_NAME label, or session id
 
@@ -656,6 +660,18 @@ if [ "${1:-}" = --log ] || [ "${1:-}" = log ]; then
     shift
     show_log "$@"
     exit $?
+fi
+
+if [ "${1:-}" = session ]; then
+    # Local h-agent run sessions only; no profile, MCP or CLI is involved.
+    shift
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "error: python3 is required for h-agent session" >&2
+        exit 127
+    fi
+    session_dir=${BASH_SOURCE[0]%/*}
+    [ "$session_dir" != "${BASH_SOURCE[0]}" ] || session_dir=.
+    exec python3 -I "$session_dir/h_agent_run.py" session "$@"
 fi
 
 cli="${AGENT_CLI:-claude}"

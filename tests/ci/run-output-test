@@ -253,4 +253,42 @@ check "$(cat "$tmp/queued.out")" "r['status'] == 'cancelled'"
 [ ! -e "$tmp/out/argv" ] || fail 'a cancelled queued run started the CLI'
 [ "$(wc -l <"$HOME/.h-agent/sessions/s1.jsonl")" = 2 ] || fail 'queued run stored'
 
+# h-agent session lists and forgets local run sessions, before any profile
+# or CLI is resolved, and creates nothing just by listing.
+export HOME="$tmp/session-home"
+mkdir -p "$HOME"
+[ -z "$(AGENT_LAUNCH_PROFILE=../bad AGENT_CLI=nope "$root/h-agent" session list)" ] || fail 'empty session list'
+[ "$("$root/h-agent" session list --json)" = '[]' ] || fail 'empty JSON session list'
+[ ! -e "$HOME/.h-agent" ] || fail 'listing created the session store'
+for name in beta alpha -dash; do
+    FAKE_STREAM="$tmp/codex.jsonl" "$root/h-agent" run codex --session "$name" --json hi >/dev/null
+done
+[ "$("$root/h-agent" session list | tr '\n' ' ')" = '-dash alpha beta ' ] || fail 'session list'
+check "$("$root/h-agent" session list --json)" "r == ['-dash', 'alpha', 'beta']"
+"$root/h-agent" session forget -- -dash || fail 'forget -- NAME'
+! "$root/h-agent" session forget -dash 2>/dev/null || fail 'forgot a session twice'
+
+# A session in use refuses at once and keeps its transcript.
+python3 -c 'import fcntl,os,sys,time; fd=os.open(sys.argv[1], os.O_RDWR); fcntl.flock(fd, fcntl.LOCK_EX); time.sleep(3)' \
+    "$HOME/.h-agent/sessions/.beta.lock" &
+holder=$!
+sleep 0.5
+status=0; timeout 2 "$root/h-agent" session forget beta 2>"$tmp/err" || status=$?
+{ [ "$status" = 1 ] && grep -q 'in use' "$tmp/err"; } || fail "busy forget: $status"
+[ -e "$HOME/.h-agent/sessions/beta.jsonl" ] || fail 'busy session was forgotten'
+wait "$holder"
+[ -z "$("$root/h-agent" session forget beta 2>&1)" ] || fail 'forget is not silent'
+[ "$("$root/h-agent" session list)" = alpha ] || fail 'forget removed the wrong session'
+for name in beta ../alpha; do
+    status=0; "$root/h-agent" session forget "$name" 2>/dev/null || status=$?
+    [ "$status" = 1 ] || fail "forget $name: $status"
+done
+[ "$("$root/h-agent" session list)" = alpha ] || fail 'failed forget changed sessions'
+for args in '' forget 'forget --' 'forget a b' 'list --bogus' 'drop alpha'; do
+    status=0
+    # shellcheck disable=SC2086
+    "$root/h-agent" session $args >/dev/null 2>&1 || status=$?
+    [ "$status" = 2 ] || fail "session $args: $status"
+done
+
 printf 'ok - run output behavior\n'

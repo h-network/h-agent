@@ -252,6 +252,20 @@ fit are quoted in chronological order. The UTF-8 byte budget includes
 headings, labels and quoting. The current prompt follows once, outside
 the budget.
 
+List or forget these local sessions:
+
+```sh
+h-agent session list            # research
+h-agent session list --json     # ["research"], or [] when there are none
+h-agent session forget research
+```
+
+`forget` deletes only that session's local transcript, silently. It never
+touches a vendor's own sessions. It refuses at once while an `h-agent run`
+holds the session, and reports a session that does not exist. Errors go to
+stderr with status 1; invalid usage exits 2. These commands start no CLI and
+read no launch profile.
+
 For caller-managed history, use `--input-format json -` without `--session`.
 
 ```sh
