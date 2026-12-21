@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "h-app"))
-from h_agent_context import prepare_context
+from h_agent_context import forget_session, list_sessions, prepare_context
 
 
 class ContextTests(unittest.TestCase):
@@ -63,6 +63,41 @@ class ContextTests(unittest.TestCase):
 
         with ThreadPoolExecutor(max_workers=4) as pool:
             self.assertEqual(sorted(pool.map(run, range(6))), list(range(6)))
+
+    def test_list_private_transcript_names_only(self):
+        self.assertEqual(list_sessions(), [])
+        with self.assertRaises(FileNotFoundError):
+            forget_session("demo")
+        self.assertFalse(self.path.parent.parent.exists())
+        root = self.path.parent
+        root.mkdir(parents=True, mode=0o700)
+        for name in ("z.jsonl", "a.jsonl", "bad..name.jsonl", "notes", ".z.jsonl.pending"):
+            (root / name).touch(mode=0o600)
+        (root / "a.jsonl").write_bytes(b"not valid JSON")
+        self.path.symlink_to("a.jsonl")
+        os.mkfifo(root / "pipe.jsonl", 0o600)
+        self.assertEqual(list_sessions(), ["a", "z"])
+        with self.assertRaises(OSError):
+            forget_session("demo")
+        self.assertTrue(self.path.is_symlink())
+
+    def test_forget_uses_run_lock_and_removes_pending_copy(self):
+        lock = self.path.with_name(".demo.lock")
+        pending = self.path.with_name(".demo.jsonl.pending")
+        with ThreadPoolExecutor() as pool, prepare_context("ask", session="demo") as ctx:
+            ctx.commit("answer", "one")
+            inode = lock.stat().st_ino
+            pending.touch(mode=0o600)
+            with self.assertRaises(BlockingIOError):
+                pool.submit(forget_session, "demo").result(timeout=2)
+            self.assertTrue(self.path.exists() and pending.exists())
+        forget_session("demo")
+        self.assertFalse(self.path.exists() or pending.exists())
+        self.assertEqual(lock.stat().st_ino, inode)
+        pending.touch(mode=0o600)
+        with self.assertRaises(FileNotFoundError):
+            forget_session("demo")
+        self.assertFalse(pending.exists())
 
     def test_refuse_unsafe_or_damaged_history(self):
         with self.assertRaises(ValueError), prepare_context("test", session="../demo"):

@@ -90,41 +90,91 @@ def _render(pairs, prompt, turns, budget, age):
     return prefix + prompt, len(blocks)
 
 
-@contextmanager
-def _locked(name):
+def _validate_name(name):
     if (not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,199}", name)
             or ".." in name):
         raise ValueError("invalid session name")
+
+
+@contextmanager
+def _directory(create=False):
     fd = os.open(Path.home(), os.O_DIRECTORY | os.O_RDONLY)
     try:
         for part in (".h-agent", "sessions"):
-            with suppress(FileExistsError):
-                os.mkdir(part, 0o700, dir_fd=fd)
+            if create:
+                with suppress(FileExistsError):
+                    os.mkdir(part, 0o700, dir_fd=fd)
             child = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY, dir_fd=fd)
             os.close(fd)
             fd = child
             info = os.fstat(fd)
             if info.st_uid != os.geteuid() or info.st_mode & (0o022 if part == ".h-agent" else 0o077):
                 raise PermissionError("unsafe session directory")
-        # A separate inode keeps the lock stable across transcript replacement.
-        with _file(fd, "." + name + ".lock", os.O_RDWR | os.O_CREAT) as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            yield fd
+        yield fd
     finally:
         os.close(fd)
+
+
+@contextmanager
+def _locked(name, *, blocking=True):
+    _validate_name(name)
+    with _directory(create=blocking) as fd:
+        # A separate inode keeps the lock stable across replacement and deletion.
+        lock_path = "." + name + ".lock"
+        if not blocking:
+            # Do not leave a new lock for a name that has never been used.
+            for path in (lock_path, name + ".jsonl", "." + name + ".jsonl.pending"):
+                with suppress(FileNotFoundError):
+                    _check_file(os.stat(path, dir_fd=fd, follow_symlinks=False))
+                    break
+            else:
+                raise FileNotFoundError("session not found")
+        with _file(fd, lock_path, os.O_RDWR | os.O_CREAT) as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+            yield fd
+
+
+def _check_file(info):
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+            or info.st_mode & 0o077 or info.st_nlink != 1):
+        raise PermissionError("unsafe session file")
 
 
 @contextmanager
 def _file(directory, path, flags=os.O_RDONLY):
     fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=directory)
     try:
-        info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                or info.st_mode & 0o077 or info.st_nlink != 1):
-            raise PermissionError("unsafe session file")
+        _check_file(os.fstat(fd))
         yield fd
     finally:
         os.close(fd)
+
+
+def list_sessions():
+    names = []
+    with suppress(FileNotFoundError), _directory() as fd:
+        for path in os.listdir(fd):
+            if not path.endswith(".jsonl"):
+                continue
+            name = path[:-6]
+            with suppress(ValueError, FileNotFoundError, PermissionError):
+                _validate_name(name)
+                _check_file(os.stat(path, dir_fd=fd, follow_symlinks=False))
+                names.append(name)
+    return sorted(names)
+
+
+def forget_session(name):
+    with _locked(name, blocking=False) as fd:
+        path = name + ".jsonl"
+        # A writer killed before rename may have left another copy.
+        pending = "." + path + ".pending"
+        with suppress(FileNotFoundError):
+            _check_file(os.stat(pending, dir_fd=fd, follow_symlinks=False))
+            os.unlink(pending, dir_fd=fd)
+        _check_file(os.stat(path, dir_fd=fd, follow_symlinks=False))
+        os.unlink(path, dir_fd=fd)
+        os.fsync(fd)
 
 
 def _read(directory, path, turns, age):
