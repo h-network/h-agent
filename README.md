@@ -766,9 +766,16 @@ at launch without a separate status check.
 | CLI | Directory variable | Native login | Status |
 | --- | --- | --- | --- |
 | Claude Code | `CLAUDE_CONFIG_DIR` | `claude auth login` | `claude auth status` |
-| Codex | `CODEX_HOME` | `codex login` | `codex login status` |
+| Codex | `CODEX_HOME` | `codex login --device-auth` | `codex login status` |
 | Grok | `GROK_HOME` | `grok login` | Local `auth.json` file check |
 | agy | Default only | `agy login` | `agy login --status` |
+
+For both `default` and named accounts, `h-agent account login codex NAME`
+uses a device code so you can sign in from a browser on another machine.
+Keep the code private. If you supply native login options, h-agent passes
+them through unchanged and omits the default flag. For example,
+`h-agent account login codex work --with-api-key` reads the key from stdin.
+Direct `h-agent codex login` keeps Codex's own login behavior.
 
 `h-agent account status <cli> NAME` passes through native output and exit
 status, which can reveal the signed-in identity. Grok has no native status
