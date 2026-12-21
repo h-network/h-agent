@@ -40,10 +40,10 @@ elif [ "${1:-}" = mcp ]; then
 else
     printf '%s\n' "$PWD" "${H_AGENT_GROK_CAPTURE:-}" "${HAGENT_MCP_TOKEN_docs:+present}" >"$HOME/session"
     # The local route: endpoint, token helper output and hosted key.
-    # Only h-agent's own helper is ever run; hosted settings by presence.
-    printf '%s\n' "${GROK_MODELS_BASE_URL-}" "${XAI_API_KEY:+xai}${GROK_MODELS_LIST_URL:+list}" \
-        "${GROK_AUTO_COMPACT_THRESHOLD_PERCENT-}" \
-        "$([ "${GROK_AUTH_PROVIDER_COMMAND:-}" != "$HELPER" ] || "$HELPER")" >"$HOME/local"
+    # Hosted and auth settings by class or presence only; nothing is run.
+    key=${XAI_API_KEY:+other}; [ "${XAI_API_KEY:-}" != local-endpoint-no-token ] || key=placeholder
+    printf '%s\n' "${GROK_MODELS_BASE_URL-}" "$key${GROK_MODELS_LIST_URL:+list}" \
+        "${GROK_AUTO_COMPACT_THRESHOLD_PERCENT-}" "${GROK_AUTH_PROVIDER_COMMAND:+command}" >"$HOME/local"
     if [ "${TEST_STREAM:-}" = 1 ]; then
         cat >"$HOME/stdin"
         printf 'native stdout\n'
@@ -53,7 +53,7 @@ else
 fi
 EOF
 chmod +x "$tmp/bin/grok"
-export PATH="$tmp/bin:$PATH" HELPER="$root/h-agent-provider-token"
+export PATH="$tmp/bin:$PATH"
 agent() { : >"$HOME/argv"; "$root/h-agent" "$@"; }
 expect_argv() {
     local expected
@@ -96,16 +96,29 @@ AGENT_PROVIDER_URL=http://localhost agent grok 2>"$tmp/error" || status=$?
 test "$status" = 3 || fail 'local endpoint without a model'
 test ! -s "$HOME/argv" || fail 'launched Grok without a local model'
 
-# A local endpoint uses Grok's own model catalog route. The token reaches
-# Grok only through the helper; a hosted key and catalog are cleared.
-XAI_API_KEY=synthetic-xai GROK_MODELS_LIST_URL=https://synthetic.invalid AGENT_PROVIDER_TOKEN=sentinel-token \
-    AGENT_PROVIDER_URL=http://lab:8000/v1 AGENT_PROVIDER_MODEL=qwen agent grok 2>"$tmp/error"
+# A local endpoint uses Grok's own model catalog route with a fixed,
+# non-secret key in place of any hosted key, auth command or catalog.
+XAI_API_KEY=synthetic-xai GROK_MODELS_LIST_URL=https://synthetic.invalid \
+    GROK_AUTH_PROVIDER_COMMAND=/synthetic/never-run AGENT_PROVIDER_URL=http://lab:8000/v1 \
+    AGENT_PROVIDER_MODEL=qwen agent grok 2>"$tmp/error"
 expect_argv --model qwen --always-approve --reasoning-effort high
-printf '%s\n' http://lab:8000/v1 '' '' sentinel-token | cmp - "$HOME/local" || fail 'local Grok environment'
-! grep -Fq sentinel "$HOME/argv" "$tmp/error" || fail 'token in arguments or diagnostics'
+printf '%s\n' http://lab:8000/v1 placeholder '' '' | cmp - "$HOME/local" || fail 'local Grok environment'
 AGENT_PROVIDER_URL=http://lab:8000 AGENT_PROVIDER_MODEL=qwen agent grok -m other 2>/dev/null
 expect_argv --always-approve --reasoning-effort high -m other
-sed -n 4p "$HOME/local" | grep -Fqx local-endpoint-no-token || fail 'token placeholder'
+# Grok cannot carry a token safely: either route refuses one before any
+# MCP or Grok call, without echoing it.
+agent mcp add tokcheck --url https://example.invalid/mcp >/dev/null
+echo '{"provider_url":"http://lab:8000","model":"qwen"}' >"$HOME/.config/h-agent/profiles/local.json"
+for route in "AGENT_PROVIDER_URL=http://lab:8000 AGENT_PROVIDER_MODEL=qwen" AGENT_LAUNCH_PROFILE=local; do
+    status=0
+    # shellcheck disable=SC2086
+    env $route AGENT_PROVIDER_TOKEN=sentinel-token "$root/h-agent" grok >/dev/null 2>"$tmp/error" || status=$?
+    test "$status" = 3 || fail "token accepted for local Grok ($route)"
+    test ! -s "$HOME/argv" || fail "Grok or its MCP ran despite a token ($route)"
+    ! grep -Fq sentinel "$tmp/error" || fail 'token in diagnostics'
+done
+agent mcp remove tokcheck >/dev/null
+: >"$HOME/argv"
 AGENT_PROVIDER_URL=http://lab:8000 AGENT_PROVIDER_MODEL=qwen agent grok models
 expect_argv models
 # A window Grok cannot apply leaves its own window and percentage, and says so.

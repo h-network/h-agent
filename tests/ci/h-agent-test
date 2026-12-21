@@ -20,6 +20,7 @@ printf 'AGYAC=%s\n' "${AGY_CLI_AUTO_COMPACT_OVERRIDE-}"
 printf 'GROKPCT=%s\n' "${GROK_AUTO_COMPACT_THRESHOLD_PERCENT-}"
 printf 'MAXCTX=%s\n' "${CLAUDE_CODE_MAX_CONTEXT_TOKENS-}"
 printf 'HOSTED=%s\n' "${OPENAI_API_KEY:+openai}${ANTHROPIC_API_KEY:+anthropic}"
+printf 'CLOUD=%s\n' "${CLAUDE_CODE_USE_BEDROCK:+bedrock}${CLAUDE_CODE_USE_VERTEX:+vertex}${CLAUDE_CODE_USE_FOUNDRY:+foundry}${CLAUDE_CODE_OAUTH_TOKEN:+oauth}"
 printf 'ARG=%s\n' "$@"
 if [ "${FAKE_READ_STDIN:-}" = 1 ]; then printf 'STDIN=%s\n' "$(cat)"; fi
 if [ -n "${FAKE_STDIN_FILE:-}" ]; then cat >"$FAKE_STDIN_FILE"; fi
@@ -34,6 +35,7 @@ mkdir -p "$HOME"
 unset AGENT_PROVIDER_URL AGENT_PROVIDER_MODEL AGENT_PROVIDER_SMALL_MODEL AGENT_PROVIDER_TOKEN H_AGENT_INSTALL_CLIS \
     ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL ANTHROPIC_MODEL ANTHROPIC_SMALL_FAST_MODEL \
     OPENAI_API_KEY CODEX_API_KEY OPENAI_BASE_URL XAI_API_KEY CLAUDE_CODE_MAX_CONTEXT_TOKENS \
+    CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_OAUTH_TOKEN \
     GROK_MODELS_BASE_URL GROK_MODELS_LIST_URL GROK_AUTH_PROVIDER_COMMAND
 unset AGENT_LAUNCH_PROFILE XDG_CONFIG_HOME CLAUDE_CODE_DISABLE_AUTO_MEMORY CLAUDE_CODE_AUTO_COMPACT_WINDOW \
     AGY_CLI_AUTO_COMPACT_OVERRIDE GROK_AUTO_COMPACT_THRESHOLD_PERCENT GROK_MEMORY GROK_SUBAGENTS GROK_DEFAULT_MODEL
@@ -441,8 +443,10 @@ assert_has "$(FAKE_READ_STDIN=1 AGENT_CLI=grok "$root/h-agent" run --model m1 hi
 
 # Local endpoints: the environment pair, else the profile's provider_url and
 # model. Hosted credentials stay away from them and agy refuses.
-# Synthetic hosted keys: only their presence is ever recorded.
-export OPENAI_API_KEY=synthetic-openai ANTHROPIC_API_KEY=synthetic-anthropic
+# Synthetic hosted keys and cloud selectors: only their presence is recorded.
+export OPENAI_API_KEY=synthetic-openai ANTHROPIC_API_KEY=synthetic-anthropic CLAUDE_CODE_USE_BEDROCK=1 \
+    CLAUDE_CODE_USE_VERTEX=1 CLAUDE_CODE_USE_FOUNDRY=1 CLAUDE_CODE_OAUTH_TOKEN=synthetic-oauth
+assert_has "$("$root/h-agent" claude 2>/dev/null)" 'CLOUD=bedrockvertexfoundryoauth'
 output=$(AGENT_PROVIDER_URL=http://localhost:8000/v1/ AGENT_PROVIDER_MODEL=lab \
     "$root/h-agent" codex 2>/dev/null)
 args=$(grep '^ARG=' <<<"$output" | tr '\n' ' ')
@@ -478,6 +482,7 @@ assert_has "$output" 'OPUS=qwen'
 assert_has "$output" 'HAIKU=qwen'
 assert_has "$output" 'MAXCTX=1048576'
 assert_has "$output" 'HOSTED=openai'
+assert_has "$output" 'CLOUD='
 assert_lacks "$output" 'ARG=--model'
 output=$(AGENT_LAUNCH_PROFILE=local CLAUDE_CODE_MAX_CONTEXT_TOKENS=5 "$root/h-agent" claude 2>/dev/null)
 assert_has "$output" 'MAXCTX=5'
@@ -493,6 +498,7 @@ output=$(AGENT_LAUNCH_PROFILE=local AGENT_PROVIDER_URL=http://env:1 AGENT_PROVID
 assert_has "$output" 'BASE=http://env:1'
 assert_has "$output" 'OPUS=envm'
 assert_has "$output" 'MAXCTX='
+assert_has "$output" 'CLOUD='
 # Compaction stays the profile's own setting, not checked against that window.
 echo '{"provider_url":"http://lab:8000","model":"qwen","context_window":200000,"auto_compact":600000}' \
     >"$HOME/.config/h-agent/profiles/local.json"
@@ -505,7 +511,8 @@ output=$(AGENT_LAUNCH_PROFILE=local "$root/h-agent" codex 2>/dev/null)
 assert_lacks "$output" 'model_context_window'
 assert_has "$(AGENT_LAUNCH_PROFILE=local "$root/h-agent" claude 2>/dev/null)" 'MAXCTX='
 rm "$HOME/.config/h-agent/profiles/local.json"
-unset OPENAI_API_KEY ANTHROPIC_API_KEY
+unset OPENAI_API_KEY ANTHROPIC_API_KEY CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY \
+    CLAUDE_CODE_OAUTH_TOKEN
 
 # --help shows the banner.
 assert_has_sub "$("$root/h-agent" --help 2>&1)" 'h-network/h-agent'

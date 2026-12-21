@@ -85,8 +85,9 @@ a launch profile's provider_url and model:
   AGENT_PROVIDER_MODEL        model id, exactly as the endpoint serves it
   AGENT_PROVIDER_SMALL_MODEL  optional claude background model for this pair,
                               defaults to AGENT_PROVIDER_MODEL
-  AGENT_PROVIDER_TOKEN        optional for either source; if unset, claude and
-                              grok send a placeholder and codex sends none
+  AGENT_PROVIDER_TOKEN        optional for either source, claude and codex only;
+                              if unset, claude sends a placeholder and codex none.
+                              grok refuses it and needs an endpoint without a token
 
 h-agent inherits the invoking user's environment, including HOME. Install it
 under any account; no runtime username or home directory is built in.
@@ -891,7 +892,8 @@ if [ -n "$local_url" ]; then
     case "$cli" in
         claude)
             unset ANTHROPIC_API_KEY ANTHROPIC_MODEL ANTHROPIC_SMALL_FAST_MODEL \
-                  ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN
+                  ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN \
+                  CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY
             export ANTHROPIC_BASE_URL="$base"
             export ANTHROPIC_AUTH_TOKEN="${AGENT_PROVIDER_TOKEN:-local-endpoint-no-token}"
             export ANTHROPIC_DEFAULT_OPUS_MODEL="$local_model"
@@ -925,13 +927,16 @@ if [ -n "$local_url" ]; then
             fi
             ;;
         grok)
-            if [ ! -x "$profile_dir/h-agent-provider-token" ]; then
-                echo "error: h-agent-provider-token is missing beside h-agent; reinstall h-agent" >&2
+            # Grok saves an auth command's token and offers XAI_API_KEY to
+            # its hosted API too, so only an endpoint without a token works.
+            if [ -n "${AGENT_PROVIDER_TOKEN:-}" ]; then
+                echo "error: grok can only use a local endpoint that needs no token;" >&2
+                echo "       unset AGENT_PROVIDER_TOKEN, or use claude or codex" >&2
                 exit 3
             fi
-            unset XAI_API_KEY GROK_MODELS_LIST_URL
+            unset GROK_AUTH_PROVIDER_COMMAND GROK_MODELS_LIST_URL
+            export XAI_API_KEY=local-endpoint-no-token
             export GROK_MODELS_BASE_URL="$base/v1"
-            export GROK_AUTH_PROVIDER_COMMAND="$profile_dir/h-agent-provider-token"
             has_option '-m --model' "$@" || local_flags+=(--model "$local_model")
             if [ -n "$local_window" ]; then
                 echo "h-agent: grok cannot set a window for a local model; keeping Grok's own window" >&2
