@@ -70,7 +70,8 @@ class ContextTests(unittest.TestCase):
             forget_session("demo")
         self.assertFalse(self.path.parent.parent.exists())
         root = self.path.parent
-        root.mkdir(parents=True, mode=0o700)
+        root.parent.mkdir(mode=0o700)
+        root.mkdir(mode=0o700)
         for name in ("z.jsonl", "a.jsonl", "bad..name.jsonl", "notes", ".z.jsonl.pending"):
             (root / name).touch(mode=0o600)
         (root / "a.jsonl").write_bytes(b"not valid JSON")
@@ -102,7 +103,8 @@ class ContextTests(unittest.TestCase):
     def test_refuse_unsafe_or_damaged_history(self):
         with self.assertRaises(ValueError), prepare_context("test", session="../demo"):
             pass
-        self.path.parent.mkdir(parents=True, mode=0o700)
+        self.path.parent.parent.mkdir(mode=0o700)
+        self.path.parent.mkdir(mode=0o700)
         self.path.symlink_to("missing")
         with self.assertRaises(OSError), prepare_context("test", session="demo"):
             pass
