@@ -102,7 +102,7 @@ class Selectors(Base):
         local = dict(self.env, AGENT_PROVIDER_URL="http://127.0.0.1:9", AGENT_PROVIDER_MODEL="m")
         self.raises(409, "provider_unavailable", selectors, {"provider": "agy"}, local)
         self.raises(409, "provider_unavailable", selectors, {"provider": "grok"},
-                    dict(local, AGENT_PROVIDER_TOKEN="t"))
+                    dict(local, AGENT_PROVIDER_TOKEN="t", H_AGENT_SERVE_TOKEN_ENDPOINT="http://127.0.0.1:9"))
 
     def test_token_stays_with_its_startup_endpoint(self):
         self.profile("a", {"provider_url": "http://127.0.0.1:9/v1", "model": "m"})
@@ -113,6 +113,9 @@ class Selectors(Base):
         self.assertIn("AGENT_PROVIDER_TOKEN", selectors({}, env)[2])
         self.assertIn("AGENT_PROVIDER_TOKEN", selectors({"profile": "a"}, env)[2])
         self.assertNotIn("AGENT_PROVIDER_TOKEN", selectors({"profile": "b"}, env)[2])
+        # Grok refuses a token, but this run would carry none.
+        self.assertEqual(selectors({"profile": "b", "provider": "grok"}, env)[0], "grok")
+        self.raises(409, "provider_unavailable", selectors, {"provider": "grok"}, env)
         # A later edit of the startup profile does not move the token.
         self.profile("a", {"provider_url": "http://127.0.0.1:7", "model": "m"})
         self.assertNotIn("AGENT_PROVIDER_TOKEN", selectors({}, env)[2])
@@ -129,6 +132,7 @@ class Discovery(Base):
         self.assertEqual(set(providers), {"claude", "codex", "grok", "agy"})
         self.assertEqual(providers["agy"]["reason"], "not_installed")
         self.assertEqual(providers["claude"]["streaming"], "delta+message")
+        self.assertEqual(providers["claude"]["efforts"], ["", "low", "medium", "high", "xhigh", "max"])
         self.assertEqual(providers["codex"]["model"], {"allowed": None, "preferences": []})
         self.assertEqual(providers["claude"]["accounts"], [{"name": "default", "state": "prepared"}])
         self.assertEqual([p["name"] for p in providers["claude"]["profiles"]], ["hosted", "lab"])
@@ -139,6 +143,16 @@ class Discovery(Base):
         self.assertIn("native.mcp", [h["id"] for h in caps["management"]["host_only"]])
         local = capabilities(dict(self.env, AGENT_LAUNCH_PROFILE="lab"))["providers"]
         self.assertEqual(local["codex"]["model"], {"fixed": "m"})
+
+
+    def test_discovery_and_selection_agree_on_efforts(self):
+        (self.bin / "agy").write_text(FAKE)
+        (self.bin / "agy").chmod(0o700)
+        for cli, entry in capabilities(self.env)["providers"].items():
+            self.assertEqual(entry["efforts"][0], "", cli)
+            for effort in entry["efforts"]:
+                self.assertEqual(selectors({"provider": cli, "effort": effort}, self.env)[1],
+                                 ["--effort=" + effort])
 
 
 class Management(Base):
@@ -311,7 +325,11 @@ class Probe(Base):
         self.assertEqual(len({e["run_id"] for e in events}), 1)
         self.assertEqual([e["sequence"] for e in events], [1, 2, 3, 4])
         self.assertEqual(events[-1]["result"], {"model": "m1", "routes": {"codex": "OK"}, "saved": None})
-        self.assertEqual(self.launch({"url": self.url, "model": "zz"}, env)[-1]["error"]["code"], "model_not_served")
+        missing = self.launch({"url": self.url, "model": "zz"}, env)
+        self.assertEqual(missing[-1]["error"]["code"], "model_not_served")
+        self.assertEqual(missing[1]["models"], ["m1", "m2"])
+        # Without a model the first listed one is checked, as on the CLI.
+        self.assertEqual(self.launch({"url": self.url, "cli": "codex"}, env)[-1]["result"]["model"], "m1")
         save = {"url": self.url + "/v1", "model": "m1", "cli": "grok",
                 "save_profile": {"name": "lab", "accept_window": True}}
         done = self.launch(save, env)[-1]

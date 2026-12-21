@@ -159,16 +159,25 @@ def probe(job, request):
     process = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True, start_new_session=True)
     models, routes, model, listing, error = [], {}, None, False, None
+
+    def listed():
+        # The served models, also when the requested one is not among them.
+        nonlocal listing
+        if listing:
+            listing = False
+            job.emit("action.progress", step="models", models=models, source=source)
     try:
         for line in process.stdout:
             line = line.rstrip("\n")
             if line.startswith("serves (from "):
                 listing, source = True, line[len("serves (from "):].rstrip("):")
-            elif line.startswith("checks for "):
-                listing, model = False, line[len("checks for "):].rstrip(":")
-                job.emit("action.progress", step="models", models=models, source=source)
+                continue
             elif listing and line.startswith("  "):
                 models.append(line.strip())
+                continue
+            listed()
+            if line.startswith("checks for "):
+                model = line[len("checks for "):].rstrip(":")
             elif ROUTE_RE.match(line):
                 cli, outcome, detail = ROUTE_RE.match(line).groups()
                 routes[cli] = outcome
@@ -178,6 +187,7 @@ def probe(job, request):
             elif line.startswith("NOT USABLE"):
                 error = "not_usable"
         code = process.wait()
+        listed()
     except Cancel:
         # The whole group, curl included.
         try:
