@@ -57,7 +57,7 @@ stream codex <<'EOF'
 {"type":"thread.started","thread_id":"thread-1"}
 {"type":"turn.started"}
 {"type":"item.started","item":{"id":"c1","type":"command_execution","command":"echo SECRET","status":"in_progress"}}
-{"type":"item.completed","item":{"id":"c1","type":"command_execution","command":"echo SECRET","aggregated_output":"SECRET","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"c1","type":"command_execution","command":"echo SECRET","aggregated_output":"401 auth_required SECRET","exit_code":1,"status":"failed"}}
 {"type":"item.completed","item":{"id":"m1","type":"agent_message","text":"Hello"}}
 {"type":"turn.completed","usage":{"input_tokens":11,"output_tokens":2}}
 EOF
@@ -226,6 +226,83 @@ jq -se 'map([.prompt,.response]) == [["older","Hello"],["first question","First 
     "$session" >/dev/null || fail 'expected one original prompt and final answer per successful turn'
 cp "$session" "$tmp/committed"
 
+# Replay each failure in both modes against an existing session. Only the
+# run ID, elapsed time and stream envelope can differ between terminals.
+check_failure() {
+    local cli=$1 code=$2 mode rc
+    stream failure
+    for mode in json stream; do
+        rc=0
+        FAKE_STREAM="$tmp/failure.jsonl" FAKE_STATUS=7 "$root/h-agent" run "$cli" --session s1 \
+            "--$mode" hi >"$tmp/$mode.out" || rc=$?
+        [ "$rc" = 1 ] || fail "$cli $mode $code exit $rc"
+        if grep -q SECRET "$tmp/$mode.out"; then fail "$cli leaked native error text"; fi
+        cmp "$session" "$tmp/committed" || fail "$cli $mode failure changed history"
+    done
+    jq -se --arg code "$code" '
+        .[0] as $json | .[-1] as $last |
+        .[1].type == "run.started" and $last.type == "run.failed" and
+        ([.[] | select(.type == "run.failed")] | length) == 1 and
+        $json.status == "failed" and ($json | has("response") | not) and
+        $json.error.code == $code and $json.error.exit_code == 7 and
+        ($json.error.message | length) > 0 and
+        all([$json, $last][]; (.run_id | length) == 32 and (.duration_ms | type) == "number") and
+        ($json | del(.run_id, .duration_ms)) == ($last | del(.run_id, .duration_ms, .type, .sequence))
+    ' "$tmp/json.out" "$tmp/stream.out" >/dev/null || fail "$cli $code terminal parity"
+}
+check_failure grok vendor_error <"$tmp/grokfail.jsonl"
+# Codex error text alone cannot establish a rate limit or a terminal failure.
+stream retry <<'EOF'
+{"type":"error","message":"exceeded retry limit, last status: 429 Too Many Requests SECRET"}
+EOF
+check_failure codex vendor_error <"$tmp/retry.jsonl"
+check_failure codex vendor_error <<'EOF'
+{"type":"thread.started","thread_id":"thread-1"}
+{"type":"error","message":"SECRET: previous 401, 429 or timeout?"}
+{"type":"turn.failed","error":{"message":"exceeded retry limit, last status: 429 Too Many Requests"},"usage":{"input_tokens":0},"usage_is_incomplete":false}
+EOF
+check "$(cat "$tmp/json.out")" "r['vendor_session_id'] == 'thread-1' and r['usage'] == {'input_tokens':0} and r['usage_is_incomplete'] is False"
+
+# Both a retry and a failed tool can precede a successful answer.
+cat "$tmp/retry.jsonl" "$tmp/codex.jsonl" >"$tmp/recovered.jsonl"
+out=$(FAKE_STREAM="$tmp/recovered.jsonl" "$root/h-agent" run codex --stream hello) || fail 'Codex retry overrode success'
+jq -se 'any(.[]; .type == "tool.completed" and .outcome == "failed") and
+    .[-1].type == "run.completed" and .[-1].response == "Hello" and (.[-1] | has("error") | not)' \
+    <<<"$out" >/dev/null || fail 'retry or tool failure reclassified the run'
+case "$out" in *SECRET*) fail 'native text leaked' ;; esac
+echo '{"type":"turn.cancelled"}' >>"$tmp/retry.jsonl"
+status=0
+out=$(FAKE_STREAM="$tmp/retry.jsonl" "$root/h-agent" run codex --json --session s1 hi) || status=$?
+[ "$status" = 130 ] || fail 'retry overrode cancellation'
+check "$out" "r['status'] == 'cancelled' and 'error' not in r and 'response' not in r"
+cmp "$session" "$tmp/committed" || fail 'cancelled retry changed history'
+
+# Claude reports subtype success even for failed API turns.
+while read -r category http terminal expected; do
+    check_failure claude "$expected" <<EOF
+{"type":"assistant","error":"$category","is_api_error_message":true,"api_error_status":$http,"message":{"content":[{"type":"text","text":"SECRET"}]}}
+{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","api_error_status":$terminal,"result":"SECRET","session_id":"sid","usage":{"input_tokens":3}}
+EOF
+    check "$(cat "$tmp/json.out")" "r['vendor_session_id'] == 'sid' and r['usage'] == {'input_tokens':3}"
+done <<'EOF'
+authentication_failed 401 401 auth_required
+rate_limit 429 429 rate_limited
+server_error 503 503 provider_error
+authentication_failed 403 403 vendor_error
+model_not_found 404 404 vendor_error
+server_error null null vendor_error
+rate_limit 401 429 vendor_error
+rate_limit null 429 vendor_error
+EOF
+
+# A transient error must not override a later success.
+stream recovered <<'EOF'
+{"type":"assistant","error":"rate_limit","is_api_error_message":true,"api_error_status":429}
+{"type":"result","subtype":"success","is_error":false,"result":"OK"}
+EOF
+out=$(FAKE_STREAM="$tmp/recovered.jsonl" "$root/h-agent" run claude --json hi)
+check "$out" "r['status'] == 'completed' and r['response'] == 'OK' and 'error' not in r"
+
 # A completed answer that cannot be stored fails without a response.
 stream blank <<'EOF'
 {"type":"text","data":"  "}
@@ -243,7 +320,7 @@ for _ in $(seq 50); do [ -s "$tmp/cancel.out" ] && break; sleep 0.1; done
 kill -TERM "$pid"
 status=0; wait "$pid" || status=$?
 [ "$status" = 130 ] || fail "cancel exit $status"
-check "$(tail -n 1 "$tmp/cancel.out")" "r['type'] == 'run.cancelled' and 'response' not in r"
+check "$(tail -n 1 "$tmp/cancel.out")" "r['type'] == 'run.cancelled' and 'response' not in r and 'error' not in r"
 [ ! -e "$HOME/.h-agent/sessions/s3.jsonl" ] || fail 'cancelled run was stored'
 
 # A CLI that ignores SIGTERM is killed after a bounded grace period, whether
