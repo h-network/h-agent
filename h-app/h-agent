@@ -24,6 +24,7 @@ usage: h-agent [claude|agy|codex|grok] [args...]
        h-agent probeProvider [--cli claude|codex|grok] <url> [model-id] [--save-profile NAME]
        h-agent --log [agent-name]
        h-agent session list [--json] | forget [--] NAME
+       h-agent account prepare|login|status <claude|codex|grok|agy> NAME
 
   claude   --dangerously-skip-permissions, tools limited to
            Bash/Read/Write/Edit/Glob/Grep
@@ -38,7 +39,9 @@ usage: h-agent [claude|agy|codex|grok] [args...]
              --session NAME       keep a local conversation (--history-turns,
                                   --history-bytes, --history-age limit recall)
              --effort LEVEL       reasoning effort for this run
-           All but --effort need python3 3.8+. Use 'h-agent <cli> ...' for
+             --account NAME       named vendor login for this run
+           All but --effort and --account need python3 3.8+ (a named
+           account needs it too). Use 'h-agent <cli> ...' for
            the CLI's own output formats.
   fork     fork a session into a new one, leaving the original untouched;
            with a session id forks that one, otherwise the most recent
@@ -48,6 +51,10 @@ usage: h-agent [claude|agy|codex|grok] [args...]
            check a local endpoint's model on the claude, codex and grok API
            routes; --save-profile NAME saves it as a launch profile
            (see 'h-agent probeProvider --help')
+  account  prepare a named vendor login directory, sign in to it with the
+           CLI's own login, or show its native sign-in status. Select one
+           per launch with AGENT_ACCOUNT=NAME or 'h-agent run --account NAME'.
+           "default" is the CLI's normal login; agy has only that
   session  list the local conversations kept by 'h-agent run --session NAME'
            (one name per line, or a JSON array), or forget one; native CLI
            sessions are not touched
@@ -59,6 +66,9 @@ Any further arguments are passed straight to the chosen CLI.
 
 Environment:
   AGENT_CLI               default CLI when none is named (default: claude)
+  AGENT_ACCOUNT           named vendor login for this launch (default: the
+                          CLI's own); maps only CLAUDE_CONFIG_DIR, CODEX_HOME
+                          or GROK_HOME for the CLI
   AGENT_SKIP_PERMISSIONS  1 (default) adds unattended flags. 0 defers to the
                           CLI's native tool approval
   AGENT_CLAUDE_TOOLS      claude's tool list (default:
@@ -662,6 +672,146 @@ if [ "${1:-}" = --log ] || [ "${1:-}" = log ]; then
     exit $?
 fi
 
+# Named vendor logins live in private directories managed by
+# h_agent_account.py; "default" is the CLI's own login. Only the CLI's root
+# variable changes, and only for this launch.
+account_var() {
+    case "$1" in
+        claude) echo CLAUDE_CONFIG_DIR ;;
+        codex) echo CODEX_HOME ;;
+        grok) echo GROK_HOME ;;
+        *) return 1 ;;
+    esac
+}
+
+# Hosted credentials and endpoints that would bypass a named login.
+account_conflicts() {
+    case "$1" in
+        claude) [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}${ANTHROPIC_AUTH_TOKEN:-}${ANTHROPIC_API_KEY:-}" ] ||
+                [ -n "${ANTHROPIC_BASE_URL:-}${CLAUDE_CODE_USE_BEDROCK:-}${CLAUDE_CODE_USE_VERTEX:-}" ] ||
+                [ -n "${CLAUDE_CODE_USE_FOUNDRY:-}" ] ;;
+        codex) [ -n "${CODEX_API_KEY:-}${OPENAI_API_KEY:-}${OPENAI_BASE_URL:-}" ] ;;
+        grok) [ -n "${XAI_API_KEY:-}${GROK_API_KEY:-}${GROK_AUTH_PATH:-}${GROK_AUTH_PROVIDER_COMMAND:-}" ] ;;
+        *) return 1 ;;
+    esac
+}
+
+# h_agent_account.py prepare|resolve CLI NAME prints the private directory.
+account_helper() {
+    local dir=${BASH_SOURCE[0]%/*}
+    [ "$dir" != "${BASH_SOURCE[0]}" ] || dir=.
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "error: python3 is required for named accounts" >&2
+        return 127
+    fi
+    python3 -I "$dir/h_agent_account.py" "$@"
+}
+
+# select_account CLI NAME prepare|resolve: export the CLI's root variable
+# for a named login, or check that "default" leaves the CLI's own.
+select_account() {
+    local cli=$1 name=$2 action=$3 var path status=0
+    if [ "$name" = default ]; then
+        var=$(account_var "$cli") || return 0
+        if [ -n "${!var:-}" ]; then
+            echo "error: $var is set, so the default $cli login cannot be selected" >&2
+            return 3
+        fi
+        return 0
+    fi
+    if [ "$cli" = agy ]; then
+        echo "error: agy supports only its default account" >&2
+        return 2
+    fi
+    var=$(account_var "$cli") || return 2
+    if [ "$action" = resolve ] && account_conflicts "$cli"; then
+        echo "error: hosted $cli credentials or endpoint settings in the environment conflict" >&2
+        echo "       with the named account '$name'; unset them or omit the account" >&2
+        return 3
+    fi
+    if [ "$action" = resolve ] && [ -n "${AGENT_PROVIDER_URL:-}" ]; then
+        echo "error: a local endpoint (AGENT_PROVIDER_URL) conflicts with the named account '$name'" >&2
+        return 3
+    fi
+    path=$(account_helper "$action" "$cli" "$name") || status=$?
+    [ "$status" = 0 ] || return "$status"
+    if [ -n "${!var:-}" ] && [ "${!var}" != "$path" ]; then
+        echo "error: $var is set to another directory than the account '$name'" >&2
+        return 3
+    fi
+    export "$var=$path"
+}
+
+account_usage() {
+    cat <<'EOF'
+usage: h-agent account prepare <claude|codex|grok> NAME
+       h-agent account login <claude|codex|grok|agy> NAME [native login options]
+       h-agent account status <claude|codex|grok|agy> NAME
+
+prepare creates the private directory for a named login and prints it.
+login prepares it, then runs the CLI's own sign-in with only CLAUDE_CONFIG_DIR,
+CODEX_HOME or GROK_HOME pointing there. status shows the CLI's own sign-in
+status for it; grok has no status command, so h-agent reports only whether
+its sign-in file exists. NAME "default" is the CLI's normal login, the only
+one agy has. Named logins live under
+${XDG_CONFIG_HOME:-~/.config}/h-agent/accounts/<cli>/<name>/.
+Select one per launch with AGENT_ACCOUNT=NAME or 'h-agent run --account NAME'.
+EOF
+}
+
+account_command() {
+    local action=${1:-} cli=${2:-} name=${3:-}
+    case "$action" in
+        -h|--help|help) account_usage; return 0 ;;
+        prepare|status) [ "$#" -eq 3 ] || { account_usage >&2; return 2; } ;;
+        login) [ "$#" -ge 3 ] || { account_usage >&2; return 2; } ;;
+        *) account_usage >&2; return 2 ;;
+    esac
+    shift 3
+    case "$cli" in
+        claude|codex|grok|agy) ;;
+        *) account_usage >&2; return 2 ;;
+    esac
+    if [ "$action" = prepare ]; then
+        if [ "$name" = default ]; then
+            echo "default is the CLI's own login; there is nothing to prepare" >&2
+            return 0
+        fi
+        [ "$cli" != agy ] || { echo "error: agy supports only its default account" >&2; return 2; }
+        account_helper prepare "$cli" "$name"
+        return
+    fi
+    if [ "$action" = login ]; then
+        select_account "$cli" "$name" prepare || return
+    else
+        select_account "$cli" "$name" resolve || return
+    fi
+    if ! command -v "$cli" >/dev/null 2>&1; then
+        echo "error: '$cli' is not installed or is not on PATH" >&2
+        return 127
+    fi
+    case "$action:$cli" in
+        login:claude) exec claude auth login "$@" ;;
+        login:*) exec "$cli" login "$@" ;;
+        status:claude) exec claude auth status ;;
+        status:codex) exec codex login status ;;
+        status:agy) exec agy login --status ;;
+        status:grok)
+            if [ -s "${GROK_HOME:-$HOME/.grok}/auth.json" ]; then
+                echo "grok: a sign-in file is present; Grok checks its validity at launch"
+                return 0
+            fi
+            echo "grok: no sign-in file; run 'h-agent account login grok $name'" >&2
+            return 1 ;;
+    esac
+}
+
+if [ "${1:-}" = account ]; then
+    shift
+    account_command "$@"
+    exit $?
+fi
+
 if [ "${1:-}" = session ]; then
     # Local h-agent run sessions only; no profile, MCP or CLI is involved.
     shift
@@ -716,7 +866,8 @@ elif [ "${1:-}" = run ]; then
     shift
     run_usage='usage: h-agent run [claude|agy|codex|grok] [--json|--stream] [--input-format text|json]
                  [--session NAME] [--history-turns N] [--history-bytes SIZE]
-                 [--history-age AGE] [--effort LEVEL] [native options] <prompt|->'
+                 [--history-age AGE] [--effort LEVEL] [--account NAME]
+                 [native options] <prompt|->'
     native_run=0
     # h_agent_run.py starts the CLI this way: no h-agent options, all native.
     if [ "${1:-}" = --native-run ]; then native_run=1; shift; fi
@@ -750,12 +901,17 @@ elif [ "${1:-}" = run ]; then
             --input-format=*|--session=*|--history-turns=*|--history-bytes=*|--history-age=*)
                 run_options+=("$1") ;;
             --effort=*) AGENT_EFFORT=${1#*=} ;;
-            --input-format|--session|--history-turns|--history-bytes|--history-age|--effort)
+            --account=*) export AGENT_ACCOUNT=${1#*=} ;;
+            --input-format|--session|--history-turns|--history-bytes|--history-age|--effort|--account)
                 if [ "$#" -lt 2 ]; then
                     echo "error: $1 needs a value before the prompt" >&2
                     exit 2
                 fi
-                if [ "$1" = --effort ]; then AGENT_EFFORT=$2; else run_options+=("$1=$2"); fi
+                case "$1" in
+                    --effort) AGENT_EFFORT=$2 ;;
+                    --account) export AGENT_ACCOUNT=$2 ;;
+                    *) run_options+=("$1=$2") ;;
+                esac
                 shift ;;
             *) run_native+=("$1") ;;
         esac
@@ -792,6 +948,12 @@ fi
 if ! command -v "$cli" >/dev/null 2>&1; then
     echo "error: '$cli' is not installed or is not on PATH" >&2
     exit 127
+fi
+
+# A selected account applies to launches and native management commands
+# alike, so its own login and status work before any sign-in.
+if [ -n "${AGENT_ACCOUNT:-}" ]; then
+    select_account "$cli" "$AGENT_ACCOUNT" resolve || exit $?
 fi
 
 if [ "$run" != 1 ] && [ "${1:-}" = mcp ]; then
@@ -1001,6 +1163,10 @@ if [ -n "${AGENT_PROVIDER_URL:-}" ]; then
     # The profile's window belongs to its own model, not to this one.
     [ "$profile" = 0 ] || hap_context_window=''
 elif [ "$profile" = 1 ] && [ -n "$hap_provider_url" ]; then
+    if [ -n "${AGENT_ACCOUNT:-}" ] && [ "$AGENT_ACCOUNT" != default ]; then
+        echo "error: the launch profile's provider_url conflicts with the named account '$AGENT_ACCOUNT'" >&2
+        exit 3
+    fi
     local_url=$hap_provider_url local_model=$hap_model local_small=$hap_model
     # The profile's window describes its own local model.
     ! positive_int "$hap_context_window" || local_window=$hap_context_window

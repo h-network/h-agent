@@ -21,6 +21,7 @@ printf 'GROKPCT=%s\n' "${GROK_AUTO_COMPACT_THRESHOLD_PERCENT-}"
 printf 'MAXCTX=%s\n' "${CLAUDE_CODE_MAX_CONTEXT_TOKENS-}"
 printf 'HOSTED=%s\n' "${OPENAI_API_KEY:+openai}${ANTHROPIC_API_KEY:+anthropic}"
 printf 'CLOUD=%s\n' "${CLAUDE_CODE_USE_BEDROCK:+bedrock}${CLAUDE_CODE_USE_VERTEX:+vertex}${CLAUDE_CODE_USE_FOUNDRY:+foundry}${CLAUDE_CODE_OAUTH_TOKEN:+oauth}"
+printf 'ROOT=%s\n' "${CLAUDE_CONFIG_DIR-}${CODEX_HOME-}${GROK_HOME-}"
 printf 'ARG=%s\n' "$@"
 if [ "${FAKE_READ_STDIN:-}" = 1 ]; then printf 'STDIN=%s\n' "$(cat)"; fi
 if [ -n "${FAKE_STDIN_FILE:-}" ]; then cat >"$FAKE_STDIN_FILE"; fi
@@ -36,7 +37,8 @@ unset AGENT_PROVIDER_URL AGENT_PROVIDER_MODEL AGENT_PROVIDER_SMALL_MODEL AGENT_P
     ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL ANTHROPIC_MODEL ANTHROPIC_SMALL_FAST_MODEL \
     OPENAI_API_KEY CODEX_API_KEY OPENAI_BASE_URL XAI_API_KEY CLAUDE_CODE_MAX_CONTEXT_TOKENS \
     CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_OAUTH_TOKEN \
-    GROK_MODELS_BASE_URL GROK_MODELS_LIST_URL GROK_AUTH_PROVIDER_COMMAND
+    GROK_MODELS_BASE_URL GROK_MODELS_LIST_URL GROK_AUTH_PROVIDER_COMMAND \
+    AGENT_ACCOUNT CLAUDE_CONFIG_DIR CODEX_HOME GROK_HOME GROK_API_KEY GROK_AUTH_PATH
 unset AGENT_LAUNCH_PROFILE XDG_CONFIG_HOME CLAUDE_CODE_DISABLE_AUTO_MEMORY CLAUDE_CODE_AUTO_COMPACT_WINDOW \
     AGY_CLI_AUTO_COMPACT_OVERRIDE GROK_AUTO_COMPACT_THRESHOLD_PERCENT GROK_MEMORY GROK_SUBAGENTS GROK_DEFAULT_MODEL
 
@@ -513,6 +515,58 @@ assert_has "$(AGENT_LAUNCH_PROFILE=local "$root/h-agent" claude 2>/dev/null)" 'M
 rm "$HOME/.config/h-agent/profiles/local.json"
 unset OPENAI_API_KEY ANTHROPIC_API_KEY CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY \
     CLAUDE_CODE_OAUTH_TOKEN
+
+# Named accounts: a private directory per CLI, selected per launch, mapped
+# only to that CLI's root variable. "default" is the CLI's own login.
+export XDG_CONFIG_HOME="$tmp/xdg"
+work=$("$root/h-agent" account prepare codex work)
+{ [ "$work" = "$tmp/xdg/h-agent/accounts/codex/work" ] && [ -d "$work" ]; } || fail 'account prepare'
+assert_has "$(AGENT_ACCOUNT=work "$root/h-agent" codex hi)" "ROOT=$work"
+assert_has "$(AGENT_ACCOUNT=work "$root/h-agent" codex mcp list)" "ROOT=$work"
+assert_has "$(AGENT_ACCOUNT=default "$root/h-agent" codex hi)" 'ROOT='
+assert_has "$("$root/h-agent" codex hi)" 'ROOT='
+# run --account wins over the environment and never takes the prompt.
+"$root/h-agent" account prepare claude work >/dev/null
+output=$(AGENT_ACCOUNT=nobody FAKE_READ_STDIN=1 "$root/h-agent" run claude --account work -- --account)
+assert_has "$output" "ROOT=$tmp/xdg/h-agent/accounts/claude/work"
+assert_has "$output" 'STDIN=--account'
+assert_has "$(FAKE_READ_STDIN=1 "$root/h-agent" run claude --account)" 'STDIN=--account'
+# Login and status use the CLI's own commands for that directory only.
+output=$("$root/h-agent" account login claude fresh --console)
+assert_has "$output" "ROOT=$tmp/xdg/h-agent/accounts/claude/fresh"
+assert_has_sub "$(grep '^ARG=' <<<"$output" | tr '\n' ' ')" 'ARG=auth ARG=login ARG=--console '
+assert_has_sub "$("$root/h-agent" account status codex work | tr '\n' ' ')" "ROOT=$work ARG=login ARG=status "
+assert_has_sub "$("$root/h-agent" account login agy default | tr '\n' ' ')" 'ROOT= ARG=login '
+grok_dir=$("$root/h-agent" account prepare grok solo)
+if "$root/h-agent" account status grok solo >/dev/null 2>&1; then fail 'grok status without a sign-in file'; fi
+echo '{}' >"$grok_dir/auth.json"
+"$root/h-agent" account status grok solo | grep -q 'sign-in file is present' || fail 'grok status'
+# Unknown, invalid and conflicting selections stop before the CLI runs.
+expect_status() {
+    local want=$1 status=0
+    shift
+    env "$@" >"$tmp/acct.out" 2>&1 || status=$?
+    [ "$status" = "$want" ] || fail "status $status, wanted $want: $*"
+    ! grep -q '^ARG=' "$tmp/acct.out" || fail "launched the CLI: $*"
+}
+expect_status 3 AGENT_ACCOUNT=missing "$root/h-agent" codex hi
+grep -q 'account prepare codex missing' "$tmp/acct.out" || fail 'missing account hint'
+expect_status 2 AGENT_ACCOUNT=../x "$root/h-agent" codex hi
+expect_status 2 AGENT_ACCOUNT=work "$root/h-agent" agy hi
+expect_status 3 AGENT_ACCOUNT=work CODEX_HOME=/elsewhere "$root/h-agent" codex hi
+expect_status 3 AGENT_ACCOUNT=default CODEX_HOME=/elsewhere "$root/h-agent" codex hi
+expect_status 3 AGENT_ACCOUNT=work OPENAI_API_KEY=synthetic "$root/h-agent" codex hi
+expect_status 3 AGENT_ACCOUNT=work AGENT_PROVIDER_URL=http://lab:1 AGENT_PROVIDER_MODEL=m "$root/h-agent" codex hi
+mkdir -p "$XDG_CONFIG_HOME/h-agent/profiles"
+echo '{"provider_url":"http://lab:8000","model":"qwen"}' >"$XDG_CONFIG_HOME/h-agent/profiles/local.json"
+expect_status 3 AGENT_ACCOUNT=work AGENT_LAUNCH_PROFILE=local "$root/h-agent" codex hi
+expect_status 3 "$root/h-agent" account status codex missing
+expect_status 2 "$root/h-agent" account prepare agy work
+for args in '' 'prepare codex' 'status codex a b' 'remove codex a' 'login nope a'; do
+    # shellcheck disable=SC2086
+    expect_status 2 "$root/h-agent" account $args
+done
+unset XDG_CONFIG_HOME
 
 # --help shows the banner.
 assert_has_sub "$("$root/h-agent" --help 2>&1)" 'h-network/h-agent'

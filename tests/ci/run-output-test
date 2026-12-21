@@ -33,7 +33,8 @@ EOF
 done
 mkdir -p "$tmp/home" "$tmp/out"
 export PATH="$tmp:$PATH" HOME="$tmp/home" FAKE_DIR="$tmp/out" AGENT_MCP=0 AGENT_CAPTURE=0
-unset AGENT_CLI AGENT_EFFORT AGENT_LAUNCH_PROFILE XDG_CONFIG_HOME AGENT_PROVIDER_URL AGENT_NAME
+unset AGENT_CLI AGENT_EFFORT AGENT_LAUNCH_PROFILE XDG_CONFIG_HOME AGENT_PROVIDER_URL AGENT_NAME AGENT_ACCOUNT CODEX_HOME \
+    OPENAI_API_KEY CODEX_API_KEY OPENAI_BASE_URL
 
 fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
 # check JSON PYTHON-EXPRESSION: evaluates with the parsed value bound to r.
@@ -154,6 +155,17 @@ out=$(AGENT_CLI=badqa FAKE_STREAM="$tmp/grok.jsonl" "$root/h-agent" run grok --j
 check "$out" "r['status'] == 'completed'"
 status=0; AGENT_CLI=badqa "$root/h-agent" --version >/dev/null 2>&1 || status=$?
 [ "$status" = 127 ] || fail "AGENT_CLI=badqa outside run: $status"
+
+# --account reaches structured runs too: an unknown one stops before the CLI.
+rm -f "$tmp/out/argv"
+status=0; out=$(XDG_CONFIG_HOME="$tmp/xdg" "$root/h-agent" run codex --account missing --json hi 2>/dev/null) ||
+    status=$?
+[ "$status" = 1 ] || fail "unknown account in a structured run: $status"
+check "$out" "r['status'] == 'failed' and r['error']['exit_code'] == 3"
+[ ! -e "$tmp/out/argv" ] || fail 'an unknown account started the CLI'
+XDG_CONFIG_HOME="$tmp/xdg" "$root/h-agent" account prepare codex work >/dev/null
+out=$(XDG_CONFIG_HOME="$tmp/xdg" FAKE_STREAM="$tmp/codex.jsonl" "$root/h-agent" run codex --account work --json hi)
+check "$out" "r['status'] == 'completed'"
 
 # Without a CLI, run uses AGENT_CLI, then claude. --effort is the launcher's.
 out=$(AGENT_CLI=grok FAKE_STREAM="$tmp/grok.jsonl" "$root/h-agent" run --json --effort low hi)
