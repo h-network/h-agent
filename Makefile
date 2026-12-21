@@ -1,7 +1,7 @@
 PREFIX ?= /usr/local
 bindir ?= $(PREFIX)/bin
 python_modules := h_agent_run.py h_agent_adapters.py h_agent_context.py h_agent_account.py \
-	h_agent_client.py h_agent_setup.py \
+	h_agent_client.py h_agent_setup.py h_agent_voice.py \
 	h_agent_serve.py h_agent_serve_cli.py h_agent_serve_options.py h_agent_manage.py
 DESTDIR ?=
 
@@ -41,6 +41,7 @@ test:
 	python3 -I -B tests/ci/account_test.py
 	python3 -I -B tests/ci/client_test.py
 	python3 -I -B tests/ci/setup_test.py
+	python3 -I -B tests/ci/voice_test.py
 	python3 -I -B tests/ci/adapter_test.py
 	python3 -I -B tests/ci/serve_test.py
 	python3 -I -B tests/ci/serve_cli_test.py

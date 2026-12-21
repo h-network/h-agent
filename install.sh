@@ -151,7 +151,7 @@ install_grok() {
 }
 
 install_ui() {
-    local pin=3eeabb79a81a066abc8b4beac4fb1e0ced3608dc archive=${H_AGENT_UI_ARCHIVE:-}
+    local pin=3761eaac6b4bff3ec52c41fb58a79c1b558d1a6a archive=${H_AGENT_UI_ARCHIVE:-}
     if [ -z "$archive" ]; then
         archive=$tmpdir/h-ui.tar.gz
         download_file "https://codeload.github.com/h-network/h-ui/tar.gz/$pin" "$archive" || return 1
@@ -168,7 +168,7 @@ import sys
 import tarfile
 import tempfile
 
-expected = "c31c9c1e4ec1cd9c98332889a6c3aaad97996254774c955efe2be37c522ec64b"
+expected = "4349458fb98d5e8d9932ce60b8acaf2193f228358f21f0b763c544d0bf37e740"
 limit = 8 * 1024 * 1024
 
 
@@ -413,7 +413,7 @@ launchprofile_url=${H_AGENT_LAUNCHPROFILE_URL:-$base_download_url/h-agent-launch
 capture_url=${H_AGENT_CAPTURE_URL:-$base_download_url/h-agent-capture}
 
 python_modules=(h_agent_run.py h_agent_adapters.py h_agent_context.py h_agent_account.py
-    h_agent_client.py h_agent_setup.py
+    h_agent_client.py h_agent_setup.py h_agent_voice.py
     h_agent_serve.py h_agent_serve_cli.py h_agent_serve_options.py h_agent_manage.py)
 
 download_verified() {

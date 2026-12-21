@@ -80,7 +80,7 @@ For Telegram, stop the API with Ctrl-C, run `h-agent setup telegram work`, then 
 | [Local inference](docs/local-inference.md) | Probe an endpoint, save a profile and use a local model |
 | <a name="mcp-servers"></a>[MCP and logs](docs/tools.md) | Stdio, HTTPS, provider connectors and command capture |
 | [REST and SSE](docs/serve.md) · [OpenAPI](api/v1/openapi.yaml) | Submit, follow and cancel runs, manage sessions and build clients |
-| [Telegram](docs/serve.md#telegram-setup) | Pair a bot, switch CLIs and run multiple bots |
+| [Telegram](docs/serve.md#telegram-setup) | Pair a bot, switch CLIs, run multiple bots and try [spoken replies](docs/serve.md#spoken-replies) |
 | <a name="develop"></a>[Development](docs/install.md#develop) | Test dependencies, CI and offline lab checks |
 
 ## License

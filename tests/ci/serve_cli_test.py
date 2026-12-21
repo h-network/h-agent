@@ -7,6 +7,7 @@ import re
 import signal
 import socket
 import stat
+import sys
 import subprocess
 import tempfile
 import time
@@ -90,6 +91,31 @@ class Serve(unittest.TestCase):
             self.assertEqual(result.returncode, 2, (args, result.stderr))
         self.assertEqual(self.run_serve("--help").returncode, 0)
 
+    def test_voice_is_explicit_and_needs_both_local_components(self):
+        self.assertEqual(self.run_serve("demo", "--voice").returncode, 2)
+        creds = dict(TELEGRAM_BOT_TOKEN="synthetic-bot", TELEGRAM_ALLOWED_CHAT_IDS="42")
+        args = ("demo", "--client", "telegram", "--voice")
+        self.assertIn("setup voice", self.run_serve(*args, **creds).stderr)
+        bundle = (Path(self.home) / ".local/share/h-agent/telegram-voice"
+                  / ("bryce-v1-" + sys.implementation.cache_tag))
+        bundle.mkdir(mode=0o700, parents=True)
+        (bundle / "lib").mkdir()
+        for suffix in ("", ".json"):
+            (bundle / ("en_US-bryce-medium.onnx" + suffix)).touch()
+        self.assertIn("voice support", self.run_serve(*args, **creds).stderr)
+        (Path(self.home) / "ui/h_ui/surfaces/telegram/voice.py").touch()
+        proc, _, _ = self.start(*args, **creds)
+        record = Path(self.home) / "client.json"
+        for _ in range(100):
+            if record.exists() and record.stat().st_size:
+                break
+            time.sleep(0.05)
+        env = json.loads(record.read_text())["env"]
+        self.assertIn("TELEGRAM_VOICE_HELPER", env)
+        self.assertIn("TELEGRAM_VOICE_DIR", env)
+        proc.terminate()
+        self.assertEqual(proc.wait(10), 0)
+
     def test_temporary_token_and_clean_stop(self):
         proc, url, lines = self.start("demo", "--port", "0")
         path = re.search(r"bearer token in (\S+)", "".join(lines)).group(1)
@@ -137,7 +163,7 @@ class Serve(unittest.TestCase):
         (fake / "claude").write_text("""#!/bin/sh
 cat >/dev/null
 for k in H_AGENT_SERVE_TOKEN BACKEND_URL BACKEND_TOKEN TELEGRAM_BOT_TOKEN TELEGRAM_ALLOWED_CHAT_IDS \\
-    TELEGRAM_API_BASE AGENT_NAME; do eval "v=\\${$k+set}"; echo "$k=$v"; done >"$HOME/run-env"
+    TELEGRAM_API_BASE TELEGRAM_VOICE_HELPER TELEGRAM_VOICE_DIR AGENT_NAME; do eval "v=\\${$k+set}"; echo "$k=$v"; done >"$HOME/run-env"
 pwd >>"$HOME/run-env"
 echo '{"type":"result","subtype":"success","is_error":false,"result":"synthetic answer"}'
 """)
@@ -147,6 +173,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"synthetic 
                                   AGENT_MCP="0", AGENT_CAPTURE="0", AGENT_NAME="caller",
                                   H_AGENT_SERVE_TOKEN=token, BACKEND_URL="http://127.0.0.1:1",
                                   BACKEND_TOKEN="synthetic", TELEGRAM_BOT_TOKEN="synthetic",
+                                  TELEGRAM_VOICE_HELPER="synthetic", TELEGRAM_VOICE_DIR="synthetic",
                                   TELEGRAM_ALLOWED_CHAT_IDS="42", TELEGRAM_API_BASE="http://127.0.0.1:2")
         request = urllib.request.Request(url + "/api/v1/runs", json.dumps({"prompt": "hi"}).encode(),
                                          {"Authorization": f"Bearer {token}", "Content-Type": "application/json"})

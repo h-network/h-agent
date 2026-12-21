@@ -25,8 +25,9 @@ usage: h-agent [claude|agy|codex|grok] [args...]
        h-agent --log [agent-name]
        h-agent session list [--json] | forget [--] NAME
        h-agent setup telegram [NAME]
+       h-agent setup voice
        h-agent setup <claude|codex|grok|agy>
-       h-agent serve [--port N] [--client telegram[:NAME]] [--manage GROUPS] SESSION
+       h-agent serve [--port N] [--client telegram[:NAME] [--voice]] [--manage GROUPS] SESSION
        h-agent serve --requests | --consent ID | --deny ID
        h-agent account prepare|login|status <claude|codex|grok|agy> NAME
        h-agent account list <claude|codex|grok|agy>
@@ -63,12 +64,14 @@ usage: h-agent [claude|agy|codex|grok] [args...]
            agy keeps only its own
   setup    set up one or more login profiles for a CLI (agy: default only),
            or pair a Telegram bot with one private chat under
-           h-agent/clients/telegram/NAME.json (NAME defaults to default)
+           h-agent/clients/telegram/NAME.json (NAME defaults to default).
+           'setup voice' installs optional offline speech for Telegram.
   serve    answer prompts for one local session over an API on 127.0.0.1
            only (bearer token: H_AGENT_SERVE_TOKEN, else a private temp
            file whose path is printed). --client telegram:NAME starts h-ui
            with a saved bot. --client telegram uses TELEGRAM_BOT_TOKEN and
            TELEGRAM_ALLOWED_CHAT_IDS if supplied, else the saved default.
+           --voice adds a spoken note after each successful text reply.
            The server and client stop together. --manage enables
            operator-approved API actions: read, log, accounts, probe, mcp,
            host (comma-separated; none by default). With host, a client can
