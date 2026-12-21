@@ -1,0 +1,218 @@
+# Accounts and profiles
+
+[Home](../README.md) · [Vendor accounts](#vendor-accounts) · [Launch profiles](#launch-profiles) · [Older directory helpers](#named-profiles)
+
+| Choose | Example | Controls |
+| --- | --- | --- |
+| Account | `--account work` | Login and provider configuration directory |
+| Launch profile | `AGENT_LAUNCH_PROFILE=review` | Preferences such as model and effort |
+| [Session](cli.md#named-sessions) | `--session ospf` | Conversation history, shared across accounts and providers |
+
+## Vendor accounts
+
+Claude Code, Codex and Grok use a private `default` account for interactive
+launches, native subcommands and `h-agent run`. Run setup in a terminal
+for each CLI. For example, enter the following answers for two Claude
+accounts. Tokens are hidden while you type.
+
+```text
+$ h-agent setup claude
+Profile name [default]: default
+Claude OAuth token (hidden, Enter to skip): <first token>
+Add another profile? [y/N] y
+Profile name: work
+Claude OAuth token (hidden, Enter to skip): <second token>
+Add another profile? [y/N] n
+```
+
+```sh
+h-agent account list claude
+h-agent claude                                   # default
+AGENT_ACCOUNT=work h-agent claude                 # interactive
+h-agent run claude --account work "Hello"         # one turn
+AGENT_ACCOUNT=work h-agent serve research         # server default
+```
+
+Each name selects a separate CLI configuration directory. `claude/work`
+and `codex/work` have independent logins. Use `--account` to choose a
+login and `AGENT_LAUNCH_PROFILE` to choose model and behavior settings.
+Session history still belongs to the session name and can cross accounts.
+
+| Setup command | Hidden input | Native sign-in option |
+| --- | --- | --- |
+| `h-agent setup claude` | Claude OAuth token from `claude setup-token` | Claude browser login |
+| `h-agent setup codex` | OpenAI API key passed to `codex login --with-api-key` on stdin | Codex device code |
+| `h-agent setup grok` | xAI API key | Grok login |
+| `h-agent setup agy` | None | Opens agy's single native login |
+
+Press Enter at the hidden prompt to keep an existing token. Without a saved
+token, choose whether to sign in now. Answering no prepares the directory
+and leaves any existing native login intact. Each account is saved separately.
+`account list` shows the implicit default and private account names without
+calling the provider or checking sign-in.
+
+Claude and Grok tokens are stored in plaintext in the selected private
+directory as `.h-agent-token` (mode `0600`). Rerun setup for the same
+name to replace the token, or enter `-` and confirm to clear just that
+token. Codex manages its own credentials. Grok prefers an active native
+session over an API key.
+
+For hosted interactive sessions and runs, the selected CLI receives
+`CLAUDE_CODE_OAUTH_TOKEN` or `XAI_API_KEY` in its environment. Its child
+processes may inherit the value. Local inference, an inherited CLI directory
+without an explicit account, and native management commands skip injection.
+Explicit hosted credentials and endpoint overrides take precedence for the
+default account. The named-account conflict checks below still apply.
+
+You can also prepare an account or start the native sign-in directly.
+
+```sh
+h-agent account prepare codex work
+h-agent account login codex work
+h-agent account status codex work
+AGENT_ACCOUNT=work h-agent codex
+h-agent run codex --account work --json "Summarize this repository"
+```
+
+`prepare` only creates the empty directory and prints its path. It is
+safe to repeat and optional before `login`. To sign in directly, run
+`h-agent account login <cli> NAME [native login options]`. After checking
+for conflicts, h-agent prepares the directory and starts the vendor's
+sign-in command. For accounts other than `default`, status and ordinary
+launches require an existing directory.
+Preparation alone does not sign you in. The vendor handles a missing login
+at launch without a separate status check.
+
+| CLI | Directory variable | Native login | Status |
+| --- | --- | --- | --- |
+| Claude Code | `CLAUDE_CONFIG_DIR` | `claude auth login` | `claude auth status` |
+| Codex | `CODEX_HOME` | `codex login --device-auth` | `codex login status` |
+| Grok | `GROK_HOME` | `grok login` | Local `auth.json` file check |
+| agy | Default only | `agy login` | `agy login --status` |
+
+For both `default` and named accounts, `h-agent account login codex NAME`
+uses a device code so you can sign in from a browser on another machine.
+Keep the code private. If you supply native login options, h-agent passes
+them through unchanged and omits the default flag. For example,
+`h-agent account login codex work --with-api-key` reads the key from stdin.
+Direct `h-agent codex login` keeps Codex's own login behavior.
+
+`h-agent account status <cli> NAME` passes through native output and exit
+status, which can reveal the signed-in identity. Claude status uses the
+selected OAuth token when configured. Grok has no native status command.
+For Grok, h-agent reports whether a saved key or a nonempty regular
+`auth.json` file is present. It rejects symlinks. Only Grok can verify
+the login at launch.
+
+**Selection lasts for the launched process and its children.** Your shell
+and `HOME` stay unchanged. `run --account NAME` overrides `AGENT_ACCOUNT`
+for that run. An explicit empty name is invalid. If `AGENT_ACCOUNT` is
+empty or unset and you omit the flag, h-agent preserves any inherited
+vendor directory, including one supplied by h-mesh. With neither an
+account selection nor an inherited directory, h-agent prepares the
+private default. Explicit `default` selects that same private directory
+and refuses a conflicting root. agy supports only its native `default`
+and continues to use `~/.gemini/antigravity-cli`.
+
+Logins and launches for other names refuse a conflicting directory,
+hosted credential or endpoint override in the environment. A launch profile with a local
+`provider_url` also conflicts with a named launch. Omit the account for
+local inference.
+
+Private accounts, including ordinary default launches, require Python 3.8+
+and live under
+`${XDG_CONFIG_HOME:-$HOME/.config}/h-agent/accounts/<cli>/<name>/`.
+Use 1–255 ASCII letters, digits, underscores, dots or hyphens. Names cannot
+start with a dot or hyphen or contain `..`. The name `default` selects the private default for these three CLIs.
+Use an absolute configuration path without symlinks or `..` components.
+The configuration root and its `h-agent` directory must belong to you and
+deny writes by other users and groups. From `accounts` down, directories
+must belong to you and have mode `0700`. h-agent refuses unsafe paths and
+leaves existing permissions unchanged. If an existing configuration parent
+has mode `0775` (common with `umask 0002`), review who needs write access
+before using `chmod go-w` on the reported directory. For a shared directory,
+choose a separate private `XDG_CONFIG_HOME` instead.
+
+Keep this directory out of version control and cloud sync. Vendor logins
+can store credentials here. Preparation copies no credentials, settings,
+trust decisions or hooks. A fresh named Grok account needs its own
+[command capture hook](tools.md#command-capture) before capture works. Launch
+profiles and local `--session` history remain shared across accounts.
+Existing `seedProfile` and `setupConfigDir` directories stay separate.
+
+## Launch profiles
+
+Interactive sessions (including resume and fork) and `h-agent run` share
+one set of preferences. Set `AGENT_LAUNCH_PROFILE` to the file name without
+the `.json` suffix. For example, use the same profile in both modes.
+
+```sh
+profiles="${XDG_CONFIG_HOME:-$HOME/.config}/h-agent/profiles"
+mkdir -p "$profiles"
+printf '%s\n' '{"effort":"medium","skip_permissions":false}' >"$profiles/review.json"
+AGENT_LAUNCH_PROFILE=review h-agent claude
+AGENT_LAUNCH_PROFILE=review h-agent run claude "Summarize this repository"
+```
+
+With the selector unset or set to `default`, h-agent uses `default.json` if
+present. Otherwise it uses the built-in settings without requiring `jq`.
+Each file overrides only the built-in settings. Named profiles never inherit
+from `default.json`. Explicit CLI and environment choices take precedence,
+including `AGENT_SKIP_PERMISSIONS=0`. An empty `AGENT_SKIP_PERMISSIONS`
+retains its legacy value of `1`.
+
+| JSON field | Built-in setting |
+| --- | --- |
+| `provider_url` | Unset. Use the CLI's configured provider |
+| `model` | Optional unless `provider_url` is set |
+| `effort` | `"high"` |
+| `skip_permissions` | `true` for externally sandboxed sessions |
+| `memory`, `subagents`, `web_search` | `false` requests disabling each feature where supported. `true` leaves native behavior in place |
+| `cloud_mcp` | `false` requests disabling [provider-managed connectors](tools.md#provider-managed-connectors). `true` leaves native behavior in place |
+| `auto_compact` | Target 600000 tokens where supported |
+| `context_window` | Unset. Optional model capacity in tokens. See [local inference](local-inference.md#local-inference) |
+
+agy keeps its native memory, subagent and web search behavior. For hosted
+models, Grok rounds the compaction target to the nearest whole percentage
+only when a suitable context window is supplied.
+
+Files require `jq` and one JSON object. Use single-line strings for model
+and effort, booleans for switches, and token counts from 1 to 999999999 (integers only).
+Names may contain letters, digits, underscores, hyphens and dots, with no
+leading dot or `..`. Missing named files, invalid fields and unknown keys
+stop the launch. Keep credentials out of these files. Launch profiles leave
+login directories, explicit MCP registrations, capture hooks and idle compaction settings alone.
+
+## Named profiles
+
+These older tools use the native Claude and Codex profiles at `$HOME/.claude` and `$HOME/.codex`.
+Two commands, installed alongside `h-agent`, create isolated, named copies of
+that default profile — for running multiple concurrent agents on one host
+without them sharing config, skills, or (unless asked) logins. Neither ever
+overwrites a file that already exists in the target profile, so re-running
+either is always safe.
+
+`setupConfigDir` is interactive: it prints `export`/`unset` lines for you to
+`eval`, so it can switch your current shell.
+
+```sh
+eval "$(setupConfigDir work)"     # ~/.claude-work + ~/.codex-work, no login
+eval "$(setupConfigDir work --same)"  # ...and copy today's logins across
+eval "$(setupConfigDir default)"  # unset overrides and restore h-agent defaults
+setupConfigDir                    # show what this shell is currently on
+```
+
+`seedProfile` is noninteractive, for subprocesses and automation — one CLI
+per call, printing the resulting variable rather than exporting it itself.
+Login credentials are never copied; a seeded profile is unauthenticated by
+design.
+
+```sh
+seedProfile claude ci-run           # CLAUDE_CONFIG_DIR=/home/you/.claude-ci-run
+seedProfile --export codex ci-run   # export CODEX_HOME=/home/you/.codex-ci-run
+```
+
+Both validate the profile name (no path traversal, alphanumeric/`.`/`_`/`-`
+only) and refuse `agy`: it has no config-dir override of its own (it reads
+`~/.gemini/antigravity-cli` straight off `HOME`), so isolating it would mean
+splitting `HOME` entirely rather than pointing an env var elsewhere.
