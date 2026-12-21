@@ -239,13 +239,12 @@ def selectors(data, env):
         _name(name, PROFILE_RE)
         child_env["AGENT_LAUNCH_PROFILE"] = name
     profile = load_profile(child_env.get("AGENT_LAUNCH_PROFILE") or "default", env)
-    reason = _unavailable(provider, env, profile)
-    if reason:
-        raise RequestError(409, "provider_unavailable")
     local = _local(env, profile)
     if not local or _normal(local[0]) != env.get("H_AGENT_SERVE_TOKEN_ENDPOINT"):
         # The endpoint token belongs to the endpoint serve found at startup.
         child_env.pop("AGENT_PROVIDER_TOKEN", None)
+    if _unavailable(provider, child_env, profile):
+        raise RequestError(409, "provider_unavailable")
     argv = []
     if "effort" in data:
         if data["effort"] and data["effort"] not in EFFORTS[provider]:
@@ -324,7 +323,7 @@ def capabilities(env):
         reason = _unavailable(cli, env, startup)
         local = _local(env, startup)
         entry = {"installed": installed(cli, env), "available": reason is None,
-                 "streaming": STREAMING[cli], "efforts": list(EFFORTS[cli]),
+                 "streaming": STREAMING[cli], "efforts": [""] + EFFORTS[cli],
                  "accounts": list_accounts(cli, env),
                  "profiles": profiles if cli != "agy" else [p for p in profiles if not p["local"]]}
         if reason:
