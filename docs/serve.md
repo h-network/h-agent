@@ -75,18 +75,97 @@ Do not publish a port. There is no built-in TLS, browser CORS support or
 per-chat authorization. Loopback restricts incoming connections. Vendors,
 probes, MCP servers and chat clients may still make outbound requests.
 
-`h-agent serve --client telegram research` starts
-`h_ui.surfaces.telegram_fixed` after binding. Use Python 3.10+ and an
-installed h-ui or set `H_AGENT_UI_PATH` to a trusted absolute checkout.
-Provide `TELEGRAM_BOT_TOKEN` privately and one positive private chat ID in
-`TELEGRAM_ALLOWED_CHAT_IDS`. The client polls Telegram unless you supply
-a loopback `TELEGRAM_API_BASE`. To test offline, start your own Bot API
-stub first and use a fake token with that stub. h-ui's separate
-`python3 -s tools/demo_telegram_fixed.py` preview uses its own scripted backend.
-The client and server stop together. The server withholds its bearer and
-Telegram settings from agent runs. Agent processes still inherit operator
-environment and filesystem access. Do not rely on environment filtering
-to isolate untrusted tools.
+## Telegram setup
+
+Use Python 3.10+ and a dedicated bot from [BotFather](https://t.me/BotFather).
+**Only authorize a chat you trust to use the agent's tools and workspace.**
+Use a separate OS account for each trust boundary. Telegram receives chat
+messages even when inference runs locally.
+
+### Install the client
+
+A normal online `install.sh` run tries to install h-ui. For a checkout of
+this branch with the vendor CLIs already available, run this from its root.
+
+```sh
+H_AGENT_INSTALL_URL="file://$PWD/h-app/h-agent" H_AGENT_INSTALL_CLIS=0 \
+  H_AGENT_INSTALL_UI=1 bash ./install.sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+The installer verifies the Python files from
+[h-ui at 652321d](https://github.com/h-network/h-ui/tree/652321d2f3295df896ba71c66574c1afd339cb48)
+and places them under `$PREFIX/lib/h-agent/h-ui/<revision>/`. The default
+prefix is `~/.local`. The optional download warns on failure. Set
+`H_AGENT_INSTALL_UI=1` to require success or `0` to skip it. File-based
+installs, staging with `DESTDIR` and `H_AGENT_INSTALL_CLIS=0` skip the
+download by default. For offline use, set `H_AGENT_UI_ARCHIVE` to a local
+`.tar.gz` source archive of the pinned h-ui commit. Supplying an archive
+requires a verified install unless explicitly disabled.
+
+`make install` installs h-agent only. At launch, a trusted absolute checkout
+in `H_AGENT_UI_PATH` takes precedence over the bundled version. Without either,
+the isolated Python interpreter uses its installed packages. The client
+module remains `h_ui.surfaces.telegram_fixed`.
+
+### Pair and launch
+
+Stop other pollers for this bot first. From the directory where you want
+the agent to run, configure a bot called `work` and start the `ospf` session.
+
+```sh
+h-agent setup telegram work
+h-agent serve --client telegram:work ospf
+```
+
+1. Enter the token at the hidden terminal prompt. Setup verifies the bot
+   with Telegram and displays its username.
+2. Press Enter for automatic pairing. Open the one-time link in Telegram and
+   press Start, or send the exact displayed `/start` command in the private
+   chat within two minutes. Setup accepts only the matching private sender.
+   [Polling](https://core.telegram.org/bots/api#getupdates) acknowledges
+   pending updates through the pairing message. Disable any webhook before
+   using polling. If you already know the chat ID, enter it instead to
+   verify the private chat without polling.
+3. Check the displayed bot and numeric chat ID. Answer `y` to save.
+   Repeating setup asks before replacing an existing configuration.
+   A failed check, cancellation or blank confirmation leaves it unchanged.
+
+Each bot has one allowed private chat. A saved file contains `bot_token`
+and `allowed_chat_id` in plaintext at
+`${XDG_CONFIG_HOME:-$HOME/.config}/h-agent/clients/telegram/NAME.json`.
+Keep it private. Files require mode `0600` and the `clients` and
+`telegram` directories require `0700`. Names are 1–128 ASCII letters,
+digits, underscores, dots or hyphens. Start with a letter, digit or
+underscore and avoid `..`. Omitting the name saves `default.json`.
+
+| Selector | Source |
+| --- | --- |
+| `--client telegram:work` | Only `work.json`. A missing or unsafe file stops startup. |
+| `--client telegram:default` | Only `default.json`, even with environment credentials. |
+| `--client telegram` | Both `TELEGRAM_BOT_TOKEN` and `TELEGRAM_ALLOWED_CHAT_IDS` if supplied, otherwise `default.json`. A partial pair is rejected. |
+| No `--client` | API only. No bot configuration is read. |
+
+Run a second bot with a different token in another terminal. Use a distinct
+session name to keep the transcripts separate. A bot name does not select
+an account, profile or session. Reusing the same session shares its history.
+
+```sh
+h-agent setup telegram personal
+h-agent serve --client telegram:personal research
+```
+
+Each launcher picks a free loopback port by default, generates a backend
+bearer unless supplied, and starts h-ui as a separate process. h-ui polls
+Telegram outbound. Do not publish a port. Use one poller per bot. Stop the
+server and client together with Ctrl-C. The server withholds its bearer
+and Telegram settings from agent runs. Processes under the same OS identity
+can still read the saved configuration.
+
+For offline testing only, set `TELEGRAM_API_BASE` to a loopback HTTP Bot API
+stub for both commands and use fake tokens. This override is never saved.
+h-ui's `python3 -s tools/demo_telegram_fixed.py` runs a separate scripted
+preview.
 
 ## CLI coverage
 
@@ -114,7 +193,7 @@ a `providers` map, `limits`, startup `settings` and `management`. Check
 | `account login`, interactive launch, native `fork` or resume | `POST /host-requests` | Local operator controls the terminal and decision. |
 | `serve --requests`, `--consent ID`, `--deny ID` | Local shell only | A bearer cannot grant its own request. |
 | Other `<cli> mcp …`, arbitrary vendor flags, login options, raw command or credential bindings | Use the corresponding CLI directly on the host | Unrestricted arguments would expose program execution, files or credentials. |
-| `serve [--port N] [--client telegram] [--manage LIST] SESSION`, cwd, account roots, installation and seeding | Host setup | Start or restart the process locally. No HTTP bind, install, root or directory switch. |
+| `setup telegram [NAME]`, `serve [--port N] [--client telegram[:NAME]] [--manage LIST] SESSION`, cwd, account roots, installation and seeding | Host setup | Start or restart the process locally. No HTTP bind, install, root or directory switch. |
 
 ### Switch CLI without losing the conversation
 

@@ -150,6 +150,90 @@ install_grok() {
     fi
 }
 
+install_ui() {
+    local pin=652321d2f3295df896ba71c66574c1afd339cb48 archive=${H_AGENT_UI_ARCHIVE:-}
+    if [ -z "$archive" ]; then
+        archive=$tmpdir/h-ui.tar.gz
+        download_file "https://codeload.github.com/h-network/h-ui/tar.gz/$pin" "$archive" || return 1
+    fi
+    # GitHub tarballs and local git archives may have different wrappers and
+    # timestamps. Pin the exact Python package paths and contents instead.
+    python3 -I -B - "$archive" "${destdir}${prefix%/}/lib/h-agent/h-ui/$pin" <<'PYTHON'
+import gzip
+from hashlib import sha256
+import io
+import os
+from pathlib import Path
+import sys
+import tarfile
+import tempfile
+
+expected = "d1c7ef73076f41e28c0ac2e72100fe07ac221b7cc2f6a806ca81406b0df73d74"
+limit = 8 * 1024 * 1024
+
+
+def package(source):
+    with gzip.open(source, "rb") as stream:
+        contents = stream.read(limit + 1)
+    if len(contents) > limit:
+        sys.exit("h-ui source archive exceeds 8 MiB")
+    files = {}
+    with tarfile.open(fileobj=io.BytesIO(contents), mode="r:") as tar:
+        for item in tar:
+            path = Path(item.name)
+            if (path.is_absolute() or ".." in path.parts or item.issparse()
+                    or not (item.isdir() or item.isreg())):
+                sys.exit("unsafe h-ui archive entry")
+            if item.isdir() or path.suffix != ".py":
+                continue
+            parts = path.parts if path.parts[0] == "h_ui" else path.parts[1:]
+            if not parts or parts[0] != "h_ui":
+                continue
+            name = "/".join(parts)
+            if name in files:
+                sys.exit("duplicate h-ui archive entry")
+            files[name] = tar.extractfile(item).read()
+    digest = sha256()
+    for name in sorted(files):
+        digest.update(name.encode() + b"\0" + sha256(files[name]).digest())
+    if digest.hexdigest() != expected:
+        sys.exit("h-ui package does not match the pinned revision")
+    return files
+
+
+def publish(files, target):
+    # Each pin has its own immutable tree. Publish only a complete verified set.
+    if target.is_symlink():
+        sys.exit("refusing a linked h-ui installation")
+    if target.exists():
+        installed = {}
+        for entry in target.rglob("*"):
+            if entry.is_symlink() or not (entry.is_dir() or entry.is_file()):
+                sys.exit("unsafe entry in existing h-ui installation")
+            if entry.is_file():
+                installed[str(entry.relative_to(target))] = entry.read_bytes()
+        if installed != files:
+            sys.exit("existing h-ui installation differs from the pin, leaving it untouched")
+        return
+    os.umask(0o022)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as stage:
+        tree = Path(stage) / "package"
+        for name, data in files.items():
+            path = tree / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        tree.rename(target)
+
+
+try:
+    publish(package(sys.argv[1]), Path(sys.argv[2]))
+except (OSError, EOFError, ValueError, tarfile.TarError):
+    sys.exit("cannot read the h-ui source archive or install its package")
+print("installed h-ui for h-agent at " + sys.argv[2])
+PYTHON
+}
+
 print_path_instruction() {
     local shell_name config command_path
     shell_name=${SHELL:-}
@@ -329,6 +413,7 @@ launchprofile_url=${H_AGENT_LAUNCHPROFILE_URL:-$base_download_url/h-agent-launch
 capture_url=${H_AGENT_CAPTURE_URL:-$base_download_url/h-agent-capture}
 
 python_modules=(h_agent_run.py h_agent_adapters.py h_agent_context.py h_agent_account.py
+    h_agent_client.py h_agent_setup.py
     h_agent_serve.py h_agent_serve_cli.py h_agent_serve_options.py h_agent_manage.py)
 
 download_verified() {
@@ -351,6 +436,21 @@ for module in "${python_modules[@]}"; do
     download_verified "$base_download_url/$module" "$tmpdir/$module" \
         '# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0'
 done
+
+# Keep file-only and staging installs offline unless h-ui is requested.
+case ${H_AGENT_INSTALL_UI:-} in
+    0) ;;
+    1) install_ui ;;
+    "")
+        if [ -n "${H_AGENT_UI_ARCHIVE:-}" ]; then
+            install_ui
+        elif [[ -z "$destdir" && "${H_AGENT_INSTALL_CLIS:-1}" = 1 && "$url" != file:* ]]; then
+            if ! install_ui; then
+                echo 'warning: h-ui unavailable. Supply the pinned H_AGENT_UI_ARCHIVE or set H_AGENT_UI_PATH for Telegram.' >&2
+            fi
+        fi ;;
+    *) echo 'error: H_AGENT_INSTALL_UI must be 0 or 1' >&2; exit 2 ;;
+esac
 
 # Create private parents before a vendor can create ~/.config with its own umask.
 if [ -z "$destdir" ] && [ "${H_AGENT_SEED_CONFIG:-1}" = 1 ]; then

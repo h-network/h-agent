@@ -34,7 +34,7 @@ Install for the current user with one command:
 curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/main/install.sh | bash
 ```
 
-To pin the installer and all ten h-agent files to one commit, use the
+To pin the installer and its h-agent files to one commit, use the
 default sources with no `H_AGENT_REPOSITORY` or URL overrides. This example
 uses a tested snapshot, not an official release.
 
@@ -46,7 +46,9 @@ installer=$(curl -fsSL "https://raw.githubusercontent.com/h-network/h-agent/$sha
 
 The shell runs the installer only after the download succeeds.
 `H_AGENT_VERSION` on `bash` selects the same commit for the payload.
-Vendor CLI versions are separate from this pin.
+Vendor CLI versions are separate from this pin. This historical snapshot
+predates `serve` and Telegram setup. For those features, use a checkout
+containing them and follow the [Telegram guide](docs/serve.md#telegram-setup).
 
 This installs `h-agent` plus Claude Code `2.1.311`, Codex CLI `0.166.0`,
 Grok Build `1.0.112` and the latest agy available from its official installer.
@@ -108,16 +110,20 @@ download as siblings of that URL by default (same directory, their own
 filenames). Override them individually with `H_AGENT_SEEDPROFILE_URL`,
 `H_AGENT_SETUPCONFIGDIR_URL`, `H_AGENT_PROFILELIB_URL`, `H_AGENT_LAUNCHPROFILE_URL`, and
 `H_AGENT_CAPTURE_URL` if they live elsewhere.
-Keep the Python modules `h_agent_run.py`, `h_agent_adapters.py`,
-`h_agent_context.py` and `h_agent_account.py` alongside `h-agent` at the
-same download location.
-Both installation methods place those modules beside the launcher.
+Keep all the `h_agent_*.py` modules from `h-app/` at the same download
+location. Both installation methods place them beside the launcher.
 Set `H_AGENT_INSTALL_CLIS=0` to install only the h-agent scripts, without any
 CLI. When `DESTDIR` is set, the installer stages only those scripts and never
 changes the invoking user's CLI installations or configuration. Set
 `H_AGENT_SEED_CONFIG=0` to skip seeding independently of CLI installation.
 With that option or `make install`, the first private default launch creates
 the directory if needed and leaves initial configuration to the CLI.
+
+On this branch a normal online `install.sh` run also tries to install
+the pinned h-ui package for Telegram. Set `H_AGENT_INSTALL_UI=1` to require
+it or `H_AGENT_INSTALL_UI=0` to skip it. The default skips h-ui with
+`H_AGENT_INSTALL_CLIS=0`, a `file:` launcher source or `DESTDIR`. For an
+offline h-ui archive, see [Telegram setup](docs/serve.md#telegram-setup).
 
 System-wide (typically requires elevated permissions):
 
@@ -376,6 +382,25 @@ session history, management commands, containers and h-ui setup. The
 [OpenAPI 3.1 contract](api/v1/openapi.yaml) describes the wire format.
 Use a checkout containing these routes. The pinned install example above
 predates `serve`.
+
+### Telegram bots
+
+After [installing h-ui](docs/serve.md#telegram-setup), pair a bot once,
+then start it from the agent's working directory.
+
+```sh
+h-agent setup telegram work
+h-agent serve --client telegram:work ospf
+```
+
+The hidden prompt accepts the BotFather token. Open the pairing link in
+your private chat, press Start and confirm the chat ID in the terminal.
+The approved chat can run tools with your OS account's access.
+
+Use a separate name and bot token for each additional bot. The bot, vendor
+account, launch profile and session are independent. Omit the name in both
+commands to use the default. See [selection and storage](docs/serve.md#telegram-setup)
+for the existing environment variables and running multiple bots.
 
 ### Grok Build
 

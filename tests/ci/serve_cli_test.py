@@ -19,6 +19,8 @@ LAUNCHER = str(Path(__file__).resolve().parents[2] / "h-app" / "h-agent")
 STUB = '''import json, os, signal, sys, time
 keep = ("BACKEND_URL", "TELEGRAM_ALLOWED_CHAT_IDS", "TELEGRAM_API_BASE", "HOME")
 seen = {k: (os.environ[k] if k in keep else "<set>") for k in os.environ}
+if os.environ["TELEGRAM_BOT_TOKEN"].startswith("42:"):
+    assert os.environ["TELEGRAM_BOT_TOKEN"] == "42:SYNTHETIC_" + seen["TELEGRAM_ALLOWED_CHAT_IDS"]
 with open(os.environ["HOME"] + "/client.json", "w") as f:
     json.dump({"env": seen, "pid": os.getpid()}, f)
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
@@ -167,6 +169,38 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"synthetic 
                                   TELEGRAM_ALLOWED_CHAT_IDS="42")
         self.assertEqual(proc.wait(20), 1)
         self.assertRaises(OSError, socket.create_connection, ("127.0.0.1", int(url.rsplit(":", 1)[1])), 2)
+
+    def test_named_and_default_bot_selection(self):
+        config = Path(self.home) / "config path"
+        self.env["XDG_CONFIG_HOME"] = str(config)
+        directory = config / "h-agent" / "clients" / "telegram"
+        for parent in (config, config / "h-agent", directory.parent, directory):
+            parent.mkdir(mode=0o700)
+        for name, chat in (("default", 101), ("work", 202)):
+            path = directory / (name + ".json")
+            path.write_text(json.dumps({"bot_token": f"42:SYNTHETIC_{chat}", "allowed_chat_id": chat}))
+            path.chmod(0o600)
+        legacy = {"TELEGRAM_BOT_TOKEN": "42:SYNTHETIC_303", "TELEGRAM_ALLOWED_CHAT_IDS": "303"}
+        (Path(self.home) / "exit-now").touch()
+        record = Path(self.home) / "client.json"
+        for selector, extra, expected in (("telegram", {}, "101"), ("telegram", legacy, "303"),
+                                          ("telegram:work", legacy, "202"), ("telegram:default", legacy, "101")):
+            result = self.run_serve("demo", "--client=" + selector, **extra)
+            self.assertEqual(result.returncode, 1)  # stub exits after recording
+            self.assertNotIn("SYNTHETIC_", result.stdout + result.stderr)
+            self.assertEqual(json.loads(record.read_text())["env"]["TELEGRAM_ALLOWED_CHAT_IDS"], expected)
+            record.unlink()
+        for selector, extra in (("telegram:missing", legacy), ("telegram:", legacy),
+                                ("telegram:../work", {}), ("telegram:a:b", {}),
+                                ("telegram", {"TELEGRAM_ALLOWED_CHAT_IDS": "101"}),
+                                ("telegram", {"TELEGRAM_BOT_TOKEN": "42:SYNTHETIC_303"})):
+            result = self.run_serve("--client", selector, "demo", **extra)
+            self.assertEqual(result.returncode, 2)
+            self.assertNotIn("SYNTHETIC_", result.stdout + result.stderr)
+            self.assertNotIn("http://127.0.0.1", result.stderr)
+            self.assertFalse(record.exists())
+        self.assertEqual(self.run_serve("--client", "telegram", "--client", "telegram:work",
+                                        "demo").returncode, 2)
 
     def test_client_refusals_before_binding(self):
         base = {"TELEGRAM_BOT_TOKEN": "synthetic-bot", "TELEGRAM_ALLOWED_CHAT_IDS": "42"}

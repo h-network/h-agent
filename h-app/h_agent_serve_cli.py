@@ -3,7 +3,7 @@
 Telegram client, and stop both together.
 
 The launcher execs this file as
-    python3 -I h_agent_serve_cli.py serve [--port N] [--client telegram] [--manage GROUPS] SESSION
+    python3 -I h_agent_serve_cli.py serve [--port N] [--client telegram[:NAME]] [--manage GROUPS] SESSION
     python3 -I h_agent_serve_cli.py serve --requests | --consent ID | --deny ID
 """
 
@@ -18,17 +18,22 @@ import sys
 import tempfile
 import threading
 import time
+from pathlib import Path
 
 # -I leaves the script's directory off sys.path. The modules are installed
 # beside the launcher.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-USAGE = ("usage: h-agent serve [--port N] [--client telegram] [--manage GROUPS] SESSION\n"
-         "       h-agent serve --requests | --consent ID | --deny ID\n")
+from h_agent_client import load_client, telegram_api_base, validate_name
+
+USAGE = ("usage: h-agent serve [--port N] [--client telegram[:NAME]] [--manage GROUPS] SESSION\n"
+         "       h-agent serve --requests | --consent ID | --deny ID\n\n"
+         "Use 'h-agent setup telegram [NAME]' to pair a bot. An explicit name always\n"
+         "uses that saved bot. Plain telegram uses the environment pair or the saved default.\n")
 CLIENT_MODULE = "h_ui.surfaces.telegram_fixed"
-# The client runs isolated (-I): it is found only in the interpreter's own
-# site-packages or in an h-ui checkout the operator names in H_AGENT_UI_PATH,
-# never through the caller's cwd or PYTHONPATH.
+UI_REVISION = "652321d2f3295df896ba71c66574c1afd339cb48"
+# The client runs isolated (-I) from an explicit checkout, the pinned
+# installation or site-packages, never through cwd or PYTHONPATH.
 CLIENT_BOOT = (
     "import importlib.util, runpy, sys\n"
     "root, check = sys.argv[1], sys.argv[2] == 'check'\n"
@@ -70,9 +75,17 @@ def parse(argv):
                 manage = value.split(",") if value else []
                 if not manage or any(g not in GROUPS for g in manage):
                     raise Usage("--manage takes a comma-separated list of " + ",".join(GROUPS))
-            elif value != "telegram":
-                raise Usage("--client supports only telegram")
             else:
+                if client is not None:
+                    raise Usage("give only one --client")
+                kind, separator, label = value.partition(":")
+                if kind != "telegram":
+                    raise Usage("--client supports only telegram[:NAME]")
+                if separator:
+                    try:
+                        validate_name(label)
+                    except ValueError as exc:
+                        raise Usage(str(exc)) from None
                 client = value
         elif arg.startswith("-"):
             raise Usage(f"unknown option {arg}")
@@ -83,21 +96,32 @@ def parse(argv):
     return port, client, sorted(set(manage)), names[0]
 
 
-def client_env(token):
+def client_env(client, token):
     """The Telegram client's minimal environment, checked before binding."""
-    chats = os.environ.get("TELEGRAM_ALLOWED_CHAT_IDS", "")
-    if not re.fullmatch(r"[1-9][0-9]{0,19}", chats):
-        raise Usage("--client telegram needs TELEGRAM_ALLOWED_CHAT_IDS set to exactly one positive chat id")
-    if not os.environ.get("TELEGRAM_BOT_TOKEN"):
-        raise Usage("--client telegram needs TELEGRAM_BOT_TOKEN")
+    kind, separator, label = client.partition(":")
+    label = label or "default"
+    try:
+        api = telegram_api_base()
+        # Never combine a saved token with a chat ID inherited from another bot.
+        if not separator and any(k in os.environ for k in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_CHAT_IDS")):
+            bot = os.environ.get("TELEGRAM_BOT_TOKEN")
+            chats = os.environ.get("TELEGRAM_ALLOWED_CHAT_IDS", "")
+            if not bot or not re.fullmatch(r"[1-9][0-9]{0,19}", chats):
+                raise Usage("set both TELEGRAM_BOT_TOKEN and one positive TELEGRAM_ALLOWED_CHAT_IDS value, "
+                            "or unset both to use the saved default")
+        else:
+            data = load_client(kind, label)
+            bot, chats = data["bot_token"], str(data["allowed_chat_id"])
+    except FileNotFoundError:
+        raise Usage(f"no saved {kind} client '{label}'. Run 'h-agent setup {kind} {label}'") from None
+    except ValueError as exc:
+        raise Usage(str(exc)) from None
+    except OSError:
+        raise Usage(f"cannot read {kind} client '{label}'. Check file ownership and permissions "
+                    "(0600 file, 0700 client directories)") from None
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "XDG_STATE_HOME") if k in os.environ}
-    env.update(BACKEND_TOKEN=token, TELEGRAM_BOT_TOKEN=os.environ["TELEGRAM_BOT_TOKEN"],
-               TELEGRAM_ALLOWED_CHAT_IDS=chats)
-    # An offline demo may point the client at a loopback Telegram stub only.
-    api = os.environ.get("TELEGRAM_API_BASE")
+    env.update(BACKEND_TOKEN=token, TELEGRAM_BOT_TOKEN=bot, TELEGRAM_ALLOWED_CHAT_IDS=chats)
     if api is not None:
-        if not re.fullmatch(r"http://(127\.0\.0\.1|localhost)(:[0-9]{1,5})?(/[^\s]*)?", api):
-            raise Usage("TELEGRAM_API_BASE must be a loopback http:// address")
         env["TELEGRAM_API_BASE"] = api
     return env
 
@@ -106,7 +130,11 @@ def client_command(mode):
     root = os.environ.get("H_AGENT_UI_PATH", "")
     if root and not (os.path.isabs(root) and os.path.isdir(root)):
         raise Usage("H_AGENT_UI_PATH must be an absolute path to an h-ui checkout")
-    return [sys.executable, "-I", "-c", CLIENT_BOOT, root, mode]
+    if not root:
+        bundled = Path(__file__).resolve().parents[1] / "lib" / "h-agent" / "h-ui" / UI_REVISION
+        if bundled.is_dir():
+            root = str(bundled)
+    return [sys.executable, "-I", "-B", "-c", CLIENT_BOOT, root, mode]
 
 
 def client_installed():
@@ -238,10 +266,12 @@ def serve(argv):
         token = os.environ.get("H_AGENT_SERVE_TOKEN", "")
         if token and (len(token) < 16 or re.search(r"[\s\x00-\x1f\x7f]", token)):
             raise Usage("H_AGENT_SERVE_TOKEN must be at least 16 visible characters")
+        cenv = client_env(client, token) if client else None
+        if client and sys.version_info < (3, 10):
+            raise Usage("--client telegram requires Python 3.10 or later")
         if client and not client_installed():
             raise Usage(f"--client telegram needs the h-ui Telegram client ({CLIENT_MODULE}): install it"
                         " or set H_AGENT_UI_PATH to an h-ui checkout")
-        cenv = client_env(token) if client else None
     except Usage as exc:
         print(f"h-agent serve: {exc}", file=sys.stderr)
         return 2
