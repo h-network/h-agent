@@ -211,7 +211,9 @@ its options with a vendor output-format flag.
   `duration_ms`. Success adds `response`, failure adds `error` with a code
   and message, and cancellation adds neither. Optional fields include
   `model`, `vendor_session_id`, native `usage`, `usage_is_incomplete`,
-  `history_turns_included` and `history_truncated`.
+  `history_turns_included` and `history_truncated`. For successful Claude
+  runs, both output formats prefer the model ID on the primary assistant
+  reply and fall back to the startup model when that ID is absent.
 - `--stream` instead emits JSON Lines with `run_id`, `provider`, `sequence`
   (starting at 1) and `type`. Between `run.started` and one terminal event
   (`run.completed`, `run.failed` or `run.cancelled`), the runner reports
