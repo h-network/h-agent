@@ -31,13 +31,13 @@ check_install() {
     done
 }
 
-# Compare the documented example with a fixed script. Never execute README text.
+# Compare the documented example with a fixed script. Never execute documentation text.
 cat >"$tmp/pin.sh" <<'EOF'
 sha=ad687d6795845616874663d590be2ac4ddae9c8c
 installer=$(curl -fsSL "https://raw.githubusercontent.com/h-network/h-agent/$sha/install.sh") &&
   H_AGENT_VERSION="$sha" bash -c "$installer"
 EOF
-grep -EA2 '^sha=[a-f0-9]{40}$' README.md | cmp - "$tmp/pin.sh"
+grep -EA2 '^sha=[a-f0-9]{40}$' docs/install.md | cmp - "$tmp/pin.sh"
 # Redirect only this snapshot to local files. A failed transfer can emit partial code.
 mkdir "$tmp/pin"
 cat >"$tmp/pin/curl" <<'EOF'

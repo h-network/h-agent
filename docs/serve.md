@@ -262,7 +262,7 @@ use up to 255 characters and cannot start with a dot or hyphen. Neither
 accepts `..`. The runner reports `model` only if known. The submission does
 not prove which model ultimately ran.
 
-For [local inference](../README.md#local-inference), use the startup
+For [local inference](local-inference.md#local-inference), use the startup
 `AGENT_PROVIDER_URL` and `AGENT_PROVIDER_MODEL` pair or an approved local
 profile. The pair takes precedence. Configure `AGENT_PROVIDER_SMALL_MODEL`
 and `AGENT_PROVIDER_TOKEN` on the host. Claude uses Messages, Codex uses
@@ -388,7 +388,7 @@ Management data is at `.result.result`. Never infer success from a
 progress event or tool outcome. Use terminal `duration_ms` and optional
 `vendor_session_id`, `model` and `usage`. Usage keys follow the vendor.
 A missing counter is unknown. `usage_is_incomplete:true` signals partial
-accounting. A failure may retain metadata. See [runner error codes](../README.md#output-and-conversation-history).
+accounting. A failure may retain metadata. See [runner error codes](cli.md#output-and-conversation-history).
 
 ### Reconnect or stop
 
@@ -430,7 +430,7 @@ names and addresses from your own setup.
 
 ### Accounts and profiles
 
-Run [`h-agent setup <cli>`](../README.md#vendor-accounts) on the host
+Run [`h-agent setup <cli>`](profiles.md#vendor-accounts) on the host
 to configure named logins. Credential entry stays in the terminal.
 For example, `{"provider":"claude","account":"work","prompt":"Hello"}`
 selects the private Claude `work` login for one `POST /runs` request.
