@@ -15,7 +15,8 @@
 
 `h-agent` launches Claude Code, Codex, agy or [Grok Build](https://github.com/xai-org/grok-build) with consistent unattended-mode
 flags. It captures each agent's commands to a local log, forks sessions, tunes
-reasoning effort, and can point Claude Code at a local inference endpoint.
+reasoning effort, and can point Claude Code, Codex or Grok at a
+[local inference endpoint](#local-inference).
 
 The wrapper is standalone: it does not create a user, change identity, or
 assume a particular username or home path. The selected CLI runs as the caller
@@ -155,10 +156,9 @@ any account and home directory:
 - `AGENT_CLAUDE_TOOLS`: space-separated Claude tool list; empty means unrestricted
 - `AGENT_IDLE_COMPACTION`: `0` (default) turns claude's idle compaction off for the launch, `1` leaves it on; passed via `--settings`, so it beats `settings.json`
 - `AGENT_EFFORT` sets reasoning effort for all four CLIs. It defaults to `high`. An empty value uses the CLI's default. Claude and agy take `--effort`, Codex takes a `-c model_reasoning_effort` override and Grok takes `--reasoning-effort`. Supported values depend on the selected model.
-- `AGENT_PROVIDER_URL`: local endpoint URL (Claude only)
-- `AGENT_PROVIDER_MODEL`: model exposed by the endpoint
-- `AGENT_PROVIDER_SMALL_MODEL`: optional smaller model
-- `AGENT_PROVIDER_TOKEN`: optional endpoint token
+- Set `AGENT_PROVIDER_URL` and `AGENT_PROVIDER_MODEL` together to select a [local endpoint](#local-inference) and its model.
+- `AGENT_PROVIDER_SMALL_MODEL` optionally selects a smaller model for Claude.
+- `AGENT_PROVIDER_TOKEN` supplies an optional endpoint token.
 - `AGENT_CAPTURE` enables logging by default. Set it to `0` to disable logging.
 - `AGENT_CAPTURE_FILE`: capture log path (default `~/.local/state/h-agent/commands.jsonl`)
 - `AGENT_NAME`: instance label recorded as `name` in each log entry (e.g. a framework's per-agent name)
@@ -294,8 +294,9 @@ doesn't support effort levels.
 
 `h-agent fork grok` uses `--continue --fork-session`. Supplying an ID
 uses `--resume ID --fork-session`. Grok keeps its own session files.
-The Claude-specific `AGENT_PROVIDER_URL` setting stops a Grok launch
-with exit code 3. Unset it and use Grok's own model configuration.
+For [local inference](#local-inference), Grok uses the installed
+`h-agent-provider-token` helper. Grok may still make auxiliary network
+connections. Use network controls if you need to restrict outbound traffic.
 The named profile helpers cover Claude and Codex. Set `GROK_HOME`
 directly for a separate Grok configuration directory.
 
@@ -426,12 +427,13 @@ retains its legacy value of `1`.
 
 | JSON field | Built-in setting |
 | --- | --- |
-| `model` | Leave the model to the CLI |
+| `provider_url` | Unset. Use the CLI's configured provider |
+| `model` | Optional unless `provider_url` is set |
 | `effort` | `"high"` |
 | `skip_permissions` | `true` for externally sandboxed sessions |
 | `memory`, `subagents`, `web_search` | `false` requests disabling each feature where supported. `true` leaves native behavior in place |
 | `auto_compact` | Target 600000 tokens where supported |
-| `context_window` | Unset. Supply the known model window in tokens for percentage-based controls such as Grok's |
+| `context_window` | Unset. Optional model capacity in tokens. See [local inference](#local-inference) |
 
 agy keeps its native memory, subagent and web search behavior. Grok rounds
 the compaction target to the nearest whole percentage only when a suitable
@@ -443,6 +445,61 @@ Names may contain letters, digits, underscores, hyphens and dots, with no
 leading dot or `..`. Missing named files, invalid fields and unknown keys
 stop the launch. Keep credentials out of these files. Launch profiles leave
 login directories, MCP, capture hooks and idle compaction settings alone.
+
+### Local inference
+
+Choose an endpoint that supports the selected CLI's native protocol.
+The launcher performs no model discovery or protocol conversion.
+It rejects local routes before starting agy.
+
+Save the endpoint and its exact model ID together. Replace the example
+values with your server's details.
+
+```sh
+profiles="${XDG_CONFIG_HOME:-$HOME/.config}/h-agent/profiles"
+mkdir -p "$profiles"
+cat >"$profiles/lab.json" <<'JSON'
+{
+  "provider_url": "http://127.0.0.1:8000",
+  "model": "your-model-id",
+  "skip_permissions": false
+}
+JSON
+AGENT_LAUNCH_PROFILE=lab h-agent codex
+AGENT_LAUNCH_PROFILE=lab h-agent run codex --json "Summarize this repository"
+```
+
+Use an HTTP or HTTPS base URL with an optional port and path. Omit
+credentials, query strings and fragments. A trailing `/v1` is accepted.
+Set `AGENT_PROVIDER_TOKEN` only for the intended endpoint. Keep it out of
+the JSON file. The environment pair `AGENT_PROVIDER_URL` and
+`AGENT_PROVIDER_MODEL` takes precedence over the profile as a unit.
+
+#### Model capacity and compaction
+
+Set `context_window` only if you know the local model's capacity in tokens.
+Omit it to keep the CLI's native window. Hosted launches always leave
+capacity to the vendor.
+
+For local Codex launches, h-agent passes an explicit `context_window` as
+`-c model_context_window=N` unless you set it natively. It preserves the
+native catalog and model instructions and imposes no cap of its own.
+
+In offline tests with Codex 0.166.0 and the uncatalogued local model ID
+`qwen4-35b-a3b-obliterated`, Codex reported 95% of the requested window
+as usable, up to 258400 tokens. This limit applies to the tested setup.
+
+| Requested window | Usable tokens reported by Codex |
+| --- | ---: |
+| 128000 | 121600 |
+| 200000 | 190000 |
+| 272000, 300000 or 1048576 | 258400 |
+| Omitted | 258400 |
+
+`auto_compact` sets a separate target for summarizing history, defaulting
+to 600000 tokens where supported. The CLI may compact earlier. A successful
+launch with this target does not verify that the model can accept that many
+tokens. Codex uses `model_auto_compact_token_limit` for this setting.
 
 ### Named profiles
 
