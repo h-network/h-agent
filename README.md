@@ -211,7 +211,7 @@ and direct commands such as `h-agent claude -p` keep their native defaults.
 | Claude Code 2.1.311 | h-agent adds `--no-session-persistence`. Tests found no project transcript. Configuration backups and telemetry files were still written. |
 | Codex 0.166.0 | h-agent adds `exec --ephemeral`. Tests found no rollout or thread history. Local databases and lock files were still created. |
 | Grok 1.0.112 | Grok saved the prompt in its chat transcript and prompt history. `--no-memory` does not suppress these files. |
-| agy 1.6.1 | No per-run transcript suppression switch was verified. Native behavior is unchanged. |
+| agy 1.6.1 | A plain run saved both prompt and reply in the conversation database and transcript logs. No per-run suppression switch was verified. |
 
 These controls leave [command capture](#command-capture), caches,
 diagnostic logs, caller-managed storage and provider retention policies
