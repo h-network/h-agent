@@ -1,7 +1,0 @@
-#!/usr/bin/env bash
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-# Token helper for h-agent's local Grok route, which sets it as
-# GROK_AUTH_PROVIDER_COMMAND. Grok sends its stdout to the local endpoint as
-# the bearer token, so the token never appears in arguments or files.
-# Without AGENT_PROVIDER_TOKEN it prints the Claude route's placeholder.
-printf '%s' "${AGENT_PROVIDER_TOKEN:-local-endpoint-no-token}"
