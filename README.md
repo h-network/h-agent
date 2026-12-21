@@ -248,6 +248,30 @@ Use the terminal result for persistence. The runner exits 0 after success
 and any local commit, 1 on failure, 2 for invalid input, 127 for a missing
 executable and 130 on cancellation. Diagnostics go to stderr.
 
+For `--json`, read `error.code` when `status` is `failed`. For `--stream`,
+read the same field on `run.failed`. The message is for display.
+`error.exit_code`, when present, is the child process exit status.
+A failed tool can be followed by a successful answer. Use the run's
+terminal status to decide whether to keep the result.
+
+For Claude Code 2.1.311, these codes require a failed API terminal result
+whose HTTP status matches the latest native API error and its category.
+
+| `error.code` | Native evidence |
+| --- | --- |
+| `auth_required` | Authentication failure with HTTP 401 |
+| `rate_limited` | Rate limit with HTTP 429 |
+| `provider_error` | Server error with HTTP 5xx |
+
+A 403, a 404, or missing or conflicting status information can still yield
+`vendor_error`. A 404 alone cannot identify an invalid model. h-agent does
+not infer a timeout or classify failures from diagnostic text. Codex retry
+messages can precede a successful or cancelled turn.
+
+A nonzero child exit without a native failure result can yield `vendor_failed`.
+Invalid input can exit 2 with diagnostics on stderr before any structured
+output. A cancelled run has neither `error` nor `response`.
+
 In the Python runner, SIGINT or SIGTERM cancels the run. The runner sends
 SIGTERM to the CLI's process group. It sends SIGKILL if the CLI is still
 running three seconds later. A cancelled run adds no session row. Once the
