@@ -381,28 +381,60 @@ confirm commands actually appear in the log for your Codex version.
 
 ### Probe a local provider
 
-`h-agent probeProvider <url> [model-id]` checks that a local endpoint is
-actually usable by Claude Code. It discovers models from the OpenAI-compatible
-`/v1/models` route, falling back to Ollama's `/api/tags`, and then sends a real
-Anthropic-protocol request to `/v1/messages`. Passing a model ID verifies that
-the endpoint lists that exact model before probing it; otherwise the first
-discovered model is used.
-
-The probe distinguishes a cold-load timeout, a missing Anthropic route, and an
-HTTP response that is not an Anthropic message. On success it prints shell
-exports for `AGENT_PROVIDER_URL` and `AGENT_PROVIDER_MODEL` (and
-`AGENT_PROVIDER_TOKEN` when supplied). The command exits 0 when verified, 1
-when unusable, and 2 for invalid usage.
-
-The diagnostic requires `curl` and `jq`. Model listing uses a 10-second
-timeout. Set `PROBE_TIMEOUT` to change the message-probe timeout from its
-90-second default, and set `AGENT_PROVIDER_TOKEN` when the endpoint requires an
-API key:
+Run `h-agent probeProvider` (alias `probe-provider`) to check a local server
+on demand. It uses `curl` and `jq` to list models through `/v1/models` or
+Ollama's `/api/tags`, then sends a short inference request for each
+eligible API. No native CLI is required. Normal launches skip this probe.
 
 ```sh
-PROBE_TIMEOUT=180 AGENT_PROVIDER_TOKEN=local-secret \
-  h-agent probeProvider http://localhost:8000/v1
+# Check one API for a model listed by the endpoint.
+h-agent probeProvider --cli codex http://localhost:8000 my-model
+
+# Choose a model interactively and save a named launch profile.
+h-agent probeProvider http://172.16.0.11:8000 --save-profile local-35b
+
+# Recheck the saved endpoint and model without changing the file.
+AGENT_LAUNCH_PROFILE=local-35b h-agent probeProvider
+
+# Use the profile for one launch after checking the Codex result.
+AGENT_LAUNCH_PROFILE=local-35b h-agent run codex "Summarize this repository"
 ```
+
+With a URL, omit the model ID to check the first listed model. When
+saving from a list of several models, choose one at the terminal or pass
+its exact ID after the URL. Noninteractive saves require the ID if several
+models are listed. Without a URL, explicitly set `AGENT_LAUNCH_PROFILE`
+to a profile with a local endpoint and model. This form is read-only.
+
+**Check the result for your CLI.** One passing route is enough to save,
+even if another fails. Use `--cli claude`, `--cli codex` or `--cli grok`
+to require a specific API. Grok is skipped if a token is supplied or
+discovery used Ollama's tags. agy does not support local routing. A passing
+[API check](#local-inference) verifies a reply for the selected model.
+It does not establish tool support, full CLI operation or model capacity.
+
+Only `--save-profile NAME` writes a [launch profile](#launch-profiles).
+It saves the normalized `provider_url` and `model`. If `/v1/models` reports
+a valid `max_model_len`, enter `y` or `yes` at the terminal to save it as
+`context_window`. Enter `n` or press Enter to save without a window.
+EOF at the prompt cancels the save. Noninteractive saves and models with
+no advertised size omit the window. [CLI limits](#model-capacity-and-compaction)
+still apply.
+
+The file is private (mode `0600`). Replacement requires explicit confirmation
+at a terminal and discards **all previous preferences**, including permission
+settings. Omitted preferences return to built-in defaults. Saving leaves native
+settings and `AGENT_LAUNCH_PROFILE` unchanged. The name `default` applies
+to subsequent launches with no selector, so choose another name for opt-in use.
+
+Discovery allows 10 seconds per listing. `PROBE_TIMEOUT` sets the timeout
+per API check (default 90 seconds). Supply `AGENT_PROVIDER_TOKEN` through
+the environment for authenticated Claude or Codex endpoints. After a
+passing check the probe prints shell exports for the endpoint and model
+only. It never prints or saves the token.
+
+Exit status is 0 when a route passes and any requested save succeeds,
+1 for failed checks or a refused or failed save, and 2 for invalid usage.
 
 ### Launch profiles
 
