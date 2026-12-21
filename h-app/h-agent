@@ -691,7 +691,8 @@ account_conflicts() {
                 [ -n "${ANTHROPIC_BASE_URL:-}${CLAUDE_CODE_USE_BEDROCK:-}${CLAUDE_CODE_USE_VERTEX:-}" ] ||
                 [ -n "${CLAUDE_CODE_USE_FOUNDRY:-}" ] ;;
         codex) [ -n "${CODEX_API_KEY:-}${OPENAI_API_KEY:-}${OPENAI_BASE_URL:-}" ] ;;
-        grok) [ -n "${XAI_API_KEY:-}${GROK_API_KEY:-}${GROK_AUTH_PATH:-}${GROK_AUTH_PROVIDER_COMMAND:-}" ] ;;
+        grok) [ -n "${XAI_API_KEY:-}${GROK_API_KEY:-}${GROK_AUTH_PATH:-}${GROK_AUTH_PROVIDER_COMMAND:-}" ] ||
+              [ -n "${GROK_MODELS_BASE_URL:-}${GROK_MODELS_LIST_URL:-}" ] ;;
         *) return 1 ;;
     esac
 }
@@ -724,21 +725,25 @@ select_account() {
         return 2
     fi
     var=$(account_var "$cli") || return 2
-    if [ "$action" = resolve ] && account_conflicts "$cli"; then
+    # Every conflict refuses before a directory is created or resolved.
+    if account_conflicts "$cli"; then
         echo "error: hosted $cli credentials or endpoint settings in the environment conflict" >&2
         echo "       with the named account '$name'; unset them or omit the account" >&2
         return 3
     fi
-    if [ "$action" = resolve ] && [ -n "${AGENT_PROVIDER_URL:-}" ]; then
+    if [ -n "${AGENT_PROVIDER_URL:-}" ]; then
         echo "error: a local endpoint (AGENT_PROVIDER_URL) conflicts with the named account '$name'" >&2
         return 3
     fi
+    if [ -n "${!var:-}" ]; then
+        path=$(account_helper path "$cli" "$name") || return
+        if [ "${!var}" != "$path" ]; then
+            echo "error: $var is set to another directory than the account '$name'" >&2
+            return 3
+        fi
+    fi
     path=$(account_helper "$action" "$cli" "$name") || status=$?
     [ "$status" = 0 ] || return "$status"
-    if [ -n "${!var:-}" ] && [ "${!var}" != "$path" ]; then
-        echo "error: $var is set to another directory than the account '$name'" >&2
-        return 3
-    fi
     export "$var=$path"
 }
 
@@ -760,7 +765,7 @@ EOF
 }
 
 account_command() {
-    local action=${1:-} cli=${2:-} name=${3:-}
+    local action=${1:-} cli=${2:-} name=${3:-} auth
     case "$action" in
         -h|--help|help) account_usage; return 0 ;;
         prepare|status) [ "$#" -eq 3 ] || { account_usage >&2; return 2; } ;;
@@ -797,7 +802,9 @@ account_command() {
         status:codex) exec codex login status ;;
         status:agy) exec agy login --status ;;
         status:grok)
-            if [ -s "${GROK_HOME:-$HOME/.grok}/auth.json" ]; then
+            # Only a nonempty regular file counts, never a link or directory.
+            auth="${GROK_HOME:-$HOME/.grok}/auth.json"
+            if [ -f "$auth" ] && [ ! -L "$auth" ] && [ -s "$auth" ]; then
                 echo "grok: a sign-in file is present; Grok checks its validity at launch"
                 return 0
             fi
@@ -901,6 +908,7 @@ elif [ "${1:-}" = run ]; then
             --input-format=*|--session=*|--history-turns=*|--history-bytes=*|--history-age=*)
                 run_options+=("$1") ;;
             --effort=*) AGENT_EFFORT=${1#*=} ;;
+            --account=) echo "error: --account needs a name" >&2; exit 2 ;;
             --account=*) export AGENT_ACCOUNT=${1#*=} ;;
             --input-format|--session|--history-turns|--history-bytes|--history-age|--effort|--account)
                 if [ "$#" -lt 2 ]; then
@@ -909,7 +917,9 @@ elif [ "${1:-}" = run ]; then
                 fi
                 case "$1" in
                     --effort) AGENT_EFFORT=$2 ;;
-                    --account) export AGENT_ACCOUNT=$2 ;;
+                    --account)
+                        [ -n "$2" ] || { echo "error: --account needs a name" >&2; exit 2; }
+                        export AGENT_ACCOUNT=$2 ;;
                     *) run_options+=("$1=$2") ;;
                 esac
                 shift ;;

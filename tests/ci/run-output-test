@@ -164,6 +164,15 @@ status=0; out=$(XDG_CONFIG_HOME="$tmp/xdg" "$root/h-agent" run codex --account m
 check "$out" "r['status'] == 'failed' and r['error']['exit_code'] == 3"
 [ ! -e "$tmp/out/argv" ] || fail 'an unknown account started the CLI'
 XDG_CONFIG_HOME="$tmp/xdg" "$root/h-agent" account prepare codex work >/dev/null
+# An explicit empty account is a usage error on every output path.
+for mode in --json --stream '--session s9'; do
+    rm -f "$tmp/out/argv"
+    status=0
+    # shellcheck disable=SC2086
+    out=$(AGENT_ACCOUNT=work XDG_CONFIG_HOME="$tmp/xdg" "$root/h-agent" run codex --account '' $mode hi 2>/dev/null) ||
+        status=$?
+    { [ "$status" = 2 ] && [ -z "$out" ] && [ ! -e "$tmp/out/argv" ]; } || fail "empty --account with $mode: $status"
+done
 out=$(XDG_CONFIG_HOME="$tmp/xdg" FAKE_STREAM="$tmp/codex.jsonl" "$root/h-agent" run codex --account work --json hi)
 check "$out" "r['status'] == 'completed'"
 
