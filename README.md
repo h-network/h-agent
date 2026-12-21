@@ -391,7 +391,7 @@ eligible API. No native CLI is required. Normal launches skip this probe.
 h-agent probeProvider --cli codex http://localhost:8000 my-model
 
 # Choose a model interactively and save a named launch profile.
-h-agent probeProvider http://172.16.0.11:8000 --save-profile local-35b
+h-agent probeProvider http://localhost:8000 --save-profile local-35b
 
 # Recheck the saved endpoint and model without changing the file.
 AGENT_LAUNCH_PROFILE=local-35b h-agent probeProvider
@@ -410,8 +410,10 @@ to a profile with a local endpoint and model. This form is read-only.
 even if another fails. Use `--cli claude`, `--cli codex` or `--cli grok`
 to require a specific API. Grok is skipped if a token is supplied or
 discovery used Ollama's tags. agy does not support local routing. A passing
-[API check](#local-inference) verifies a reply for the selected model.
-It does not establish tool support, full CLI operation or model capacity.
+[API check](#local-inference) confirms that a request using the chosen
+model ID returned the expected response shape. It cannot independently
+verify which model served the request. Tool support, full CLI operation
+and model capacity remain untested.
 
 Only `--save-profile NAME` writes a [launch profile](#launch-profiles).
 It saves the normalized `provider_url` and `model`. If `/v1/models` reports
