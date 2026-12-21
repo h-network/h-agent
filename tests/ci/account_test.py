@@ -45,8 +45,20 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(self.call("resolve"), str(path))
         self.assertEqual((path / "settings").read_text(), "keep")
 
+    def test_default_is_private_and_unseeded(self):
+        for cli in ("claude", "codex", "grok"):
+            path = self.root / cli / "default"
+            self.assertEqual(self.call("path", cli, "default"), str(path))
+            self.call("resolve", cli, "default", status=3)
+            self.assertEqual(self.call("prepare", cli, "default"), str(path))
+            self.assertEqual(self.call("resolve", cli, "default"), str(path))
+            self.assertEqual(list(path.iterdir()), [])
+            path.chmod(0o755)
+            self.call("prepare", cli, "default", status=1)
+        self.call("prepare", "agy", "default", status=2)
+
     def test_invalid_requests_do_not_create_accounts(self):
-        for name in ("", "default", "../work", ".hidden", "-x", "a/b", "a..b"):
+        for name in ("", "../work", ".hidden", "-x", "a/b", "a..b"):
             self.call("prepare", name=name, status=2)
         self.call("prepare", cli="agy", status=2)
         self.assertEqual(list(self.home.iterdir()), [])

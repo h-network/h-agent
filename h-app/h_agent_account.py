@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-"""Prepare or resolve a named vendor configuration directory."""
+"""Prepare or resolve a private vendor configuration directory."""
 
 from contextlib import suppress
 import os
@@ -10,7 +10,7 @@ import sys
 
 
 def account_dir(cli, name, action):
-    if (cli not in ("claude", "codex", "grok") or name == "default" or ".." in name
+    if (cli not in ("claude", "codex", "grok") or ".." in name
             or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,254}", name)):
         raise ValueError("invalid CLI or account name")
     config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
