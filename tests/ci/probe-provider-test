@@ -23,13 +23,20 @@ REPLIES = {"claude": {"type": "message"},
            "grok": {"choices": [{"message": {"role": "assistant", "content": "hi"}}]}}
 
 
+SEEN = []
+
+
 class Provider(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
     def authorized(self):
+        # Record the authentication shape of every request; an endpoint that
+        # needs no token accepts none or the placeholder.
         bearer = self.headers.get("Authorization")
-        return bearer in ("Bearer " + TOKEN, "Bearer local-endpoint-no-token")
+        SEEN.append((self.command, self.path, bearer, self.headers.get("x-api-key"),
+                     self.headers.get("X-Curlrc")))
+        return bearer in (None, "Bearer " + TOKEN, "Bearer local-endpoint-no-token")
 
     def reply(self, body):
         self.send_response(200)
@@ -103,6 +110,9 @@ launcher = sys.argv[1]
 with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}"
+    # An ambient .curlrc must not add headers or follow redirects.
+    with open(home + "/.curlrc", "w") as f:
+        f.write('header = "X-Curlrc: leaked"\nlocation\n')
     # Real curl behind a recorder of its arguments.
     os.mkdir(home + "/bin")
     real = subprocess.run(["sh", "-c", "command -v curl"], capture_output=True, text=True).stdout.strip()
@@ -118,6 +128,20 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(("127.0.0.1", 0)
     assert f"export AGENT_PROVIDER_URL={url}" in out and "export AGENT_PROVIDER_MODEL=ready" in out, out
     code, out = probe(url, "ready", "--cli", "grok", token=False)
     assert code == 0 and "grok    OK       /v1/chat/completions" in out and "claude" not in out, out
+
+    # Authentication as the launcher sends it: without a token, discovery and
+    # codex send none, claude and grok the placeholder; with one, all send it.
+    SEEN.clear()
+    code, out = probe(url, "ready", token=False)
+    assert code == 0 and out.count(" OK ") == 3, out
+    shapes = {(m, p): a for m, p, a, key, rc in SEEN}
+    assert shapes == {("GET", "/v1/models"): None, ("POST", "/v1/messages"): "Bearer local-endpoint-no-token",
+                      ("POST", "/v1/responses"): None,
+                      ("POST", "/v1/chat/completions"): "Bearer local-endpoint-no-token"}, SEEN
+    SEEN.clear()
+    probe(url, "ready")
+    assert {a for m, p, a, key, rc in SEEN} == {"Bearer " + TOKEN} and len(SEEN) == 3, SEEN
+    assert not any(key or rc for m, p, a, key, rc in SEEN), SEEN
     code, out = probe("--cli", "grok", url, "ready")
     assert code == 1 and "SKIPPED" in out, out
 
@@ -157,10 +181,16 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(("127.0.0.1", 0)
     code, out = probe(url, "--save-profile", "pick", tty_input="1\ny\n")
     assert code == 0 and saved("pick") == {"provider_url": url, "model": "ready",
                                            "context_window": 32768}, out
+    code, out = probe(url, "--save-profile", "mixed", tty_input="1\nYeS\n")
+    assert code == 0 and saved("mixed")["context_window"] == 32768, out
     code, out = probe(url, "--save-profile", "nowin", tty_input="1\nn\n")
     assert code == 0 and saved("nowin") == {"provider_url": url, "model": "ready"}, out
     code, out = probe(url, "--save-profile", "abort", tty_input="9\n")
     assert code == 1 and saved("abort") is None, out
+    code, out = probe(url, "--save-profile", "blank", tty_input="1\n\n")
+    assert code == 0 and saved("blank") == {"provider_url": url, "model": "ready"}, out
+    code, out = probe(url, "--save-profile", "eof", tty_input="1\n\x04")
+    assert code == 1 and "aborted" in out and saved("eof") is None, out
     assert "/v1/responses" in open(home + "/curl-argv").read()
     server.shutdown()
 PY
