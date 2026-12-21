@@ -25,9 +25,11 @@ usage: h-agent [claude|agy|codex|grok] [args...]
        h-agent --log [agent-name]
        h-agent session list [--json] | forget [--] NAME
        h-agent setup telegram [NAME]
+       h-agent setup <claude|codex|grok|agy>
        h-agent serve [--port N] [--client telegram[:NAME]] [--manage GROUPS] SESSION
        h-agent serve --requests | --consent ID | --deny ID
        h-agent account prepare|login|status <claude|codex|grok|agy> NAME
+       h-agent account list <claude|codex|grok|agy>
 
   claude   --dangerously-skip-permissions, tools limited to
            Bash/Read/Write/Edit/Glob/Grep
@@ -54,13 +56,14 @@ usage: h-agent [claude|agy|codex|grok] [args...]
            check a local endpoint's model on the claude, codex and grok API
            routes; --save-profile NAME saves it as a launch profile
            (see 'h-agent probeProvider --help')
-  account  prepare a named vendor login directory, sign in to it with the
+  account  list accounts, prepare a named login, sign in with the
            CLI's own login, or show its native sign-in status. Select one
            per launch with AGENT_ACCOUNT=NAME or 'h-agent run --account NAME'.
            "default" is h-agent's private login used when none is chosen;
            agy keeps only its own
-  setup    pair a Telegram bot with one private chat and save the connection
-           under h-agent/clients/telegram/NAME.json (NAME defaults to default)
+  setup    set up one or more login profiles for a CLI (agy: default only),
+           or pair a Telegram bot with one private chat under
+           h-agent/clients/telegram/NAME.json (NAME defaults to default)
   serve    answer prompts for one local session over an API on 127.0.0.1
            only (bearer token: H_AGENT_SERVE_TOKEN, else a private temp
            file whose path is printed). --client telegram:NAME starts h-ui
@@ -85,8 +88,9 @@ Environment:
   AGENT_CLI               default CLI when none is named (default: claude)
   AGENT_ACCOUNT           vendor login for this launch (default: h-agent's
                           private "default" login unless CLAUDE_CONFIG_DIR,
-                          CODEX_HOME or GROK_HOME is already set); maps only
-                          that root variable for the CLI. agy keeps its own
+                          CODEX_HOME or GROK_HOME is already set); selects
+                          its private directory and optional saved token.
+                          agy keeps its own login
   AGENT_SKIP_PERMISSIONS  1 (default) adds unattended flags. 0 defers to the
                           CLI's native tool approval
   AGENT_CLAUDE_TOOLS      claude's tool list (default:
@@ -701,8 +705,8 @@ if [ "${1:-}" = --log ] || [ "${1:-}" = log ]; then
 fi
 
 # Vendor logins, including "default", live in private directories managed
-# by h_agent_account.py; agy keeps its own. Only the CLI's root variable
-# changes, and only for this launch.
+# by h_agent_account.py; agy keeps its own.
+selected_account=''
 account_var() {
     case "$1" in
         claude) echo CLAUDE_CONFIG_DIR ;;
@@ -752,6 +756,7 @@ select_account() {
         fi
         path=$(account_helper "$action" "$cli" default) || return
         export "$var=$path"
+        selected_account=default
         return 0
     fi
     if [ "$cli" = agy ]; then
@@ -779,19 +784,42 @@ select_account() {
     path=$(account_helper "$action" "$cli" "$name") || status=$?
     [ "$status" = 0 ] || return "$status"
     export "$var=$path"
+    selected_account=$name
+}
+
+# Leave inherited roots, explicit credentials and local inference alone.
+# Only the final vendor process gets the selected account's saved token.
+has_account_token() {
+    local var file
+    [ -n "$selected_account" ] || return 1
+    case "$1" in claude|grok) ;; *) return 1 ;; esac
+    account_conflicts "$1" && return 1
+    var=$(account_var "$1")
+    file=${!var}/.h-agent-token
+    [ -e "$file" ] || [ -L "$file" ]
+}
+
+launch_with_token() {
+    local dir=${BASH_SOURCE[0]%/*} provider=$1
+    [ "$dir" != "${BASH_SOURCE[0]}" ] || dir=.
+    shift
+    exec python3 -I -B "$dir/h_agent_account.py" launch "$provider" "$selected_account" "$@"
 }
 
 account_usage() {
     cat <<'EOF'
-usage: h-agent account prepare <claude|codex|grok> NAME
+usage: h-agent account list <claude|codex|grok|agy>
+       h-agent account prepare <claude|codex|grok> NAME
        h-agent account login <claude|codex|grok|agy> NAME [native login options]
        h-agent account status <claude|codex|grok|agy> NAME
 
+list shows the default and named accounts without checking sign-in.
+Use 'h-agent setup <cli>' for interactive setup of several accounts.
 prepare creates the private directory for a login and prints it. login
 prepares it, then runs the CLI's own sign-in with only CLAUDE_CONFIG_DIR,
 CODEX_HOME or GROK_HOME pointing there. status shows the CLI's own sign-in
-status for it; grok has no status command, so h-agent reports only whether
-its sign-in file exists. Logins live under
+status for it. For Grok, h-agent checks only for a saved API key or a
+native sign-in file. Logins live under
 ${XDG_CONFIG_HOME:-~/.config}/h-agent/accounts/<cli>/<name>/. NAME "default"
 is the one h-agent launches use when no account and no root variable is
 given; agy has only its own vendor-managed login.
@@ -804,6 +832,8 @@ account_command() {
     local action=${1:-} cli=${2:-} name=${3:-} auth
     case "$action" in
         -h|--help|help) account_usage; return 0 ;;
+        list) [ "$#" -eq 2 ] || { account_usage >&2; return 2; }
+              account_helper list "$cli"; return ;;
         prepare|status) [ "$#" -eq 3 ] || { account_usage >&2; return 2; } ;;
         login) [ "$#" -ge 3 ] || { account_usage >&2; return 2; } ;;
         *) account_usage >&2; return 2 ;;
@@ -830,6 +860,13 @@ account_command() {
     if ! command -v "$cli" >/dev/null 2>&1; then
         echo "error: '$cli' is not installed or is not on PATH" >&2
         return 127
+    fi
+    if has_account_token "$cli"; then
+        case "$action:$cli" in
+            status:claude) launch_with_token claude auth status ;;
+            status:grok) account_helper key-status grok "$name"; return ;;
+            login:*) echo "h-agent: a saved token remains configured. Use 'h-agent setup $cli' to clear it." >&2 ;;
+        esac
     fi
     case "$action:$cli" in
         login:claude) exec claude auth login "$@" ;;
@@ -1509,6 +1546,13 @@ case "$cli" in
         ;;
 esac
 
+exec_vendor() {
+    if [ "$profile" = 1 ] && [ -z "$local_url" ] && has_account_token "$cli"; then
+        launch_with_token "$cli" "$@"
+    fi
+    exec "$cli" "$@"
+}
+
 if [ "$run" = 1 ]; then
     # Each CLI's own one-shot form. The prompt travels byte for byte on
     # stdin, so leading dashes and newlines stay literal. Claude and Codex
@@ -1543,10 +1587,10 @@ if [ "$run" = 1 ]; then
         agy) set -- "${flags[@]}" "$@" ;;
     esac
     if [ "$run_prompt" != - ]; then
-        exec "$cli" "$@" < <(printf '%s' "$run_prompt")
+        exec_vendor "$@" < <(printf '%s' "$run_prompt")
     elif [ "$cli" = agy ] && [ -t 0 ]; then
         exec agy "$@" < <(cat)
     fi
-    exec "$cli" "$@"
+    exec_vendor "$@"
 fi
-exec "$cli" "${flags[@]}" "$@"
+exec_vendor "${flags[@]}" "$@"

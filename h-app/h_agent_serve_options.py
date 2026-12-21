@@ -20,7 +20,7 @@ import stat
 import subprocess
 import sys
 
-from h_agent_account import account_dir
+from h_agent_account import account_dir, account_names
 
 HERE = Path(__file__).resolve().parent
 LAUNCHER = str(HERE / "h-agent")
@@ -235,18 +235,11 @@ def _account_exists(cli, name, env):
 
 
 def list_accounts(cli, env):
-    accounts = [{"name": "default", "state": "prepared"}]
-    if cli == "agy":
-        return accounts
     try:
-        names = sorted(p.name for p in (_config(env) / "h-agent" / "accounts" / cli).iterdir())
-    except OSError:
-        names = []
-    for name in names:
-        if name != "default" and ACCOUNT_RE.fullmatch(name) and ".." not in name \
-                and _account_exists(cli, name, env):
-            accounts.append({"name": name, "state": "prepared"})
-    return accounts
+        names = list(account_names(cli, config=_config(env)))
+    except (OSError, ValueError):
+        names = ["default"]
+    return [{"name": name, "state": "prepared"} for name in names]
 
 
 # Runs.

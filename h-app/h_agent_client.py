@@ -1,15 +1,12 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Private, named client configurations for h-agent setup and serve."""
 
-from contextlib import suppress
 import fcntl
 import json
 import os
 import re
-import secrets
-import stat
 
-from h_agent_account import private_config_dir
+from h_agent_account import private_config_dir, read_private, write_private
 
 
 def validate_name(name):
@@ -67,17 +64,7 @@ def _unique(items):
 
 
 def _read(directory, filename):
-    fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-    try:
-        info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600):
-            raise PermissionError("client configuration requires a private, user-owned 0600 file")
-        raw = os.read(fd, 4097)
-    finally:
-        os.close(fd)
-    if len(raw) > 4096:
-        raise ValueError("client configuration too large")
+    raw = read_private(directory, filename, 4096)
     try:
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
     except (ValueError, RecursionError):
@@ -105,17 +92,5 @@ def save_client(client, name, data, *, replace=False):
             if not replace:
                 raise FileExistsError("client configuration already exists")
 
-        staged = ".client." + secrets.token_hex(12)
-        fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                     0o600, dir_fd=directory)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(body)
-            if replace:
-                os.replace(staged, target, src_dir_fd=directory, dst_dir_fd=directory)
-            else:
-                os.link(staged, target, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
-        finally:
-            with suppress(FileNotFoundError):
-                os.unlink(staged, dir_fd=directory)
+        write_private(directory, target, body, replace=replace)
         return folder / target

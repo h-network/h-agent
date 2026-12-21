@@ -157,6 +157,8 @@ h-agent claude --resume
 h-agent agy
 h-agent codex
 h-agent grok
+h-agent setup claude             # add default and work logins in one session
+h-agent account list claude      # show the account names
 h-agent fork                    # fork your most recent claude session
 h-agent fork <session-id>       # fork a specific session (original untouched)
 h-agent fork codex [<id>]       # same for codex (fork subcommand; unverified)
@@ -743,8 +745,60 @@ tokens. Codex uses `model_auto_compact_token_limit` for this setting.
 ### Vendor accounts
 
 Claude Code, Codex and Grok use a private `default` account for interactive
-launches, native subcommands and `h-agent run`. For a separate login,
-choose another name.
+launches, native subcommands and `h-agent run`. Run setup in a terminal
+for each CLI. For example, enter the following answers for two Claude
+accounts. Tokens are hidden while you type.
+
+```text
+$ h-agent setup claude
+Profile name [default]: default
+Claude OAuth token (hidden, Enter to skip): <first token>
+Add another profile? [y/N] y
+Profile name: work
+Claude OAuth token (hidden, Enter to skip): <second token>
+Add another profile? [y/N] n
+```
+
+```sh
+h-agent account list claude
+h-agent claude                                   # default
+AGENT_ACCOUNT=work h-agent claude                 # interactive
+h-agent run claude --account work "Hello"         # one turn
+AGENT_ACCOUNT=work h-agent serve research         # server default
+```
+
+Each name selects a separate CLI configuration directory. `claude/work`
+and `codex/work` have independent logins. Use `--account` to choose a
+login and `AGENT_LAUNCH_PROFILE` to choose model and behavior settings.
+Session history still belongs to the session name and can cross accounts.
+
+| Setup command | Hidden input | Native sign-in option |
+| --- | --- | --- |
+| `h-agent setup claude` | Claude OAuth token from `claude setup-token` | Claude browser login |
+| `h-agent setup codex` | OpenAI API key passed to `codex login --with-api-key` on stdin | Codex device code |
+| `h-agent setup grok` | xAI API key | Grok login |
+| `h-agent setup agy` | None | Opens agy's single native login |
+
+Press Enter at the hidden prompt to keep an existing token. Without a saved
+token, choose whether to sign in now. Answering no prepares the directory
+and leaves any existing native login intact. Each account is saved separately.
+`account list` shows the implicit default and private account names without
+calling the provider or checking sign-in.
+
+Claude and Grok tokens are stored in plaintext in the selected private
+directory as `.h-agent-token` (mode `0600`). Rerun setup for the same
+name to replace the token, or enter `-` and confirm to clear just that
+token. Codex manages its own credentials. Grok prefers an active native
+session over an API key.
+
+For hosted interactive sessions and runs, the selected CLI receives
+`CLAUDE_CODE_OAUTH_TOKEN` or `XAI_API_KEY` in its environment. Its child
+processes may inherit the value. Local inference, an inherited CLI directory
+without an explicit account, and native management commands skip injection.
+Explicit hosted credentials and endpoint overrides take precedence for the
+default account. The named-account conflict checks below still apply.
+
+You can also prepare an account or start the native sign-in directly.
 
 ```sh
 h-agent account prepare codex work
@@ -778,9 +832,11 @@ them through unchanged and omits the default flag. For example,
 Direct `h-agent codex login` keeps Codex's own login behavior.
 
 `h-agent account status <cli> NAME` passes through native output and exit
-status, which can reveal the signed-in identity. Grok has no native status
-command. For Grok, h-agent exits 0 only when `auth.json` is a nonempty
-regular file. It rejects symlinks. Only Grok can verify the login at launch.
+status, which can reveal the signed-in identity. Claude status uses the
+selected OAuth token when configured. Grok has no native status command.
+For Grok, h-agent reports whether a saved key or a nonempty regular
+`auth.json` file is present. It rejects symlinks. Only Grok can verify
+the login at launch.
 
 **Selection lasts for the launched process and its children.** Your shell
 and `HOME` stay unchanged. `run --account NAME` overrides `AGENT_ACCOUNT`
