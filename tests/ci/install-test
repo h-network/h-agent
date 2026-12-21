@@ -9,11 +9,12 @@ trap 'rm -rf "$tmp"' EXIT
 # Use real downloads from the checkout. Even the failure test cannot access HTTPS.
 command -v curl >/dev/null
 echo 'proto = "=file"' >"$tmp/.curlrc"
+installer=./install.sh
 install_local() {
     local home=$1
     shift
     env -i PATH="$PATH" HOME="$home" CURL_HOME="$tmp" H_AGENT_INSTALL_CLIS=0 \
-        H_AGENT_INSTALL_URL="file://${root// /%20}/h-app/h-agent" "$@" ./install.sh
+        H_AGENT_INSTALL_URL="file://${root// /%20}/h-app/h-agent" "$@" "$installer"
 }
 
 check_install() {
@@ -22,13 +23,83 @@ check_install() {
         test -x "$1/$file"
         cmp "h-app/$file" "$1/$file"
     done
-    for file in h_agent_run.py h_agent_adapters.py h_agent_context.py; do
+    for file in h_agent_run.py h_agent_adapters.py h_agent_context.py h_agent_account.py \
+        h_agent_client.py h_agent_setup.py \
+        h_agent_serve.py h_agent_serve_cli.py h_agent_serve_options.py h_agent_manage.py; do
         test "$(stat -c %a "$1/$file")" = 644
         cmp "h-app/$file" "$1/$file"
     done
 }
 
-# Both installers must ship the same runner, adapters and context module.
+# Compare the documented example with a fixed script. Never execute README text.
+cat >"$tmp/pin.sh" <<'EOF'
+sha=ad687d6795845616874663d590be2ac4ddae9c8c
+installer=$(curl -fsSL "https://raw.githubusercontent.com/h-network/h-agent/$sha/install.sh") &&
+  H_AGENT_VERSION="$sha" bash -c "$installer"
+EOF
+grep -EA2 '^sha=[a-f0-9]{40}$' README.md | cmp - "$tmp/pin.sh"
+# Redirect only this snapshot to local files. A failed transfer can emit partial code.
+mkdir "$tmp/pin"
+cat >"$tmp/pin/curl" <<'EOF'
+#!/bin/sh
+set -eu
+for arg do
+    shift
+    case "$arg" in
+        "$BASE"/*)
+            echo "$arg" >>"$LOG"
+            if [ "$FAIL" = 1 ]; then
+                echo 'touch "$HOME/partial"'
+                exit 18
+            fi
+            arg="$LOCAL/${arg#"$BASE"/}" ;;
+        *://*) echo "$arg" >>"$LOG"; exit 1 ;;
+    esac
+    set -- "$@" "$arg"
+done
+exec "$REAL_CURL" "$@"
+EOF
+chmod +x "$tmp/pin/curl"
+base=https://raw.githubusercontent.com/h-network/h-agent/$(sed -n '1s/^sha=//p' "$tmp/pin.sh")
+# pin_install FAIL [SOURCE]: run the documented pin with its URLs served from
+# SOURCE (default: this checkout) into a fresh home.
+pin_install() {
+    local source=${2:-$root}
+    rm -rf "$tmp/pin/.local" "$tmp/urls"
+    env -i PATH="$tmp/pin:$PATH" HOME="$tmp/pin" CURL_HOME="$tmp" REAL_CURL="$(command -v curl)" \
+        BASE="$base" LOCAL="file://${source// /%20}" LOG="$tmp/urls" FAIL="$1" \
+        H_AGENT_INSTALL_CLIS=0 H_AGENT_SEED_CONFIG=0 sh "$tmp/pin.sh"
+}
+# URL rule, with this checkout standing in for the pinned commit: the
+# installer and every file it installs come from that one commit's URLs.
+pin_install 0 >/dev/null
+check_install "$tmp/pin/.local/bin"
+{
+    echo "$base/install.sh"
+    for file in "$tmp/pin/.local/bin/"*; do echo "$base/h-app/${file##*/}"; done
+} | sort | diff - <(sort "$tmp/urls")
+# The pinned commit itself predates serve and installs exactly these ten
+# files. Checked only when this clone has that commit; never fetched.
+historical='h-agent seedProfile setupConfigDir h-agent-profile-lib.sh h-agent-launch-profile.sh
+    h-agent-capture h_agent_run.py h_agent_adapters.py h_agent_context.py h_agent_account.py'
+pinned=$(sed -n '1s/^sha=//p' "$tmp/pin.sh")
+if git -C "$root" cat-file -e "$pinned^{commit}" 2>/dev/null; then
+    mkdir "$tmp/snapshot"
+    git -C "$root" archive "$pinned" | tar -x -C "$tmp/snapshot"
+    pin_install 0 "$tmp/snapshot" >/dev/null
+    {
+        echo "$base/install.sh"
+        for file in $historical; do echo "$base/h-app/$file"; done
+    } | sort | diff - <(sort "$tmp/urls")
+else
+    echo "install-test: pinned commit not in this clone; skipped the historical ten-file check" >&2
+fi
+rc=0
+pin_install 1 || rc=$?
+test "$rc" = 18
+test ! -e "$tmp/pin/partial"
+
+# Both installers must ship the same scripts and Python modules.
 make install PREFIX=/opt/h-agent DESTDIR="$tmp/package" >/dev/null
 check_install "$tmp/package/opt/h-agent/bin"
 make uninstall PREFIX=/opt/h-agent DESTDIR="$tmp/package" >/dev/null
@@ -36,66 +107,78 @@ rmdir "$tmp/package/opt/h-agent/bin"
 
 home=$tmp/home
 bin=$home/.local/bin
-install_local "$home" >/dev/null
+config="$tmp/config with 'quotes' and spaces"
+accounts=$config/h-agent/accounts
+claude=$accounts/claude/default
+codex=$accounts/codex/default/config.toml
+hooks=$accounts/grok/default/hooks/h-agent-capture.json
+private_install() {
+    install_local "$home" XDG_CONFIG_HOME="$config" CLAUDE_CONFIG_DIR="$tmp/external/claude" \
+        CODEX_HOME="$tmp/external/codex" GROK_HOME="$tmp/external/grok" >/dev/null
+}
+
+private_install
 check_install "$bin"
+test ! -e "$tmp/external"
+test "$(ls -A "$home")" = .local
 jq -e --arg cwd "$root" '.hasCompletedOnboarding and .projects[$cwd].hasTrustDialogAccepted' \
-    "$home/.claude.json" >/dev/null
+    "$claude/.claude.json" >/dev/null
 jq -e '.skipDangerousModePermissionPrompt and .env.DISABLE_TELEMETRY == "1"
-       and .statusLine.command == "~/.claude/statusline.pl"' "$home/.claude/settings.json" >/dev/null
-test -x "$home/.claude/statusline.pl"
-grep -Fxq 'approval_policy = "never"' "$home/.codex/config.toml"
-grep -Fxq 'sandbox_mode = "danger-full-access"' "$home/.codex/config.toml"
-jq -e '.["h-agent-capture"].PreToolUse[0].matcher == "run_command"' \
-    "$home/.gemini/config/hooks.json" >/dev/null
-hooks=$home/.grok/hooks/h-agent-capture.json
+       and .copyOnSelect == false' "$claude/settings.json" >/dev/null
+mkdir "$claude/sessions"
+echo '{"sessionId":"abc","name":"private session"}' >"$claude/sessions/test.json"
+command_line=$(jq -er .statusLine.command "$claude/settings.json")
+echo '{"session_id":"abc"}' | HOME="$home" sh -c "$command_line" | grep -q 'private session'
+grep -Fxq 'approval_policy = "never"' "$codex"
+grep -Fxq 'sandbox_mode = "danger-full-access"' "$codex"
 jq -e '.hooks.PreToolUse[0].matcher == "^run_terminal_command$"
        and all(.hooks[][]; .hooks[0].command | contains("H_AGENT_GROK_CAPTURE"))' "$hooks" >/dev/null
-
-# An upgrade replaces managed executables, but preserves user choices and hooks.
-echo outdated >"$bin/h-agent"
-echo '{"skipDangerousModePermissionPrompt":false}' >"$home/.claude/settings.json"
-echo '{"hasCompletedOnboarding":false}' >"$home/.claude.json"
-echo '{"hooks":{}}' >"$hooks"
-cat >"$home/.codex/config.toml" <<'EOF'
-approval_policy = "on-request"
-[model_providers.custom]
-sandbox_mode = "read-only"
-EOF
-install_local "$home" >/dev/null
-check_install "$bin"
-jq -e '.skipDangerousModePermissionPrompt == false' "$home/.claude/settings.json" >/dev/null
-jq -e '.hasCompletedOnboarding == false' "$home/.claude.json" >/dev/null
-grep -Fxq '{"hooks":{}}' "$hooks"
-test "$(grep -c '^approval_policy =' "$home/.codex/config.toml")" -eq 1
-grep -Fxq 'approval_policy = "on-request"' "$home/.codex/config.toml"
-grep -Fxq 'sandbox_mode = "read-only"' "$home/.codex/config.toml"
-grep -Fxq 'sandbox_mode = "danger-full-access"' "$home/.codex/config.toml"
-
-# Exercise the real jq, Perl and minimal merges on the same user settings.
-for tier in jq perl minimal; do
-    dest=$tmp/$tier
-    mkdir -p "$dest/.claude"
-    echo '{"projects":{"/custom":{"keep":true}},"oauthAccount":{"keep":true}}' >"$dest/.claude.json"
-    echo '{"theme":"keep","env":{"DISABLE_TELEMETRY":"0"}}' >"$dest/.claude/settings.json"
-    options=()
-    if [ "$tier" != jq ]; then options+=(H_AGENT_JQ=missing-jq); fi
-    if [ "$tier" = minimal ]; then options+=(H_AGENT_PERL=missing-perl); fi
-    install_local "$dest" "${options[@]}" >/dev/null
-    jq -e '.hasCompletedOnboarding and .projects["/custom"].keep and .oauthAccount.keep' \
-        "$dest/.claude.json" >/dev/null
-    jq -e '.skipDangerousModePermissionPrompt and .theme == "keep" and .env.DISABLE_TELEMETRY == "0"' \
-        "$dest/.claude/settings.json" >/dev/null
-    if [ "$tier" = minimal ]; then
-        jq -e 'has("statusLine") | not' "$dest/.claude/settings.json" >/dev/null
-    else
-        jq -e '.env.DISABLE_ERROR_REPORTING == "1" and .copyOnSelect == false' \
-            "$dest/.claude/settings.json" >/dev/null
-    fi
+for file in "$claude/.claude.json" "$claude/settings.json" "$codex" "$hooks"; do
+    test "$(stat -c %a "$file")" = 600
 done
+test "$(stat -c %a "$claude/statusline.pl")" = 700
 
-install_local "$tmp/custom-home" GROK_HOME="$tmp/custom-grok" >/dev/null
-test -s "$tmp/custom-grok/hooks/h-agent-capture.json"
-test ! -e "$tmp/custom-home/.grok"
+# Reinstall with private edits, a named account and old vendor state present.
+echo outdated >"$bin/h-agent"
+echo '{"skipDangerousModePermissionPrompt":false}' >"$claude/settings.json"
+echo '{"hasCompletedOnboarding":false}' >"$claude/.claude.json"
+echo custom >"$claude/statusline.pl"
+echo '{"hooks":{}}' >"$hooks"
+echo 'approval_policy = "on-request"' >"$codex"
+mkdir -m 700 "$accounts/codex/work"
+mkdir -p "$home"/{.claude,.codex,.gemini/config,.grok/hooks}
+for file in .claude.json .claude/settings.json .claude/statusline.pl .codex/config.toml \
+    .codex/auth.json .gemini/config/hooks.json .grok/hooks/h-agent-capture.json; do
+    echo '{"legacy":true}' >"$home/$file"
+done
+cp -a "$accounts" "$tmp/before"
+cp -a "$home" "$tmp/legacy"
+private_install
+check_install "$bin"
+diff -r "$tmp/before" "$accounts"
+diff -r --exclude=.local "$tmp/legacy" "$home"
+test ! -e "$tmp/external"
+
+# Reject links and special files without touching their targets or filling
+# in earlier missing files before the unsafe entry is detected.
+rm "$claude/settings.json" "$codex"
+for kind in symlink hardlink fifo; do
+    case $kind in
+        symlink) ln -s "$home/.codex/config.toml" "$codex" ;;
+        hardlink) ln "$home/.codex/config.toml" "$codex" ;;
+        fifo) mkfifo "$codex" ;;
+    esac
+    if private_install 2>"$tmp/error"; then exit 1; fi
+    grep -q 'unsafe seed file' "$tmp/error"
+    test ! -e "$claude/settings.json"
+    cmp "$home/.codex/config.toml" "$tmp/legacy/.codex/config.toml"
+    rm "$codex"
+done
+mv "$accounts/grok/default/hooks" "$tmp/saved-hooks"
+ln -s "$home/.grok/hooks" "$accounts/grok/default/hooks"
+if private_install 2>"$tmp/error"; then exit 1; fi
+grep -q 'cannot seed private' "$tmp/error"
+diff -r --exclude=.local "$tmp/legacy" "$home"
 
 # Neither staging nor opting out of seeding may write anywhere in HOME.
 mkdir "$tmp/no-seed" "$tmp/stage-home"
@@ -104,6 +187,46 @@ check_install "$tmp/prefix/bin"
 install_local "$tmp/stage-home" PREFIX=/opt/h-agent DESTDIR="$tmp/stage" H_AGENT_INSTALL_CLIS=1 >/dev/null
 check_install "$tmp/stage/opt/h-agent/bin"
 rmdir "$tmp/no-seed" "$tmp/stage-home"
+test ! -e "$tmp/stage/opt/h-agent/lib"
+test ! -e "$tmp/prefix/lib"
+
+# A tiny package and its own known digest exercise the pinned archive path
+# offline. The unmodified production installer must reject this fixture.
+ui=$tmp/ui
+pin=$(sed -nE 's/^UI_REVISION = "([a-f0-9]{40})"$/\1/p' h-app/h_agent_serve_cli.py)
+test -n "$pin"
+package=$ui/tree/h-ui-$pin/h_ui
+mkdir -p "$package/surfaces/telegram_fixed"
+touch "$package/__init__.py" "$package/surfaces/__init__.py"
+echo pass >"$package/surfaces/telegram_fixed/__init__.py"
+echo 'never copy project files' >"$ui/tree/h-ui-$pin/README.md"
+tar -czf "$ui/source.tar.gz" -C "$ui/tree" "h-ui-$pin"
+ui_stage() {
+    install_local "$ui/home" DESTDIR="$ui/stage" PREFIX='/usr/local' \
+        H_AGENT_UI_ARCHIVE="$ui/source.tar.gz" "$@"
+}
+if ui_stage >"$tmp/log" 2>&1; then exit 1; fi
+grep -q 'does not match the pinned revision' "$tmp/log"
+test ! -e "$ui/stage"
+ui_stage H_AGENT_INSTALL_UI=0 >/dev/null
+test ! -e "$ui/stage/usr/local/lib"
+sed -E 's/^expected = "[a-f0-9]{64}"$/expected = "ebb1844269dffd806bfe1f74edaef20e2c2dd27050c0997acd3bbf5ac07b4fd9"/' \
+    ./install.sh >"$ui/test-installer.sh"
+chmod +x "$ui/test-installer.sh"
+installer=$ui/test-installer.sh ui_stage H_AGENT_INSTALL_UI=1 >/dev/null
+where=$ui/stage/usr/local/lib/h-agent/h-ui/$pin
+diff -r "$package" "$where/h_ui"
+test "$(ls -A "$where")" = h_ui
+test ! -e "$ui/home"
+installer=$ui/test-installer.sh ui_stage >/dev/null
+ln -s /dev/null "$package/extra"
+tar -czf "$ui/source.tar.gz" -C "$ui/tree" "h-ui-$pin"
+if installer=$ui/test-installer.sh ui_stage >"$tmp/log" 2>&1; then exit 1; fi
+grep -q 'unsafe h-ui archive entry' "$tmp/log"
+rm "$package/extra"
+head -c 100 "$ui/source.tar.gz" >"$ui/partial"
+if installer=$ui/test-installer.sh ui_stage H_AGENT_UI_ARCHIVE="$ui/partial" >/dev/null 2>&1; then exit 1; fi
+diff -r "$package" "$where/h_ui"
 
 if install_local "$tmp/relative" PREFIX=relative >/dev/null 2>&1; then
     echo 'relative PREFIX was accepted' >&2
@@ -123,7 +246,8 @@ fi
 grep -Fq 'could not download the Codex CLI installer' "$tmp/log"
 grep -Fq 'leaving it untouched' "$tmp/log"
 test "$("$failed/.local/bin/grok" --version)" = unrelated
-test -s "$failed/.claude.json"
+test -s "$failed/.config/h-agent/accounts/claude/default/.claude.json"
+test ! -e "$failed/.claude.json"
 check_install "$failed/.local/bin"
 
 # Real download failures cannot expose a wrong pin, interactive prompt or
@@ -151,6 +275,8 @@ done
 echo "vendor=$vendor" >"$output"
 cat >>"$output" <<'RECORDER'
 exec >"$CURL_HOME/$vendor.args"
+# A vendor creating fish configuration first used to leave a 0775 parent.
+mkdir -p "$HOME/.config/fish"
 printf '%s\n' "$@"
 echo "CODEX_NON_INTERACTIVE=$CODEX_NON_INTERACTIVE"
 echo "GROK_BIN_DIR=$GROK_BIN_DIR"
@@ -158,12 +284,34 @@ exit 1
 RECORDER
 EOF
 chmod +x "$tmp/curl"
+record_install() (
+    umask 0002
+    install_local "$1" PATH="$tmp:$PATH" REAL_CURL="$(command -v curl)" \
+        H_AGENT_INSTALL_CLIS=1 CLAUDE_VERSION=9.9.99
+)
+
+unsafe=$tmp/unsafe
+mkdir -p "$unsafe/.config"
+chmod 0775 "$unsafe/.config"
+if record_install "$unsafe" >"$tmp/log" 2>&1; then exit 1; fi
+grep -Fq "chmod go-w $unsafe/.config" "$tmp/log"
+test "$(stat -c %a "$unsafe/.config")" = 775
+test ! -e "$unsafe/.config/fish"
+if compgen -G "$tmp/*.args" >/dev/null; then exit 1; fi
+
 calls=$tmp/calls
-if install_local "$calls" PATH="$tmp:$PATH" REAL_CURL="$(command -v curl)" \
-    H_AGENT_INSTALL_CLIS=1 CLAUDE_VERSION=9.9.99 >/dev/null 2>&1; then
+if record_install "$calls" >"$tmp/log" 2>&1; then
     echo 'installer ignored vendor failures' >&2
     exit 1
 fi
+# The recorders deliberately fail. h-agent must still install and resolve.
+test "$(stat -c %a "$calls/.config/fish")" = 775
+test "$(stat -c %a "$calls/.config")" = 700
+check_install "$calls/.local/bin"
+for cli in claude codex grok; do
+    path=$(env -i HOME="$calls" PATH="$PATH" python3 -I "$calls/.local/bin/h_agent_account.py" resolve "$cli" default)
+    test "$path" = "$calls/.config/h-agent/accounts/$cli/default"
+done
 grep -Fxq '9.9.99' "$tmp/claude.args"
 grep -Fxq 'CODEX_NON_INTERACTIVE=1' "$tmp/codex.args"
 test "$(head -n 2 "$tmp/agy.args")" = "$(printf '%s\n' --dir "$calls/.local/bin")"

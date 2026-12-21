@@ -9,52 +9,6 @@ destdir=${DESTDIR:-}
 claude_version=${CLAUDE_VERSION:-2.1.311}
 codex_version=${CODEX_VERSION:-0.166.0}
 grok_version=${GROK_VERSION:-1.0.112}
-# Merging h-agent's defaults into a pre-existing config file needs a JSON
-# parser. We try jq first, then perl (its JSON::PP is a core module, and perl
-# ships by default on Ubuntu/Debian/macOS where jq does not), then fall back to
-# a minimal plain-shell injection of just the first-run-critical keys. Both are
-# overridable so the test suite can exercise each tier without rebuilding $PATH.
-jq_bin=${H_AGENT_JQ:-jq}
-perl_bin=${H_AGENT_PERL:-perl}
-
-perl_merge_into() {
-    # perl_merge_into <defaults-json> <target-file>
-    # Deep-merges <defaults-json> underneath the existing file (existing values
-    # win; objects merge recursively), in place. Leaves the file untouched and
-    # returns nonzero if perl fails or either side is not a JSON object.
-    local defaults=$1 target=$2 tmp
-    tmp=$(mktemp "$target.tmp.XXXXXXXX") || return 1
-    # $-sigils below are perl, not shell.
-    # shellcheck disable=SC2016
-    if printf '%s' "$defaults" | "$perl_bin" -e '
-        use strict; use warnings; use JSON::PP;
-        local $/;
-        my $draw = <STDIN>;
-        $draw = "{}" unless defined $draw && length $draw;
-        my $def = eval { decode_json($draw) };
-        exit 1 unless ref $def eq "HASH";
-        open my $fh, "<", $ARGV[0] or exit 1;
-        my $eraw = <$fh>; close $fh;
-        $eraw = "{}" unless defined $eraw && length $eraw;
-        my $ex = eval { decode_json($eraw) };
-        exit 1 unless ref $ex eq "HASH";
-        sub merge {
-            my ($a, $b) = @_;
-            return $b unless ref $a eq "HASH" && ref $b eq "HASH";
-            my %o = %$a;
-            for my $k (keys %$b) {
-                $o{$k} = exists $a->{$k} ? merge($a->{$k}, $b->{$k}) : $b->{$k};
-            }
-            return \%o;
-        }
-        print JSON::PP->new->canonical->pretty->encode(merge($def, $ex));
-    ' -- "$target" >"$tmp" && [ -s "$tmp" ]; then
-        mv "$tmp" "$target"
-        return 0
-    fi
-    rm -f "$tmp"
-    return 1
-}
 
 if [ -z "${HOME:-}" ]; then
     if command -v getent >/dev/null 2>&1 && command -v id >/dev/null 2>&1; then
@@ -196,6 +150,90 @@ install_grok() {
     fi
 }
 
+install_ui() {
+    local pin=652321d2f3295df896ba71c66574c1afd339cb48 archive=${H_AGENT_UI_ARCHIVE:-}
+    if [ -z "$archive" ]; then
+        archive=$tmpdir/h-ui.tar.gz
+        download_file "https://codeload.github.com/h-network/h-ui/tar.gz/$pin" "$archive" || return 1
+    fi
+    # GitHub tarballs and local git archives may have different wrappers and
+    # timestamps. Pin the exact Python package paths and contents instead.
+    python3 -I -B - "$archive" "${destdir}${prefix%/}/lib/h-agent/h-ui/$pin" <<'PYTHON'
+import gzip
+from hashlib import sha256
+import io
+import os
+from pathlib import Path
+import sys
+import tarfile
+import tempfile
+
+expected = "d1c7ef73076f41e28c0ac2e72100fe07ac221b7cc2f6a806ca81406b0df73d74"
+limit = 8 * 1024 * 1024
+
+
+def package(source):
+    with gzip.open(source, "rb") as stream:
+        contents = stream.read(limit + 1)
+    if len(contents) > limit:
+        sys.exit("h-ui source archive exceeds 8 MiB")
+    files = {}
+    with tarfile.open(fileobj=io.BytesIO(contents), mode="r:") as tar:
+        for item in tar:
+            path = Path(item.name)
+            if (path.is_absolute() or ".." in path.parts or item.issparse()
+                    or not (item.isdir() or item.isreg())):
+                sys.exit("unsafe h-ui archive entry")
+            if item.isdir() or path.suffix != ".py":
+                continue
+            parts = path.parts if path.parts[0] == "h_ui" else path.parts[1:]
+            if not parts or parts[0] != "h_ui":
+                continue
+            name = "/".join(parts)
+            if name in files:
+                sys.exit("duplicate h-ui archive entry")
+            files[name] = tar.extractfile(item).read()
+    digest = sha256()
+    for name in sorted(files):
+        digest.update(name.encode() + b"\0" + sha256(files[name]).digest())
+    if digest.hexdigest() != expected:
+        sys.exit("h-ui package does not match the pinned revision")
+    return files
+
+
+def publish(files, target):
+    # Each pin has its own immutable tree. Publish only a complete verified set.
+    if target.is_symlink():
+        sys.exit("refusing a linked h-ui installation")
+    if target.exists():
+        installed = {}
+        for entry in target.rglob("*"):
+            if entry.is_symlink() or not (entry.is_dir() or entry.is_file()):
+                sys.exit("unsafe entry in existing h-ui installation")
+            if entry.is_file():
+                installed[str(entry.relative_to(target))] = entry.read_bytes()
+        if installed != files:
+            sys.exit("existing h-ui installation differs from the pin, leaving it untouched")
+        return
+    os.umask(0o022)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as stage:
+        tree = Path(stage) / "package"
+        for name, data in files.items():
+            path = tree / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        tree.rename(target)
+
+
+try:
+    publish(package(sys.argv[1]), Path(sys.argv[2]))
+except (OSError, EOFError, ValueError, tarfile.TarError):
+    sys.exit("cannot read the h-ui source archive or install its package")
+print("installed h-ui for h-agent at " + sys.argv[2])
+PYTHON
+}
+
 print_path_instruction() {
     local shell_name config command_path
     shell_name=${SHELL:-}
@@ -230,59 +268,19 @@ print_path_instruction() {
     fi
 }
 
-seed_claude_state() {
-    local target=$HOME/.claude.json tmp escaped_pwd defaults
-    escaped_pwd=${PWD//\\/\\\\}
-    escaped_pwd=${escaped_pwd//\"/\\\"}
-    escaped_pwd=${escaped_pwd//$'\n'/\\n}
-    defaults=$(printf '{"hasCompletedOnboarding":true,"projects":{"%s":{"hasTrustDialogAccepted":true,"hasCompletedProjectOnboarding":true}}}' \
-        "$escaped_pwd")
+seed_cli_config() {
+    python3 -I -B - "$tmpdir" <<'PYTHON'
+from contextlib import ExitStack, suppress
+import json
+import os
+import shlex
+import stat
+import sys
 
-    if [ ! -s "$target" ]; then
-        printf '%s\n' "$defaults" >"$target"
-        return
-    fi
-    # Existing file: merge our defaults underneath it (existing values win).
-    if command -v "$jq_bin" >/dev/null 2>&1; then
-        tmp=$(mktemp "$HOME/.claude.json.tmp.XXXXXXXX")
-        # $cwd is a jq variable in the filter, not a shell expansion.
-        # shellcheck disable=SC2016
-        if ! "$jq_bin" --arg cwd "$PWD" \
-            '{hasCompletedOnboarding: true,
-              projects: {($cwd): {
-                hasTrustDialogAccepted: true,
-                hasCompletedProjectOnboarding: true
-              }}} * .' "$target" >"$tmp"; then
-            rm -f "$tmp"
-            echo "error: existing $target is not valid JSON; leaving it unchanged" >&2
-            exit 1
-        fi
-        mv "$tmp" "$target"
-        return
-    fi
-    if command -v "$perl_bin" >/dev/null 2>&1 && perl_merge_into "$defaults" "$target"; then
-        return
-    fi
-    # Neither jq nor a working perl. Add only the onboarding flag after the
-    # first '{' so claude skips its first-run screen. Everything else, including
-    # project trust, is left unchanged.
-    if ! grep -q '"hasCompletedOnboarding"' "$target"; then
-        tmp=$(mktemp "$HOME/.claude.json.tmp.XXXXXXXX")
-        if awk '!seeded && /{/ { sub(/{/, "{\n  \"hasCompletedOnboarding\": true,"); seeded=1 } { print }' \
-            "$target" >"$tmp" && [ -s "$tmp" ]; then
-            mv "$tmp" "$target"
-        else
-            rm -f "$tmp"
-            echo "warning: could not seed hasCompletedOnboarding into $target" >&2
-        fi
-    fi
-}
+sys.path.insert(0, sys.argv[1])
+from h_agent_account import account_dir
 
-seed_claude_settings() {
-    local target=$HOME/.claude/settings.json tmp defaults
-    mkdir -p "$HOME/.claude"
-    defaults=$(cat <<'EOF'
-{
+settings = json.loads(r'''{
   "promptSuggestionEnabled": false,
   "awaySummaryEnabled": false,
   "preferredNotifChannel": "notifications_disabled",
@@ -293,7 +291,6 @@ seed_claude_settings() {
   "spinnerTipsEnabled": false,
   "timeFormat": "24-hour",
   "outputStyle": "Concise",
-  "statusLine": {"type": "command", "command": "~/.claude/statusline.pl"},
   "modelSettings": {
     "claude-sonnet-5-5": {"autoCompactWindow": 500000},
     "claude-opus-4-8": {"autoCompactWindow": 500000}
@@ -309,78 +306,11 @@ seed_claude_settings() {
     "DISABLE_FEEDBACK_COMMAND": "1",
     "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1"
   }
-}
-EOF
-)
-    if [ ! -s "$target" ]; then
-        printf '%s\n' "$defaults" >"$target"
-        return
-    fi
-    # Existing file: merge our defaults underneath it (existing values win).
-    if command -v "$jq_bin" >/dev/null 2>&1; then
-        tmp=$(mktemp "$HOME/.claude/settings.json.tmp.XXXXXXXX")
-        if ! "$jq_bin" '
-            {promptSuggestionEnabled: false,
-             awaySummaryEnabled: false,
-             preferredNotifChannel: "notifications_disabled",
-             fileCheckpointingEnabled: false,
-             agentPushNotifEnabled: false,
-             skipDangerousModePermissionPrompt: true,
-             copyOnSelect: false,
-             spinnerTipsEnabled: false,
-             timeFormat: "24-hour",
-             outputStyle: "Concise",
-             statusLine: {type: "command", command: "~/.claude/statusline.pl"},
-             modelSettings: {"claude-sonnet-5-5": {autoCompactWindow: 500000},
-                             "claude-opus-4-8": {autoCompactWindow: 500000}},
-             disableBundledSkills: true,
-             enableAllProjectMcpServers: false,
-             idleCompaction: false,
-             attribution: {commit: "", pr: "", sessionUrl: false},
-             env: {
-               DISABLE_AUTOUPDATER: "1",
-               DISABLE_TELEMETRY: "1",
-               DISABLE_ERROR_REPORTING: "1",
-               DISABLE_FEEDBACK_COMMAND: "1",
-               CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY: "1"
-             }} * .' "$target" >"$tmp"; then
-            rm -f "$tmp"
-            echo "error: existing $target is not valid JSON; leaving it unchanged" >&2
-            exit 1
-        fi
-        mv "$tmp" "$target"
-        return
-    fi
-    if command -v "$perl_bin" >/dev/null 2>&1 && perl_merge_into "$defaults" "$target"; then
-        return
-    fi
-    # Neither jq nor a working perl: seed only the flag that affects first-run
-    # interactivity (skipDangerousModePermissionPrompt suppresses the bypass-mode
-    # confirmation), leaving the rest of the user's settings untouched. The other
-    # keys above are preferences, not first-run blockers.
-    if ! grep -q '"skipDangerousModePermissionPrompt"' "$target"; then
-        tmp=$(mktemp "$HOME/.claude/settings.json.tmp.XXXXXXXX")
-        if awk '!seeded && /{/ { sub(/{/, "{\n  \"skipDangerousModePermissionPrompt\": true,"); seeded=1 } { print }' \
-            "$target" >"$tmp" && [ -s "$tmp" ]; then
-            mv "$tmp" "$target"
-        else
-            rm -f "$tmp"
-            echo "warning: could not seed skipDangerousModePermissionPrompt into $target" >&2
-        fi
-    fi
-}
-
-seed_claude_statusline() {
-    # The status line referenced by settings.json's statusLine.command. Written
-    # only when absent so a customized script is preserved. Needs perl with the
-    # core JSON::PP module; if perl is missing claude just shows no status line.
-    local target=$HOME/.claude/statusline.pl
-    mkdir -p "$HOME/.claude"
-    [ -e "$target" ] && return 0
-    cat >"$target" <<'PERL'
-#!/usr/bin/perl
+}''')
+statusline = r'''#!/usr/bin/perl
 use strict; use warnings;
 use JSON::PP;
+use FindBin;
 local $/; my $raw = <STDIN>;
 my $d = eval { decode_json($raw) } || {};
 my $cw = $d->{context_window} || {};
@@ -398,119 +328,82 @@ my $col = $pct >= 80 ? 31 : $pct >= 50 ? 33 : 32;
 sub fmt { my $n = shift; $n >= 1e6 ? sprintf("%.1fM",$n/1e6) : $n >= 1e3 ? sprintf("%.1fk",$n/1e3) : $n }
 my $name = $d->{session_name};
 if (!$name && $d->{session_id}) {
-  for my $f (glob("$ENV{HOME}/.claude/sessions/*.json")) {
-    open my $fh, '<', $f or next; my $c = <$fh>; close $fh;
-    my $s = eval { decode_json($c) } or next;
-    if (($s->{sessionId}||'') eq $d->{session_id}) { $name = $s->{name}; last; }
+  if (opendir my $dir, "$FindBin::Bin/sessions") {
+    while (my $file = readdir $dir) {
+      next unless $file =~ /[.]json$/;
+      my $f = "$FindBin::Bin/sessions/$file";
+      open my $fh, '<', $f or next; my $c = <$fh>; close $fh;
+      my $s = eval { decode_json($c) } or next;
+      if (($s->{sessionId}||'') eq $d->{session_id}) { $name = $s->{name}; last; }
+    }
   }
 }
 my $out = sprintf("\e[%dm%s\e[0m %.0f%% (%s/%s)", $col, $bar, $pct, fmt($used), $size ? fmt($size) : '?');
 $out .= " │ " . ($name || 'unnamed');
 print $out;
-PERL
-    chmod +x "$target"
-}
-
-codex_has_top_level_key() {
-    awk -v key="$2" '
-        /^[[:space:]]*\[/ { in_table = 1 }
-        !in_table && $0 ~ "^[[:space:]]*" key "[[:space:]]*=" { found = 1 }
-        END { exit found ? 0 : 1 }
-    ' "$1"
-}
-
-seed_codex_config() {
-    local target=$HOME/.codex/config.toml tmp additions=0
-    mkdir -p "$HOME/.codex"
-    if [ ! -e "$target" ]; then
-        cat >"$target" <<'EOF'
-check_for_update_on_startup = false
+'''
+codex = '''check_for_update_on_startup = false
 approval_policy = "never"
 sandbox_mode = "danger-full-access"
-EOF
-        return
-    fi
-    tmp=$(mktemp "$HOME/.codex/config.toml.tmp.XXXXXXXX")
-    if ! codex_has_top_level_key "$target" check_for_update_on_startup; then
-        echo 'check_for_update_on_startup = false' >>"$tmp"
-        additions=1
-    fi
-    if ! codex_has_top_level_key "$target" approval_policy; then
-        echo 'approval_policy = "never"' >>"$tmp"
-        additions=1
-    fi
-    if ! codex_has_top_level_key "$target" sandbox_mode; then
-        echo 'sandbox_mode = "danger-full-access"' >>"$tmp"
-        additions=1
-    fi
-    if [ "$additions" = 1 ]; then
-        echo >>"$tmp"
-        cat "$target" >>"$tmp"
-        mv "$tmp" "$target"
-    else
-        rm -f "$tmp"
-    fi
-}
-
-seed_agy_hooks() {
-    # agy's global lifecycle hooks: capture shell commands (run_command) and
-    # session boundaries into the same log. agy requires a JSON control response
-    # on stdout, which h-agent-capture emits first. Written only when absent;
-    # merged (our named key) when the file already exists, preserving others.
-    local dir=$HOME/.gemini/config target tmp cap defaults
-    target=$dir/hooks.json
-    cap="$bindir/h-agent-capture"
-    mkdir -p "$dir" 2>/dev/null || return
-    defaults=$(printf '{\n  "h-agent-capture": {\n    "SessionStart": [\n      {"type": "command", "command": "\\"%s\\" agy SessionStart"}\n    ],\n    "PreToolUse": [\n      {"matcher": "run_command", "hooks": [\n        {"type": "command", "command": "\\"%s\\" agy PreToolUse"}\n      ]}\n    ],\n    "Stop": [\n      {"type": "command", "command": "\\"%s\\" agy Stop"}\n    ]\n  }\n}\n' "$cap" "$cap" "$cap")
-    if [ ! -s "$target" ]; then
-        printf '%s' "$defaults" >"$target"
-        return
-    fi
-    # Existing file: merge our key underneath it (existing wins), keep the rest.
-    if command -v "$jq_bin" >/dev/null 2>&1; then
-        tmp=$(mktemp "$dir/hooks.json.tmp.XXXXXXXX")
-        # $def is a jq argument, not a shell expansion.
-        # shellcheck disable=SC2016
-        if "$jq_bin" --argjson def "$defaults" '$def * .' "$target" >"$tmp" 2>/dev/null && [ -s "$tmp" ]; then
-            mv "$tmp" "$target"
-        else
-            rm -f "$tmp"
-            echo "warning: could not merge agy capture hooks into $target" >&2
-        fi
-    elif command -v "$perl_bin" >/dev/null 2>&1 && perl_merge_into "$defaults" "$target"; then
-        :
-    else
-        echo "warning: $target exists; install jq or perl to merge agy capture hooks" >&2
-    fi
-}
-
-seed_grok_hooks() {
-    # Grok merges separate JSON files. The hooks run the capture script only
-    # when H_AGENT_GROK_CAPTURE is set, as the launcher does with capture on.
-    local dir=${GROK_HOME:-$HOME/.grok}/hooks
-    local target=$dir/h-agent-capture.json
-    [ ! -e "$target" ] && [ ! -L "$target" ] || return 0
-    mkdir -p "$dir"
-    cat >"$target" <<'EOF'
-{
+'''
+grok = r'''{
   "hooks": {
     "SessionStart": [{"hooks": [{"type": "command", "command": "if [ -n \"$H_AGENT_GROK_CAPTURE\" ]; then \"$H_AGENT_GROK_CAPTURE\" grok; fi"}]}],
     "PreToolUse": [{"matcher": "^run_terminal_command$", "hooks": [{"type": "command", "command": "if [ -n \"$H_AGENT_GROK_CAPTURE\" ]; then \"$H_AGENT_GROK_CAPTURE\" grok; fi"}]}],
     "SessionEnd": [{"hooks": [{"type": "command", "command": "if [ -n \"$H_AGENT_GROK_CAPTURE\" ]; then \"$H_AGENT_GROK_CAPTURE\" grok; fi"}]}]
   }
 }
-EOF
-}
+'''
 
-seed_cli_config() {
-    umask 077
-    mkdir -p "$HOME"
-    seed_claude_state
-    seed_claude_settings
-    seed_claude_statusline
-    seed_agy_hooks
-    seed_grok_hooks
-    seed_codex_config
+
+def seed(stack):
+    def default(cli):
+        return stack.enter_context(account_dir(cli, "default", "prepare"))
+
+    claude_path, claude = default("claude")
+    _, codex_dir = default("codex")
+    _, grok_dir = default("grok")
+    with suppress(FileExistsError):
+        os.mkdir("hooks", 0o700, dir_fd=grok_dir)
+    hooks = os.open("hooks", os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY, dir_fd=grok_dir)
+    stack.callback(os.close, hooks)
+    info = os.fstat(hooks)
+    if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        raise PermissionError("unsafe Grok hooks directory")
+
+    state = {"hasCompletedOnboarding": True, "projects": {os.getcwd(): {
+        "hasTrustDialogAccepted": True, "hasCompletedProjectOnboarding": True}}}
+    settings["statusLine"] = {"type": "command", "command": shlex.quote(str(claude_path / "statusline.pl"))}
+    files = [
+        (claude, ".claude.json", json.dumps(state) + "\n", 0o600),
+        (claude, "statusline.pl", statusline, 0o700),
+        (claude, "settings.json", json.dumps(settings, indent=2) + "\n", 0o600),
+        (codex_dir, "config.toml", codex, 0o600),
+        (hooks, "h-agent-capture.json", grok, 0o600),
+    ]
+    # Validate all existing targets before creating any files. Never merge or replace.
+    missing = []
+    for directory, name, content, mode in files:
+        try:
+            info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            missing.append((directory, name, content, mode))
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid():
+            raise PermissionError(f"unsafe seed file {name}")
+    for directory, name, content, mode in missing:
+        fd = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, mode, dir_fd=directory)
+        with os.fdopen(fd, "w", encoding="utf-8") as output:
+            output.write(content)
+
+
+os.umask(0o077)
+try:
+    with ExitStack() as stack:
+        seed(stack)
+except (OSError, ValueError) as exc:
+    sys.exit(f"error: cannot seed private h-agent defaults: {exc}")
+PYTHON
 }
 base_download_url=${url%/h-agent}
 seedprofile_url=${H_AGENT_SEEDPROFILE_URL:-$base_download_url/seedProfile}
@@ -519,7 +412,9 @@ profilelib_url=${H_AGENT_PROFILELIB_URL:-$base_download_url/h-agent-profile-lib.
 launchprofile_url=${H_AGENT_LAUNCHPROFILE_URL:-$base_download_url/h-agent-launch-profile.sh}
 capture_url=${H_AGENT_CAPTURE_URL:-$base_download_url/h-agent-capture}
 
-run_modules=(h_agent_run.py h_agent_adapters.py h_agent_context.py)
+python_modules=(h_agent_run.py h_agent_adapters.py h_agent_context.py h_agent_account.py
+    h_agent_client.py h_agent_setup.py
+    h_agent_serve.py h_agent_serve_cli.py h_agent_serve_options.py h_agent_manage.py)
 
 download_verified() {
     local from=$1 to=$2 expected=${3:-'#!/usr/bin/env bash'}
@@ -537,10 +432,30 @@ download_verified "$profilelib_url" "$tmpdir/h-agent-profile-lib.sh"
 download_verified "$launchprofile_url" "$tmpdir/h-agent-launch-profile.sh"
 download_verified "$capture_url" "$tmpdir/h-agent-capture"
 
-for module in "${run_modules[@]}"; do
+for module in "${python_modules[@]}"; do
     download_verified "$base_download_url/$module" "$tmpdir/$module" \
         '# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0'
 done
+
+# Keep file-only and staging installs offline unless h-ui is requested.
+case ${H_AGENT_INSTALL_UI:-} in
+    0) ;;
+    1) install_ui ;;
+    "")
+        if [ -n "${H_AGENT_UI_ARCHIVE:-}" ]; then
+            install_ui
+        elif [[ -z "$destdir" && "${H_AGENT_INSTALL_CLIS:-1}" = 1 && "$url" != file:* ]]; then
+            if ! install_ui; then
+                echo 'warning: h-ui unavailable. Supply the pinned H_AGENT_UI_ARCHIVE or set H_AGENT_UI_PATH for Telegram.' >&2
+            fi
+        fi ;;
+    *) echo 'error: H_AGENT_INSTALL_UI must be 0 or 1' >&2; exit 2 ;;
+esac
+
+# Create private parents before a vendor can create ~/.config with its own umask.
+if [ -z "$destdir" ] && [ "${H_AGENT_SEED_CONFIG:-1}" = 1 ]; then
+    seed_cli_config
+fi
 
 cli_ok=()
 cli_failed=()
@@ -552,12 +467,9 @@ if [ -z "$destdir" ] && [ "${H_AGENT_INSTALL_CLIS:-1}" = 1 ]; then
     if install_agy; then cli_ok+=(agy); else cli_failed+=(agy); fi
     if install_grok; then cli_ok+=(grok); else cli_failed+=(grok); fi
 fi
-if [ -z "$destdir" ] && [ "${H_AGENT_SEED_CONFIG:-1}" = 1 ]; then
-    seed_cli_config
-fi
 
 install -d "$bindir"
-for module in "${run_modules[@]}"; do
+for module in "${python_modules[@]}"; do
     install -m 0644 "$tmpdir/$module" "$bindir/$module"
 done
 install -m 0755 "$download" "$bindir/h-agent"

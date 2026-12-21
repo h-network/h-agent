@@ -1,0 +1,298 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+"""Check the documented wire contract through an installed h-agent.
+
+Use only loopback, a temporary HOME and synthetic CLI executables. The
+vendor boundary is recorded because the real binaries require accounts.
+"""
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import select
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+SPEC = json.loads((ROOT / "api/v1/openapi.yaml").read_text(encoding="utf-8"))
+GUIDE = (ROOT / "docs/serve.md").read_text(encoding="utf-8")
+PROVIDERS = ("claude", "codex", "grok", "agy")
+
+# Each response uses the native schema so that a wrong provider adapter,
+# a broken prompt handoff or a leaked service variable fails the round trip.
+RECORDER = r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+cli = Path(sys.argv[0]).name
+assert not any(k.startswith("H_AGENT_SERVE_") for k in os.environ)
+assert not {"BACKEND_TOKEN", "TELEGRAM_BOT_TOKEN", "_H_AGENT_SESSION_SCOPE"} & os.environ.keys()
+if os.environ.get("CHECK_LOCAL_CLAUDE"):
+    assert os.environ["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:9"
+    assert os.environ["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "lab-local"
+    assert "--dangerously-skip-permissions" not in sys.argv
+prompt = sys.stdin.read()
+if cli == "agy":
+    prompt = json.loads(prompt)["message"]["content"]
+with (Path.home() / "calls").open("a") as out:
+    print(json.dumps([cli, sys.argv[1:], prompt]), file=out)
+reply = "answer-" + cli
+events = {
+    "claude": [{"type":"result", "subtype":"success", "is_error":False, "result":reply}],
+    "codex": [{"type":"item.completed", "item":{"type":"agent_message", "text":reply}},
+              {"type":"turn.completed", "usage":{"input_tokens":11,"output_tokens":2}}],
+    "grok": [{"type":"text", "data":reply}, {"type":"end", "stopReason":"end_turn"}],
+    "agy": [{"event":"result", "result":{"status":"SUCCESS", "response":reply}}],
+}
+for event in events[cli]:
+    print(json.dumps(event))
+'''
+
+
+class Contract(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.root = Path(tmp.name)
+        cls.bin = cls.root / "install/bin"
+        env = dict(HOME=tmp.name, PATH=os.environ["PATH"])
+        subprocess.run(["make", "-s", "install", "PREFIX=" + str(cls.bin.parent)],
+                       cwd=ROOT, env=env, check=True, timeout=30)
+        for provider in PROVIDERS:
+            exe = cls.bin / provider
+            exe.write_text(RECORDER)
+            exe.chmod(0o700)
+        (cls.bin / "python3").symlink_to(sys.executable)
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp(dir=self.root))
+        self.token = secrets.token_urlsafe(24)
+        self.start(AGENT_SKIP_PERMISSIONS="0")
+        self.addCleanup(self.stop)
+
+    def start(self, **settings):
+        if hasattr(self, "process"):
+            self.stop()
+        env = dict(HOME=str(self.home), TMPDIR=str(self.home), LANG="C.UTF-8",
+                   PATH=str(self.bin) + os.pathsep + os.defpath, AGENT_MCP="0",
+                   AGENT_CAPTURE="0", **settings,
+                   BACKEND_TOKEN=self.token, TELEGRAM_BOT_TOKEN=self.token,
+                   H_AGENT_SERVE_TOKEN=self.token)
+        self.process = subprocess.Popen(
+            [self.bin / "h-agent", "serve", "research"], cwd=self.home, env=env,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        self.assertTrue(select.select([self.process.stderr], [], [], 10)[0], "no startup line")
+        line = self.process.stderr.readline()
+        self.assertFalse(self.token.encode() in line)
+        match = re.search(rb"http://127\.0\.0\.1:(\d+)", line)
+        self.assertIsNotNone(match, "serve did not print its loopback port")
+        self.port = int(match[1])
+
+    def stop(self):
+        if self.process.poll() is None:
+            self.process.terminate()
+        try:
+            self.process.wait(timeout=10)
+        finally:
+            if self.process.poll() is None:
+                self.process.kill()
+                self.process.wait()
+            self.process.stderr.close()
+
+    def request(self, method, path, body=None, status=200, auth=True):
+        headers = {"Content-Type": "application/json"}
+        if auth:
+            headers["Authorization"] = "Bearer " + self.token
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=12)
+        try:
+            payload = None if body is None else json.dumps(body, ensure_ascii=False).encode()
+            conn.request(method, path, payload, headers)
+            reply = conn.getresponse()
+            raw = reply.read()
+            self.assertFalse(self.token.encode() in raw)
+            self.assertEqual(reply.status, status, (method, path))
+            if reply.getheader("Content-Type") == "text/event-stream":
+                events = []
+                for frame in raw.decode().split("\n\n"):
+                    if not frame or frame.startswith(":"):
+                        continue
+                    cursor, data = frame.splitlines()
+                    self.assertTrue(data.startswith("data: "))
+                    event = json.loads(data[6:])
+                    self.assertEqual(cursor, "id: " + str(event["sequence"]))
+                    events.append(event)
+                return events
+            self.assertEqual(reply.headers.get_content_type(), "application/json")
+            result = json.loads(raw)
+            if status >= 400:
+                self.assertIsInstance(result["error"]["code"], str)
+            return result
+        finally:
+            conn.close()
+
+    def turn(self, body, provider):
+        accepted = self.request("POST", "/api/v1/runs", body, 202)
+        self.assertEqual(accepted["status"], "running")
+        ident = accepted["run_id"]
+        self.assertRegex(ident, "^[a-f0-9]{32}$")
+        path = "/api/v1/runs/" + ident
+        events = self.request("GET", path + "/events")
+        self.assertEqual(events[0]["type"], "run.started")
+        self.assertEqual(events[-1]["type"], "run.completed")
+        for index, event in enumerate(events, 1):
+            self.assertEqual((event["run_id"], event["provider"], event["sequence"]),
+                             (ident, provider, index))
+        self.assertEqual(self.request("GET", path + "/events?after=1"), events[1:])
+        self.assertEqual(self.request("GET", path)["result"], events[-1])
+        self.assertEqual(events[-1]["response"], "answer-" + provider)
+        return events[-1]
+
+    def test_fixed_then_rich_then_fixed(self):
+        caps = self.request("GET", "/api/v1/capabilities")
+        self.assertEqual((caps["session"], caps["provider"]), ("research", "claude"))
+        for key in ("turns", "age_seconds", "budget_bytes"):
+            self.assertTrue({"default", "max"} <= caps["limits"]["history"][key].keys())
+        self.turn({"prompt": "fixed first"}, "claude")
+        name = "hui-" + "a" * 32
+        for index, provider in enumerate(PROVIDERS):
+            info = caps["providers"][provider]
+            self.assertTrue(info["installed"] and info["available"])
+            self.assertIn(info["streaming"], ("delta", "message", "delta+message"))
+            self.assertTrue({"allowed", "preferences"} <= info["model"].keys())
+            for key in ("efforts", "profiles", "accounts"):
+                self.assertIsInstance(info[key], list)
+            self.assertEqual(info["efforts"][0], "")
+            response = self.turn({"prompt": "question " + provider, "provider": provider,
+                                  "effort": info["efforts"][0],
+                                  "conversation_id": name, "history_turns": 1}, provider)
+            self.assertEqual(response["history_turns_included"], min(index, 1))
+            if provider == "codex":
+                self.assertEqual(response["usage"]["input_tokens"], 11)
+        self.turn({"prompt": "fixed again"}, "claude")
+        calls = [json.loads(row) for row in (self.home / "calls").read_text().splitlines()]
+        self.assertEqual([row[0] for row in calls], ["claude", *PROVIDERS, "claude"])
+        for previous, (_, _, text) in zip(PROVIDERS, calls[2:-1]):
+            self.assertIn("answer-" + previous, text)
+            self.assertNotIn("fixed first", text)
+        self.assertIn("fixed first", calls[-1][2])
+        self.assertNotIn("question agy", calls[-1][2])
+        self.assertEqual(self.request("DELETE", "/api/v1/sessions/" + name), {"forgotten": name})
+
+    def test_documented_examples(self):
+        examples = re.findall(r"^```json\n(.+?)\n```", GUIDE, re.M | re.S)
+        turns = [body for body in map(json.loads, examples) if "prompt" in body]
+        self.assertTrue(turns)
+        for body in turns:
+            self.turn(body, body.get("provider", "claude"))
+        self.assertEqual(self.request("GET", "/api/v1/sessions")["sessions"], ["routing"])
+        self.assertEqual(SPEC["openapi"], "3.1.0")
+        for ref in re.findall(r'"\$ref": "([^"]+)"', json.dumps(SPEC)):
+            node = SPEC
+            for key in ref.split("/")[1:]:
+                node = node[key]
+        for path, methods in SPEC["paths"].items():
+            if path == "/healthz":
+                self.assertEqual(self.request("GET", path, auth=False), {"ok": True})
+                continue
+            for method in methods:
+                concrete = re.sub(r"\{[^}]+\}", "a" * 32, path)
+                with self.subTest(path=path, method=method):
+                    self.request(method.upper(), concrete, status=401, auth=False)
+
+    def test_management_discovery_matches_the_spec(self):
+        management = self.request("GET", "/api/v1/capabilities")["management"]
+        self.assertEqual(management["enabled"], [])
+        advertised = set()
+        for op in management["operations"]:
+            verb, path = op["method"].lower(), op["path"]
+            self.assertIn(verb, SPEC["paths"][path])
+            self.assertEqual(op["state"], "enabled" if op["group"] is None else "disabled")
+            advertised.add((verb, path))
+        documented = {(verb, path) for path, methods in SPEC["paths"].items()
+                      if path.startswith("/api/v1/") and
+                      path.split("/")[3] not in ("capabilities", "runs", "sessions")
+                      for verb in methods}
+        self.assertEqual(advertised, documented)
+
+    def test_run_options_reach_the_selected_executable_only(self):
+        profiles = self.home / ".config/h-agent/profiles"
+        for folder in (profiles.parent.parent, profiles.parent, profiles):
+            folder.mkdir(mode=0o700, exist_ok=True)
+        (profiles / "review.json").write_text('{"effort":"high"}')
+        for provider in PROVIDERS:
+            self.turn({"provider": provider, "model": "qa-model", "profile": "review",
+                       "effort": "low", "account": "default", "prompt": "literal -m",
+                       "store": False}, provider)
+        rows = [json.loads(row) for row in (self.home / "calls").read_text().splitlines()]
+        self.assertEqual(len(rows), len(PROVIDERS))
+        for provider, (cli, argv, prompt) in zip(PROVIDERS, rows):
+            self.assertEqual((cli, prompt), (provider, "literal -m"))
+            self.assertIn("qa-model", argv)
+            self.assertIn("low", " ".join(argv))
+        self.assertEqual(self.request("GET", "/api/v1/sessions")["sessions"], [])
+
+    def test_refusals_do_not_start_vendor(self):
+        for key in ("argv", "env", "cwd", "token", "provider_url", "skip_permissions"):
+            self.request("POST", "/api/v1/runs", {"prompt": "x", key: "blocked"}, 400)
+        for path, body in (("/probe", {"profile": "lab"}), ("/mcp", {"template": "docs"}),
+                           ("/host-requests", {"action": "tui", "provider": "claude"}),
+                           ("/accounts/codex/work/prepare", {})):
+            self.assertEqual(self.request("POST", "/api/v1" + path, body, 403)["error"]["code"],
+                             "management_disabled")
+        self.assertFalse((self.home / "calls").exists())
+
+    def test_profile_settings_match_the_launched_child(self):
+        config = self.home / ".config"
+        for folder in (config, config / "h-agent", config / "h-agent/profiles"):
+            folder.mkdir(mode=0o700)
+        (config / "h-agent/profiles/lab.json").write_text(json.dumps({
+            "provider_url": "http://127.0.0.1:9/v1", "model": "lab-local", "skip_permissions": False}))
+        self.start(AGENT_LAUNCH_PROFILE="lab", CHECK_LOCAL_CLAUDE="1")
+        caps = self.request("GET", "/api/v1/capabilities")
+        self.assertTrue(caps["settings"]["local_endpoint"])
+        self.assertFalse(caps["settings"]["skip_permissions"])
+        self.assertNotIn("127.0.0.1", json.dumps(caps))
+        self.turn({"prompt": "profile only"}, "claude")
+
+    def test_startup_refusals_precede_admission_and_allow_recovery(self):
+        def rejected(status, code):
+            caps = self.request("GET", "/api/v1/capabilities")
+            info = caps["providers"]["claude"]
+            self.assertTrue(info["installed"])
+            self.assertFalse(info["available"])
+            self.assertEqual(info["reason"], code)
+            for options in ({}, {"account": "work"}):
+                reply = self.request("POST", "/api/v1/runs", {"prompt": "x", **options}, status)
+                self.assertEqual(reply, {"error": {"code": code}})
+            self.assertFalse((self.home / "calls").exists())
+            self.assertFalse((self.home / ".h-agent/sessions").exists())
+
+        self.start(AGENT_ACCOUNT="work", AGENT_LAUNCH_PROFILE="lab")
+        rejected(404, "profile_not_found")
+        path = self.home / ".config"
+        for folder in (path, path / "h-agent", path / "h-agent/profiles"):
+            folder.mkdir(mode=0o700)
+        lab = path / "h-agent/profiles/lab.json"
+        lab.write_text('{"skip_permissions": 0}')
+        rejected(422, "invalid_profile")
+        lab.write_text('{}')
+        rejected(409, "account_missing")
+        root = path / "h-agent/accounts"
+        for folder in (root, root / "claude", root / "claude/work"):
+            folder.mkdir(mode=0o700)
+        self.assertTrue(self.request("GET", "/api/v1/capabilities")["providers"]["claude"]["available"])
+        lab.write_text('{"provider_url":"http://127.0.0.1:9","model":"lab-local"}')
+        rejected(409, "account_conflict")
+        self.start(AGENT_ACCOUNT="work", ANTHROPIC_API_KEY=self.token)
+        rejected(409, "account_conflict")
+        self.turn({"prompt": "valid override", "account": "default"}, "claude")
+        self.assertEqual(len((self.home / "calls").read_text().splitlines()), 1)
+        self.assertEqual(self.request("GET", "/api/v1/capabilities")["providers"]["claude"]["reason"],
+                         "account_conflict")
+
+
+if __name__ == "__main__":
+    unittest.main()

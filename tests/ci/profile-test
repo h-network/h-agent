@@ -97,6 +97,26 @@ test "$hap_auto_compact:$hap_context_window:$hap_memory:$hap_skip_permissions" =
 AGENT_EFFORT='' AGENT_SKIP_PERMISSIONS=0 hap_resolve_launch_profile
 test "$hap_effort:$hap_skip_permissions" = :0
 
+# Route and model travel together. The window is optional and a later
+# hosted selection must not inherit the previous endpoint.
+echo '{"provider_url":"http://[::1]:8000/lab/v1/","model":"org/model:2"}' >"$profiles/work.json"
+hap_resolve_launch_profile
+test "$hap_provider_url" = 'http://[::1]:8000/lab/v1/'
+test "$hap_model:$hap_context_window" = 'org/model:2:'
+AGENT_LAUNCH_PROFILE=default hap_resolve_launch_profile
+test -z "$hap_provider_url"
+for invalid in '{"provider_url":"https://lab"}' '{"provider_url":"","model":"m"}' \
+    '{"provider_url":"https://lab","model":" "}' '{"provider_token":"private"}' \
+    '{"provider_url":"http://private@lab","model":"m"}' \
+    '{"provider_url":"https://lab/v1?key=private","model":"m"}' \
+    '{"provider_url":"https://lab:65536","model":"m"}' \
+    '{"provider_url":"file:///private","model":"m"}' \
+    '{"provider_url":"https://lab","model":"bad\"name"}'; do
+    echo "$invalid" >"$profiles/work.json"
+    expect_status 2 hap_resolve_launch_profile
+    if grep -Fq private "$tmp/out"; then exit 1; fi
+done
+
 AGENT_LAUNCH_PROFILE=../work expect_status 2 hap_resolve_launch_profile
 AGENT_LAUNCH_PROFILE=missing expect_status 2 hap_resolve_launch_profile
 for invalid in '{' '{} {}' '{"unknown":1}' '{"memory":0}' '{"auto_compact":0}' \
@@ -104,5 +124,23 @@ for invalid in '{' '{} {}' '{"unknown":1}' '{"memory":0}' '{"auto_compact":0}' \
     echo "$invalid" >"$profiles/work.json"
     expect_status 2 hap_resolve_launch_profile
 done
+
+# A probe saves only verified provider fields and never replaces by pipe.
+AGENT_PROVIDER_TOKEN=fixture hap_save_provider_profile lab https://lab org/model 128000 2>"$tmp/out"
+saved=$profiles/lab.json
+test "$(stat -c %a "$saved")" = 600
+jq -e '. == {provider_url:"https://lab", model:"org/model", context_window:128000}' "$saved" >/dev/null
+expect_status 1 hap_save_provider_profile lab https://other other <<<yes
+AGENT_LAUNCH_PROFILE=lab hap_resolve_launch_profile
+test "$hap_provider_url:$hap_model:$hap_context_window" = https://lab:org/model:128000
+ln -s "$tmp/absent" "$profiles/link.json"
+mkfifo "$profiles/pipe.json"
+for name in link pipe; do
+    expect_status 1 hap_save_provider_profile "$name" https://lab model
+done
+test -L "$profiles/link.json"
+test -p "$profiles/pipe.json"
+expect_status 2 hap_save_provider_profile ../escape https://lab model
+expect_status 2 hap_save_provider_profile bad https://lab model 0
 
 echo 'ok - profile management behavior'

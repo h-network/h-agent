@@ -23,7 +23,7 @@ import uuid
 # beside the launcher.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from h_agent_adapters import ADAPTERS, METADATA  # noqa: E402
-from h_agent_context import prepare_context  # noqa: E402
+from h_agent_context import forget_session, list_sessions, prepare_context  # noqa: E402
 
 MAX_LINE = 8 * 1024 * 1024
 # Seconds a cancelled CLI gets between SIGTERM and SIGKILL.
@@ -151,6 +151,9 @@ class Runner:
         threading.Thread(target=self.pump, args=(lines,), daemon=True).start()
         try:
             self.read(adapter, lines)
+            if not self.cancel.is_set() and hasattr(adapter, "flush"):
+                # The stream ended: let the adapter settle a pending failure.
+                adapter.flush()
             while self.child.poll() is None and self.running():
                 time.sleep(0.05)
         except ValueError:
@@ -308,8 +311,56 @@ def run(argv):
         return runner.finish(result, ctx)
 
 
+SESSION_USAGE = "usage: h-agent session list [--json]\n       h-agent session forget [--] NAME\n"
+
+
+def session(argv):
+    """h-agent session: list or forget local h-agent run conversations."""
+    if argv in (["-h"], ["--help"], ["help"]):
+        sys.stdout.write(SESSION_USAGE)
+        return 0
+    if argv in (["list"], ["list", "--json"]):
+        try:
+            names = list_sessions()
+        except OSError:
+            print("session: check the session storage permissions", file=sys.stderr)
+            return 1
+        if argv[1:]:
+            print(json.dumps(names))
+        else:
+            for name in names:
+                print(name)
+        return 0
+    # Only after -- may a name start with a dash, so no option deletes.
+    if argv[:1] == ["forget"] and argv[1:2] in (["-h"], ["--help"]):
+        sys.stdout.write(SESSION_USAGE)
+        return 0
+    if argv[1:2] == ["--"]:
+        argv = argv[:1] + argv[2:]
+    elif argv[1:2] and argv[1].startswith("-"):
+        argv = []
+    if len(argv) != 2 or argv[0] != "forget":
+        sys.stderr.write(SESSION_USAGE)
+        return 2
+    name = argv[1]
+    try:
+        forget_session(name)
+        return 0
+    except ValueError:
+        print("session: invalid session name", file=sys.stderr)
+    except FileNotFoundError:
+        print(f"session: no local session '{name}'", file=sys.stderr)
+    except BlockingIOError:
+        print(f"session: '{name}' is in use by a running h-agent run", file=sys.stderr)
+    except OSError:
+        print("session: check the session storage permissions", file=sys.stderr)
+    return 1
+
+
 if __name__ == "__main__":
     try:
+        if sys.argv[1:2] == ["session"]:
+            sys.exit(session(sys.argv[2:]))
         sys.exit(run(sys.argv[1:]))
     except BrokenPipeError:
         sys.stdout = None

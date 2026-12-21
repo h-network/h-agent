@@ -21,8 +21,13 @@ usage: h-agent [claude|agy|codex|grok] [args...]
        h-agent fork [claude|codex|grok] [session-id]
        h-agent mcp <add|list|remove> ...      (h-agent's MCP registry)
        h-agent [claude|agy|codex|grok] mcp ... (that CLI's own mcp command)
-       h-agent probeProvider <url> [model-id]
+       h-agent probeProvider [--cli claude|codex|grok] <url> [model-id] [--save-profile NAME]
        h-agent --log [agent-name]
+       h-agent session list [--json] | forget [--] NAME
+       h-agent setup telegram [NAME]
+       h-agent serve [--port N] [--client telegram[:NAME]] [--manage GROUPS] SESSION
+       h-agent serve --requests | --consent ID | --deny ID
+       h-agent account prepare|login|status <claude|codex|grok|agy> NAME
 
   claude   --dangerously-skip-permissions, tools limited to
            Bash/Read/Write/Edit/Glob/Grep
@@ -37,14 +42,39 @@ usage: h-agent [claude|agy|codex|grok] [args...]
              --session NAME       keep a local conversation (--history-turns,
                                   --history-bytes, --history-age limit recall)
              --effort LEVEL       reasoning effort for this run
-           All but --effort need python3 3.8+. Use 'h-agent <cli> ...' for
+             --account NAME       named vendor login for this run
+           All but --effort and --account need python3 3.8+ (a named
+           account needs it too). Use 'h-agent <cli> ...' for
            the CLI's own output formats.
   fork     fork a session into a new one, leaving the original untouched;
            with a session id forks that one, otherwise the most recent
   mcp      register MCP servers once; every launch injects them into
-           claude, codex, agy and grok (see 'h-agent mcp --help')
+           claude, codex and grok; agy keeps its own (see 'h-agent mcp --help')
   probeProvider
-           verify that an endpoint serves Claude's Anthropic protocol
+           check a local endpoint's model on the claude, codex and grok API
+           routes; --save-profile NAME saves it as a launch profile
+           (see 'h-agent probeProvider --help')
+  account  prepare a named vendor login directory, sign in to it with the
+           CLI's own login, or show its native sign-in status. Select one
+           per launch with AGENT_ACCOUNT=NAME or 'h-agent run --account NAME'.
+           "default" is h-agent's private login used when none is chosen;
+           agy keeps only its own
+  setup    pair a Telegram bot with one private chat and save the connection
+           under h-agent/clients/telegram/NAME.json (NAME defaults to default)
+  serve    answer prompts for one local session over an API on 127.0.0.1
+           only (bearer token: H_AGENT_SERVE_TOKEN, else a private temp
+           file whose path is printed). --client telegram:NAME starts h-ui
+           with a saved bot. --client telegram uses TELEGRAM_BOT_TOKEN and
+           TELEGRAM_ALLOWED_CHAT_IDS if supplied, else the saved default.
+           The server and client stop together. --manage enables
+           operator-approved API actions: read, log, accounts, probe, mcp,
+           host (comma-separated; none by default). With host, a client can
+           ask for a sign-in, TUI, fork or resume. It is only handed to a local
+           terminal by 'h-agent serve --consent ID' run there (--requests
+           lists, --deny refuses); serve neither tracks nor stops it
+  session  list the local conversations kept by 'h-agent run --session NAME'
+           (one name per line, or a JSON array), or forget one; native CLI
+           sessions are not touched
   --log    print the capture log (AGENT_CAPTURE_FILE); optionally filtered
            to one CLI, AGENT_NAME label, or session id
 
@@ -53,6 +83,10 @@ Any further arguments are passed straight to the chosen CLI.
 
 Environment:
   AGENT_CLI               default CLI when none is named (default: claude)
+  AGENT_ACCOUNT           vendor login for this launch (default: h-agent's
+                          private "default" login unless CLAUDE_CONFIG_DIR,
+                          CODEX_HOME or GROK_HOME is already set); maps only
+                          that root variable for the CLI. agy keeps its own
   AGENT_SKIP_PERMISSIONS  1 (default) adds unattended flags. 0 defers to the
                           CLI's native tool approval
   AGENT_CLAUDE_TOOLS      claude's tool list (default:
@@ -61,7 +95,7 @@ Environment:
                           empty = CLI default. Supported levels vary by model.
   AGENT_IDLE_COMPACTION   0 (default) turns claude's idle compaction off; 1 on
   AGENT_CAPTURE           1 (default) logs agent hook events; 0 disables
-                          (agy and grok need hooks seeded by install.sh).
+                          (grok needs the hooks install.sh seeds in its root).
                           For codex, 1 also bypasses trust for all enabled
                           hooks, even with AGENT_SKIP_PERMISSIONS=0
   AGENT_CAPTURE_FILE      capture log path
@@ -72,16 +106,22 @@ Environment:
                           (default: default), read from
                           ${XDG_CONFIG_HOME:-~/.config}/h-agent/profiles/<name>.json;
                           sets model, effort, memory, subagents, web search and the
-                          auto-compact target (600000) unless given natively
+                          auto-compact target (600000) unless given natively, and
+                          optionally a local provider_url for its model
   AGENT_NAME              instance label recorded as "name" in each log entry
                           (for distinguishing agents spun up by a framework)
 
-Local inference endpoint (claude only — codex, agy and grok refuse):
+Local inference endpoint (claude: Anthropic Messages, codex: OpenAI Responses,
+grok: OpenAI Chat Completions; agy refuses). Takes precedence, as a pair, over
+a launch profile's provider_url and model:
   AGENT_PROVIDER_URL          endpoint base, e.g. http://10.0.0.5:8000
                               a trailing /v1 is stripped here
   AGENT_PROVIDER_MODEL        model id, exactly as the endpoint serves it
-  AGENT_PROVIDER_SMALL_MODEL  optional, defaults to AGENT_PROVIDER_MODEL
-  AGENT_PROVIDER_TOKEN        optional, a placeholder is sent if unset
+  AGENT_PROVIDER_SMALL_MODEL  optional claude background model for this pair,
+                              defaults to AGENT_PROVIDER_MODEL
+  AGENT_PROVIDER_TOKEN        optional for either source, claude and codex only;
+                              if unset, claude sends a placeholder and codex none.
+                              grok refuses it and needs an endpoint without a token
 
 h-agent inherits the invoking user's environment, including HOME. Install it
 under any account; no runtime username or home directory is built in.
@@ -174,110 +214,227 @@ PERL
 
 probe_provider_usage() {
     cat <<'EOF'
-usage: h-agent probeProvider <url> [model-id]
+usage: h-agent probeProvider [--cli claude|codex|grok] <url> [model-id] [--save-profile NAME]
+       AGENT_LAUNCH_PROFILE=NAME h-agent probeProvider [--cli claude|codex|grok]
 
-Discover models from /v1/models or /api/tags, then verify that the endpoint
-serves the Anthropic /v1/messages protocol. Requires curl and jq.
+Lists the endpoint's models from /v1/models or /api/tags, then sends one
+short request for the model on each CLI's API route: claude to /v1/messages,
+codex to /v1/responses and grok to /v1/chat/completions. grok is checked
+only without a token and with a /v1/models catalog; agy is unsupported.
+--cli checks one route. A passing route shows that the endpoint answers that
+API for the model, not that tools or a full session work.
+
+Without a model id the first listed model is checked; with --save-profile
+an interactive terminal offers a choice, and otherwise more than one model
+needs an explicit model id. Without a URL, the launch profile named by
+AGENT_LAUNCH_PROFILE supplies its provider_url and model.
+
+--save-profile NAME writes provider_url, model and, if you accept the
+model's advertised max_model_len, context_window to that launch profile,
+only after a route passes. Nothing else is ever written.
+
+Exit status: 0 if any checked route passes, 1 if none does or saving fails,
+2 for invalid usage. Requires curl and jq.
 
 Environment:
-  PROBE_TIMEOUT         message probe timeout in seconds (default: 90)
-  AGENT_PROVIDER_TOKEN  optional endpoint token
+  PROBE_TIMEOUT         seconds per API request (default: 90)
+  AGENT_PROVIDER_TOKEN  optional endpoint token, sent only to this endpoint
 EOF
 }
 
-probe_provider() {
-    case "${1:-}" in
-        -h|--help|help) probe_provider_usage; return 0 ;;
-        "") probe_provider_usage >&2; return 2 ;;
+# One short request on one CLI's API route, authenticated as the launcher
+# does it: claude and grok send the token or the placeholder, codex sends the
+# token or nothing. Headers travel to curl on stdin, never in its arguments.
+probe_provider_route() {
+    local cli=$1 url=$2 model=$3 response=$4 endpoint check name payload http_status curl_status
+    local headers="Authorization: Bearer ${token:-local-endpoint-no-token}"
+    case "$cli" in
+        claude) endpoint=messages; check='.type == "message"'; name='an Anthropic message'
+            headers+=$'\nanthropic-version: 2023-06-01' ;;
+        codex) endpoint=responses; name='a Responses result'
+            headers=${token:+"Authorization: Bearer $token"}
+            check='.object == "response" and .error == null and (.status == "completed" or .status == "incomplete")' ;;
+        grok) endpoint=chat/completions; check='.choices[0].message | type == "object"'; name='a Chat Completions result' ;;
     esac
-    if [ "$#" -gt 2 ]; then
-        probe_provider_usage >&2
-        return 2
+    if [ "$cli" = codex ]; then
+        payload=$(jq -nc --arg model "$model" '{model:$model, input:"hi", max_output_tokens:16, store:false}')
+    else
+        payload=$(jq -nc --arg model "$model" '{model:$model, max_tokens:1, messages:[{role:"user", content:"hi"}]}')
     fi
+    # -q ignores any .curlrc, so nothing redirects or adds to these requests.
+    if http_status=$(curl -q -sS --max-time "$timeout" -o "$response" -w '%{http_code}' \
+        -X POST "$url/v1/$endpoint" -H 'content-type: application/json' -H @- \
+        --data "$payload" <<<"$headers" 2>/dev/null); then
+        curl_status=0
+    else
+        curl_status=$?
+    fi
+    if [ "$curl_status" -eq 28 ]; then
+        echo "no answer within ${timeout}s; the model may still be loading"
+    elif [ "$curl_status" -ne 0 ]; then
+        echo "request to /v1/$endpoint failed (curl exit $curl_status)"
+    elif [ "$http_status" = 200 ] && jq -e "$check" "$response" >/dev/null 2>&1; then
+        echo "/v1/$endpoint"
+        return 0
+    else
+        echo "HTTP $http_status from /v1/$endpoint, not $name"
+    fi
+    return 1
+}
+
+probe_provider() {
+    local clis=(claude codex grok) save='' args=()
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            -h|--help|help) probe_provider_usage; return 0 ;;
+            --cli)
+                case "${2:-}" in
+                    claude|codex|grok) clis=("$2"); shift ;;
+                    *) probe_provider_usage >&2; return 2 ;;
+                esac ;;
+            --save-profile)
+                [ -n "${2:-}" ] || { probe_provider_usage >&2; return 2; }
+                save=$2; shift ;;
+            -*) probe_provider_usage >&2; return 2 ;;
+            *) args+=("$1") ;;
+        esac
+        shift
+    done
+    local dependency
     for dependency in curl jq; do
         if ! command -v "$dependency" >/dev/null 2>&1; then
             echo "error: probeProvider requires $dependency" >&2
             return 1
         fi
     done
+    local dir=${BASH_SOURCE[0]%/*}
+    [ "$dir" != "${BASH_SOURCE[0]}" ] || dir=.
+    # shellcheck source=h-app/h-agent-launch-profile.sh
+    . "$dir/h-agent-launch-profile.sh" || return 2
 
-    local url=$1 requested_model=${2:-} timeout=${PROBE_TIMEOUT:-90}
-    local token=${AGENT_PROVIDER_TOKEN:-local-endpoint-no-token}
-    local list_timeout=10
-    local models='' route='' response http_status curl_status payload probe_model
-    local tmpdir
-    url=${url%/}
+    local url requested_model='' timeout=${PROBE_TIMEOUT:-90}
+    local token=${AGENT_PROVIDER_TOKEN:-}
+    case "${#args[@]}" in
+        0)
+            # The launch profile's own endpoint; saving it again is pointless.
+            if [ -n "$save" ] || [ -z "${AGENT_LAUNCH_PROFILE:-}" ]; then
+                probe_provider_usage >&2
+                return 2
+            fi
+            hap_resolve_launch_profile || return 2
+            if [ -z "$hap_provider_url" ]; then
+                echo "error: launch profile '$AGENT_LAUNCH_PROFILE' has no provider_url" >&2
+                return 2
+            fi
+            url=$hap_provider_url requested_model=$hap_model ;;
+        1|2) url=${args[0]} requested_model=${args[1]:-} ;;
+        *) probe_provider_usage >&2; return 2 ;;
+    esac
+    if ! hap_valid_provider "$url" "${requested_model:-model}"; then
+        echo 'error: give an http(s) server address without credentials, query or quotes,' >&2
+        echo '       and a plain model id' >&2
+        return 2
+    fi
+    if [ -n "$save" ] && ! hap_profile_path "$save" >/dev/null; then
+        return 2
+    fi
+    if [[ $token =~ [[:cntrl:]] ]]; then
+        echo 'error: invalid AGENT_PROVIDER_TOKEN' >&2
+        return 2
+    fi
+    url=${url%"${url##*[!/]}"}
     url=${url%/v1}
-    url=${url%/}
+    url=${url%"${url##*[!/]}"}
 
-    response=$(curl -fsS --max-time "$list_timeout" "$url/v1/models" 2>/dev/null || true)
-    if [ -n "$response" ]; then
-        models=$(printf '%s' "$response" | jq -r '.data[]?.id | select(type == "string" and length > 0)' 2>/dev/null || true)
-    fi
-    if [ -n "$models" ]; then
-        route=/v1/models
-    else
-        response=$(curl -fsS --max-time "$list_timeout" "$url/api/tags" 2>/dev/null || true)
-        if [ -n "$response" ]; then
-            models=$(printf '%s' "$response" | jq -r '.models[]?.name | select(type == "string" and length > 0)' 2>/dev/null || true)
+    local listing='' route schema models='' line
+    for route in /v1/models /api/tags; do
+        if [ "$route" = /v1/models ]; then schema='.data[]? | [.id, (.max_model_len // "")]'
+        else schema='.models[]? | [.name, ""]'; fi
+        # Tab-separated id and advertised window; ids with controls are dropped.
+        if listing=$(curl -q -fsS -H @- --max-time 10 "$url$route" <<<"${token:+Authorization: Bearer $token}" 2>/dev/null |
+            jq -r "$schema"' | select((.[0] | type == "string" and length > 0 and (test("[[:cntrl:]]") | not)))
+                | [.[0], (if (.[1] | type == "number") and .[1] > 0 and .[1] == (.[1] | floor) then (.[1] | tostring) else "" end)]
+                | @tsv' 2>/dev/null) && [ -n "$listing" ]; then
+            break
         fi
-        [ -n "$models" ] && route=/api/tags
-    fi
-    if [ -z "$models" ]; then
-        echo "NOT USABLE — could not list models from $url/v1/models or $url/api/tags" >&2
+        listing=''
+    done
+    if [ -z "$listing" ]; then
+        echo 'NOT USABLE — could not list models from /v1/models or /api/tags' >&2
         return 1
     fi
-
+    models=$(cut -f1 <<<"$listing")
     printf 'serves (from %s):\n' "$route"
     printf '%s\n' "$models" | sed 's/^/  /'
+
+    local model='' count
+    count=$(wc -l <<<"$models")
     if [ -n "$requested_model" ]; then
         if ! grep -Fqx -- "$requested_model" <<<"$models"; then
             echo "error: '$requested_model' is not served by this endpoint" >&2
             return 1
         fi
-        probe_model=$requested_model
+        model=$requested_model
+    elif [ -n "$save" ] && [ "$count" -gt 1 ]; then
+        if [ ! -t 0 ]; then
+            echo 'error: this endpoint serves several models; name one to save' >&2
+            return 2
+        fi
+        local i=1 choice
+        while IFS= read -r line; do printf '  %d) %s\n' "$i" "$line" >&2; i=$((i + 1)); done <<<"$models"
+        printf 'Model to save [1-%d]: ' "$count" >&2
+        if ! IFS= read -r choice || [[ ! $choice =~ ^[1-9][0-9]*$ ]] || [ "$choice" -gt "$count" ]; then
+            echo 'aborted; nothing saved' >&2
+            return 1
+        fi
+        model=$(sed -n "${choice}p" <<<"$models")
     else
-        probe_model=$(head -n 1 <<<"$models")
+        model=${models%%$'\n'*}
+    fi
+    if ! hap_valid_provider "$url" "$model"; then
+        echo "error: h-agent cannot use the model id '$model'" >&2
+        return 1
     fi
 
-    payload=$(jq -nc --arg model "$probe_model" \
-        '{model: $model, max_tokens: 1, messages: [{role: "user", content: "hi"}]}') || return 1
+    local tmpdir cli result passed=0
     tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/h-agent-probe.XXXXXXXX") || return 1
-    response=$tmpdir/response
     trap 'rm -rf "$tmpdir"' RETURN
-    if http_status=$(curl -sS --max-time "$timeout" -o "$response" -w '%{http_code}' \
-        -X POST "$url/v1/messages" \
-        -H 'content-type: application/json' \
-        -H 'anthropic-version: 2023-06-01' \
-        -H "x-api-key: $token" \
-        --data "$payload"); then
-        curl_status=0
-    else
-        curl_status=$?
+    printf 'checks for %s:\n' "$model"
+    for cli in "${clis[@]}"; do
+        if [ "$cli" = grok ] && [ -n "${AGENT_PROVIDER_TOKEN:-}" ]; then
+            printf '  %-7s SKIPPED  h-agent sends grok no endpoint token\n' grok
+        elif [ "$cli" = grok ] && [ "$route" != /v1/models ]; then
+            printf '  %-7s SKIPPED  grok needs a /v1/models catalog\n' grok
+        elif result=$(probe_provider_route "$cli" "$url" "$model" "$tmpdir/$cli"); then
+            passed=$((passed + 1))
+            printf '  %-7s OK       %s\n' "$cli" "$result"
+        else
+            printf '  %-7s FAILED   %s\n' "$cli" "$result"
+        fi
+    done
+    [ "${#clis[@]}" -eq 1 ] || printf '  %-7s SKIPPED  local endpoints unsupported\n' agy
+    if [ "$passed" -eq 0 ]; then
+        echo 'NOT USABLE — no checked route answered; nothing saved' >&2
+        return 1
     fi
+    printf 'export AGENT_PROVIDER_URL=%q\n' "$url"
+    printf 'export AGENT_PROVIDER_MODEL=%q\n' "$model"
+    [ -n "$save" ] || return 0
 
-    if [ "$curl_status" -eq 28 ]; then
-        echo "NO ANSWER within ${timeout}s — the model may still be loading (cold start)" >&2
-        return 1
+    # The advertised window is an offer, never a guess.
+    local window='' advertised answer
+    advertised=$(awk -F'\t' -v m="$model" '$1 == m { print $2; exit }' <<<"$listing")
+    if [[ $advertised =~ ^[1-9][0-9]{0,8}$ ]] && [ -t 0 ]; then
+        printf 'Save context_window %s (the endpoint'"'"'s max_model_len for %s)? [y/N] ' \
+            "$advertised" "$model" >&2
+        # End of input aborts; a blank line declines.
+        if ! IFS= read -r answer; then
+            echo 'aborted; nothing saved' >&2
+            return 1
+        fi
+        case "$answer" in [yY]|[yY][eE][sS]) window=$advertised ;; esac
     fi
-    if [ "$curl_status" -ne 0 ]; then
-        echo "NOT USABLE — request to $url/v1/messages failed (curl exit $curl_status)" >&2
-        return 1
-    fi
-    if [ "$http_status" = 200 ] && jq -e '.type == "message"' "$response" >/dev/null 2>&1; then
-        echo "USABLE by claude (model: $probe_model)"
-        printf 'export AGENT_PROVIDER_URL=%q\n' "$url"
-        printf 'export AGENT_PROVIDER_MODEL=%q\n' "$probe_model"
-        [ -n "${AGENT_PROVIDER_TOKEN:-}" ] && printf 'export AGENT_PROVIDER_TOKEN=%q\n' "$AGENT_PROVIDER_TOKEN"
-        return 0
-    fi
-    if [ "$http_status" = 404 ]; then
-        echo "NOT USABLE — /v1/messages returned 404 for a model this endpoint serves" >&2
-        return 1
-    fi
-    echo "NOT USABLE — HTTP $http_status, and the reply was not an Anthropic message" >&2
-    sed -n '1,10{s/^/  /;p;}' "$response" >&2
-    return 1
+    hap_save_provider_profile "$save" "$url" "$model" "$window"
 }
 
 mcp_usage() {
@@ -290,9 +447,10 @@ usage: h-agent mcp add NAME --url URL [--token-file FILE | --token-env VAR]
 
 Registers an MCP server with h-agent (AGENT_MCP_FILE, default
 ~/.config/h-agent/mcp.json). Requires jq. HTTP tokens are read at launch.
-Claude and Codex use per-run settings. agy and Grok persist registrations.
-AGENT_MCP=0 skips registration. Remove persistent entries with the native
-CLI's mcp remove command as well as h-agent mcp remove.
+Claude and Codex use per-run settings. Grok persists registrations in the
+root h-agent launches it with. agy is left alone: use 'h-agent agy mcp ...'
+for its own servers. AGENT_MCP=0 skips registration. Remove persistent Grok
+entries with its mcp remove command as well as h-agent mcp remove.
 USAGE
 }
 
@@ -397,7 +555,8 @@ mcp_registry() {
                 + (if $te != "" then {token_env: $te} else {} end)
                 + (if ($env | length) > 0 then {env: $env} else {} end)
                 ') || return 1
-            mkdir -p "$(dirname -- "$file")" || return 1
+            # Private, like the account roots beside it.
+            (umask 077 && mkdir -p "$(dirname -- "$file")") || return 1
             [ -s "$file" ] || echo '{}' >"$file"
             tmp=$(mktemp "$file.XXXXXXXX") || return 1
             if ! { jq --arg n "$name" --argjson e "$entry" '.[$n] = $e' "$file" >"$tmp" && chmod 600 "$tmp" && mv "$tmp" "$file"; }; then
@@ -437,6 +596,12 @@ apply_mcp() {
     [ "${AGENT_MCP:-1}" != 0 ] && [ -s "$file" ] || return 0
     if ! command -v jq >/dev/null 2>&1; then
         echo "h-agent: jq not found, skipping registered MCP servers" >&2
+        return 0
+    fi
+    if [ "$cli" = agy ]; then
+        # agy would store registrations in its own global settings; only an
+        # explicit 'h-agent agy mcp ...' changes those.
+        echo "h-agent: agy keeps its own MCP servers; registered servers are not added" >&2
         return 0
     fi
     if [ "$cli" = grok ]; then
@@ -533,6 +698,195 @@ if [ "${1:-}" = --log ] || [ "${1:-}" = log ]; then
     exit $?
 fi
 
+# Vendor logins, including "default", live in private directories managed
+# by h_agent_account.py; agy keeps its own. Only the CLI's root variable
+# changes, and only for this launch.
+account_var() {
+    case "$1" in
+        claude) echo CLAUDE_CONFIG_DIR ;;
+        codex) echo CODEX_HOME ;;
+        grok) echo GROK_HOME ;;
+        *) return 1 ;;
+    esac
+}
+
+# Hosted credentials and endpoints that would bypass a named login.
+account_conflicts() {
+    case "$1" in
+        claude) [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}${ANTHROPIC_AUTH_TOKEN:-}${ANTHROPIC_API_KEY:-}" ] ||
+                [ -n "${ANTHROPIC_BASE_URL:-}${CLAUDE_CODE_USE_BEDROCK:-}${CLAUDE_CODE_USE_VERTEX:-}" ] ||
+                [ -n "${CLAUDE_CODE_USE_FOUNDRY:-}" ] ;;
+        codex) [ -n "${CODEX_API_KEY:-}${OPENAI_API_KEY:-}${OPENAI_BASE_URL:-}" ] ;;
+        grok) [ -n "${XAI_API_KEY:-}${GROK_API_KEY:-}${GROK_AUTH_PATH:-}${GROK_AUTH_PROVIDER_COMMAND:-}" ] ||
+              [ -n "${GROK_MODELS_BASE_URL:-}${GROK_MODELS_LIST_URL:-}" ] ;;
+        *) return 1 ;;
+    esac
+}
+
+# h_agent_account.py prepare|resolve CLI NAME prints the private directory.
+account_helper() {
+    local dir=${BASH_SOURCE[0]%/*}
+    [ "$dir" != "${BASH_SOURCE[0]}" ] || dir=.
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "error: python3 is required for h-agent's private CLI logins" >&2
+        return 127
+    fi
+    python3 -I "$dir/h_agent_account.py" "$@"
+}
+
+# select_account CLI NAME prepare|resolve: export the CLI's root variable
+# for a login. "default" is h-agent's private default root; agy has only
+# its own vendor-managed login.
+select_account() {
+    local cli=$1 name=$2 action=$3 var path status=0
+    if [ "$name" = default ]; then
+        var=$(account_var "$cli") || return 0
+        if [ -n "${!var:-}" ]; then
+            path=$(account_helper path "$cli" default) || return
+            if [ "${!var}" != "$path" ]; then
+                echo "error: $var is set to another directory than the default $cli login" >&2
+                return 3
+            fi
+        fi
+        path=$(account_helper "$action" "$cli" default) || return
+        export "$var=$path"
+        return 0
+    fi
+    if [ "$cli" = agy ]; then
+        echo "error: agy supports only its default account" >&2
+        return 2
+    fi
+    var=$(account_var "$cli") || return 2
+    # Every conflict refuses before a directory is created or resolved.
+    if account_conflicts "$cli"; then
+        echo "error: hosted $cli credentials or endpoint settings in the environment conflict" >&2
+        echo "       with the named account '$name'; unset them or omit the account" >&2
+        return 3
+    fi
+    if [ -n "${AGENT_PROVIDER_URL:-}" ]; then
+        echo "error: a local endpoint (AGENT_PROVIDER_URL) conflicts with the named account '$name'" >&2
+        return 3
+    fi
+    if [ -n "${!var:-}" ]; then
+        path=$(account_helper path "$cli" "$name") || return
+        if [ "${!var}" != "$path" ]; then
+            echo "error: $var is set to another directory than the account '$name'" >&2
+            return 3
+        fi
+    fi
+    path=$(account_helper "$action" "$cli" "$name") || status=$?
+    [ "$status" = 0 ] || return "$status"
+    export "$var=$path"
+}
+
+account_usage() {
+    cat <<'EOF'
+usage: h-agent account prepare <claude|codex|grok> NAME
+       h-agent account login <claude|codex|grok|agy> NAME [native login options]
+       h-agent account status <claude|codex|grok|agy> NAME
+
+prepare creates the private directory for a login and prints it. login
+prepares it, then runs the CLI's own sign-in with only CLAUDE_CONFIG_DIR,
+CODEX_HOME or GROK_HOME pointing there. status shows the CLI's own sign-in
+status for it; grok has no status command, so h-agent reports only whether
+its sign-in file exists. Logins live under
+${XDG_CONFIG_HOME:-~/.config}/h-agent/accounts/<cli>/<name>/. NAME "default"
+is the one h-agent launches use when no account and no root variable is
+given; agy has only its own vendor-managed login.
+Select one per launch with AGENT_ACCOUNT=NAME or 'h-agent run --account NAME'.
+EOF
+}
+
+account_command() {
+    local action=${1:-} cli=${2:-} name=${3:-} auth
+    case "$action" in
+        -h|--help|help) account_usage; return 0 ;;
+        prepare|status) [ "$#" -eq 3 ] || { account_usage >&2; return 2; } ;;
+        login) [ "$#" -ge 3 ] || { account_usage >&2; return 2; } ;;
+        *) account_usage >&2; return 2 ;;
+    esac
+    shift 3
+    case "$cli" in
+        claude|codex|grok|agy) ;;
+        *) account_usage >&2; return 2 ;;
+    esac
+    if [ "$action" = prepare ]; then
+        if [ "$cli" = agy ]; then
+            [ "$name" != default ] || { echo "agy keeps its own login; there is nothing to prepare" >&2; return 0; }
+            echo "error: agy supports only its default account" >&2
+            return 2
+        fi
+        account_helper prepare "$cli" "$name"
+        return
+    fi
+    if [ "$action" = login ]; then
+        select_account "$cli" "$name" prepare || return
+    else
+        select_account "$cli" "$name" resolve || return
+    fi
+    if ! command -v "$cli" >/dev/null 2>&1; then
+        echo "error: '$cli' is not installed or is not on PATH" >&2
+        return 127
+    fi
+    case "$action:$cli" in
+        login:claude) exec claude auth login "$@" ;;
+        login:*) exec "$cli" login "$@" ;;
+        status:claude) exec claude auth status ;;
+        status:codex) exec codex login status ;;
+        status:agy) exec agy login --status ;;
+        status:grok)
+            # Only a nonempty regular file counts, never a link or directory.
+            auth="${GROK_HOME:-$HOME/.grok}/auth.json"
+            if [ -f "$auth" ] && [ ! -L "$auth" ] && [ -s "$auth" ]; then
+                echo "grok: a sign-in file is present; Grok checks its validity at launch"
+                return 0
+            fi
+            echo "grok: no sign-in file; run 'h-agent account login grok $name'" >&2
+            return 1 ;;
+    esac
+}
+
+if [ "${1:-}" = account ]; then
+    shift
+    account_command "$@"
+    exit $?
+fi
+
+if [ "${1:-}" = setup ]; then
+    shift
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "error: python3 is required for h-agent setup" >&2
+        exit 127
+    fi
+    setup_dir=${BASH_SOURCE[0]%/*}
+    [ "$setup_dir" != "${BASH_SOURCE[0]}" ] || setup_dir=.
+    exec python3 -I -B "$setup_dir/h_agent_setup.py" "$@"
+fi
+
+if [ "${1:-}" = serve ]; then
+    # One session over a loopback API; no profile, MCP or CLI is resolved here.
+    shift
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "error: python3 is required for h-agent serve" >&2
+        exit 127
+    fi
+    serve_dir=${BASH_SOURCE[0]%/*}
+    [ "$serve_dir" != "${BASH_SOURCE[0]}" ] || serve_dir=.
+    exec python3 -I -B "$serve_dir/h_agent_serve_cli.py" serve "$@"
+fi
+
+if [ "${1:-}" = session ]; then
+    # Local h-agent run sessions only; no profile, MCP or CLI is involved.
+    shift
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "error: python3 is required for h-agent session" >&2
+        exit 127
+    fi
+    session_dir=${BASH_SOURCE[0]%/*}
+    [ "$session_dir" != "${BASH_SOURCE[0]}" ] || session_dir=.
+    exec python3 -I "$session_dir/h_agent_run.py" session "$@"
+fi
+
 cli="${AGENT_CLI:-claude}"
 run=0
 if [ "${1:-}" = fork ]; then
@@ -575,7 +929,8 @@ elif [ "${1:-}" = run ]; then
     shift
     run_usage='usage: h-agent run [claude|agy|codex|grok] [--json|--stream] [--input-format text|json]
                  [--session NAME] [--history-turns N] [--history-bytes SIZE]
-                 [--history-age AGE] [--effort LEVEL] [native options] <prompt|->'
+                 [--history-age AGE] [--effort LEVEL] [--account NAME]
+                 [native options] <prompt|->'
     native_run=0
     # h_agent_run.py starts the CLI this way: no h-agent options, all native.
     if [ "${1:-}" = --native-run ]; then native_run=1; shift; fi
@@ -609,12 +964,20 @@ elif [ "${1:-}" = run ]; then
             --input-format=*|--session=*|--history-turns=*|--history-bytes=*|--history-age=*)
                 run_options+=("$1") ;;
             --effort=*) AGENT_EFFORT=${1#*=} ;;
-            --input-format|--session|--history-turns|--history-bytes|--history-age|--effort)
+            --account=) echo "error: --account needs a name" >&2; exit 2 ;;
+            --account=*) export AGENT_ACCOUNT=${1#*=} ;;
+            --input-format|--session|--history-turns|--history-bytes|--history-age|--effort|--account)
                 if [ "$#" -lt 2 ]; then
                     echo "error: $1 needs a value before the prompt" >&2
                     exit 2
                 fi
-                if [ "$1" = --effort ]; then AGENT_EFFORT=$2; else run_options+=("$1=$2"); fi
+                case "$1" in
+                    --effort) AGENT_EFFORT=$2 ;;
+                    --account)
+                        [ -n "$2" ] || { echo "error: --account needs a name" >&2; exit 2; }
+                        export AGENT_ACCOUNT=$2 ;;
+                    *) run_options+=("$1=$2") ;;
+                esac
                 shift ;;
             *) run_native+=("$1") ;;
         esac
@@ -653,6 +1016,19 @@ if ! command -v "$cli" >/dev/null 2>&1; then
     exit 127
 fi
 
+# Launches and native management commands use a private root: the selected
+# account, or the private default when neither an account nor the CLI's
+# root variable is given. A caller's own root variable is kept as is.
+if [ -n "${AGENT_ACCOUNT:-}" ]; then
+    if [ "$AGENT_ACCOUNT" = default ]; then
+        select_account "$cli" default prepare || exit $?
+    else
+        select_account "$cli" "$AGENT_ACCOUNT" resolve || exit $?
+    fi
+elif root_var=$(account_var "$cli") && [ -z "${!root_var:-}" ]; then
+    select_account "$cli" default prepare || exit $?
+fi
+
 if [ "$run" != 1 ] && [ "${1:-}" = mcp ]; then
     # Plain `h-agent mcp ...` manages h-agent's registry above.
     # Launch flags (bypass, --tools, hooks) belong to sessions, not this.
@@ -668,43 +1044,6 @@ if [ "$cli" = grok ]; then
         inspect|doctor|du|disk-usage|export|update|completions|plugin|memory|\
         leader|setup|wrap|worker|clone|trace|worktree)
             exec "$cli" "$@" ;;
-    esac
-fi
-
-if [ -n "${AGENT_PROVIDER_URL:-}" ]; then
-    case "$cli" in
-        codex|agy)
-            echo "error: $cli cannot use a local inference endpoint" >&2
-            echo "       AGENT_PROVIDER_URL is set to '$AGENT_PROVIDER_URL', but only claude" >&2
-            echo "       supports one. Refusing rather than starting against the vendor." >&2
-            echo "       Use 'h-agent claude', or unset AGENT_PROVIDER_URL to run $cli normally." >&2
-            exit 3
-            ;;
-        grok)
-            echo "error: AGENT_PROVIDER_URL is a Claude-only setting. Unset it to use Grok's native model configuration." >&2
-            exit 3
-            ;;
-        claude)
-            if [ -z "${AGENT_PROVIDER_MODEL:-}" ]; then
-                echo "error: AGENT_PROVIDER_URL is set but AGENT_PROVIDER_MODEL is not" >&2
-                echo "       Set the model id that the endpoint actually serves." >&2
-                exit 3
-            fi
-
-            unset ANTHROPIC_API_KEY ANTHROPIC_MODEL ANTHROPIC_SMALL_FAST_MODEL \
-                  ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN
-
-            url="${AGENT_PROVIDER_URL%/}"
-            url="${url%/v1}"
-            url="${url%/}"
-            export ANTHROPIC_BASE_URL="$url"
-            export ANTHROPIC_AUTH_TOKEN="${AGENT_PROVIDER_TOKEN:-local-endpoint-no-token}"
-            export ANTHROPIC_DEFAULT_OPUS_MODEL="$AGENT_PROVIDER_MODEL"
-            export ANTHROPIC_DEFAULT_SONNET_MODEL="$AGENT_PROVIDER_MODEL"
-            export ANTHROPIC_DEFAULT_HAIKU_MODEL="${AGENT_PROVIDER_SMALL_MODEL:-$AGENT_PROVIDER_MODEL}"
-
-            echo "h-agent: claude → $ANTHROPIC_BASE_URL (model: $AGENT_PROVIDER_MODEL)" >&2
-            ;;
     esac
 fi
 
@@ -869,18 +1208,118 @@ interactive_launch() {
 # Explicit native arguments and vendor variables keep precedence. A
 # rejected profile stops before any MCP registration below.
 profile=0
+profile_dir=${BASH_SOURCE[0]%/*}
+[ "$profile_dir" != "${BASH_SOURCE[0]}" ] || profile_dir=.
 if [ "$run" = 1 ] || interactive_launch "$@"; then
-    profile_dir=${BASH_SOURCE[0]%/*}
-    [ "$profile_dir" != "${BASH_SOURCE[0]}" ] || profile_dir=.
     # shellcheck source=h-app/h-agent-launch-profile.sh
     . "$profile_dir/h-agent-launch-profile.sh" || exit 2
     hap_resolve_launch_profile || exit 2
     profile=1
-    # A local endpoint chooses the model itself.
-    [ -z "${AGENT_PROVIDER_URL:-}" ] || hap_model=''
 fi
+
 # Token counts up to 999,999,999 keep the arithmetic below in range.
 positive_int() { [[ ${1:-} =~ ^[1-9][0-9]{0,8}$ ]]; }
+
+# A local inference endpoint: AGENT_PROVIDER_URL and AGENT_PROVIDER_MODEL as
+# a unit, otherwise the profile's provider_url with its model. The token only
+# comes from AGENT_PROVIDER_TOKEN, and the CLI's hosted credentials and
+# endpoint overrides are cleared for this launch.
+local_url='' local_model='' local_window='' local_flags=()
+if [ -n "${AGENT_PROVIDER_URL:-}" ]; then
+    if [ -z "${AGENT_PROVIDER_MODEL:-}" ]; then
+        echo "error: AGENT_PROVIDER_URL is set but AGENT_PROVIDER_MODEL is not" >&2
+        echo "       Set the model id that the endpoint actually serves." >&2
+        exit 3
+    fi
+    local_url=$AGENT_PROVIDER_URL local_model=$AGENT_PROVIDER_MODEL
+    local_small=${AGENT_PROVIDER_SMALL_MODEL:-$local_model}
+    # The profile's window belongs to its own model, not to this one.
+    [ "$profile" = 0 ] || hap_context_window=''
+elif [ "$profile" = 1 ] && [ -n "$hap_provider_url" ]; then
+    if [ -n "${AGENT_ACCOUNT:-}" ] && [ "$AGENT_ACCOUNT" != default ]; then
+        echo "error: the launch profile's provider_url conflicts with the named account '$AGENT_ACCOUNT'" >&2
+        exit 3
+    fi
+    local_url=$hap_provider_url local_model=$hap_model local_small=$hap_model
+    # The profile's window describes its own local model.
+    ! positive_int "$hap_context_window" || local_window=$hap_context_window
+fi
+if [ -n "$local_url" ]; then
+    if [ "$cli" = agy ]; then
+        echo "error: agy cannot use a local inference endpoint; only claude, codex and grok can" >&2
+        exit 3
+    fi
+    if ! declare -F hap_valid_provider >/dev/null; then
+        # shellcheck source=h-app/h-agent-launch-profile.sh
+        . "$profile_dir/h-agent-launch-profile.sh" || exit 2
+    fi
+    if ! hap_valid_provider "$local_url" "$local_model"; then
+        echo "error: the local endpoint must be an http(s) server address without credentials," >&2
+        echo "       query or quotes, and its model a plain model id" >&2
+        exit 3
+    fi
+    # The endpoint chooses the model, not the profile's hosted preference.
+    [ "$profile" = 0 ] || hap_model=''
+    base=${local_url%"${local_url##*[!/]}"}
+    base=${base%/v1}
+    base=${base%"${base##*[!/]}"}
+    case "$cli" in
+        claude)
+            unset ANTHROPIC_API_KEY ANTHROPIC_MODEL ANTHROPIC_SMALL_FAST_MODEL \
+                  ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN \
+                  CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY
+            export ANTHROPIC_BASE_URL="$base"
+            export ANTHROPIC_AUTH_TOKEN="${AGENT_PROVIDER_TOKEN:-local-endpoint-no-token}"
+            export ANTHROPIC_DEFAULT_OPUS_MODEL="$local_model"
+            export ANTHROPIC_DEFAULT_SONNET_MODEL="$local_model"
+            export ANTHROPIC_DEFAULT_HAIKU_MODEL="$local_small"
+            # Claude assumes a window for model ids it does not know.
+            if [ -n "$local_window" ] && [ -z "${CLAUDE_CODE_MAX_CONTEXT_TOKENS+x}" ]; then
+                export CLAUDE_CODE_MAX_CONTEXT_TOKENS=$local_window
+            fi
+            ;;
+        codex)
+            if codex_has_option '--oss --local-provider --remote -p --profile' "$@" ||
+                codex_sets model_provider '' "$@" || codex_sets model_providers '' "$@" ||
+                codex_sets oss_provider '' "$@" || codex_sets openai_base_url '' "$@" ||
+                codex_sets chatgpt_base_url '' "$@" || codex_sets profile '' "$@"; then
+                echo "error: a native Codex provider, profile or remote conflicts with the local endpoint" >&2
+                exit 3
+            fi
+            unset OPENAI_API_KEY CODEX_API_KEY OPENAI_BASE_URL
+            # A fresh provider id cannot merge a saved provider's credentials.
+            provider="h_agent_local_$$"
+            definition="name=\"h-agent local\",base_url=\"$base/v1\",wire_api=\"responses\""
+            definition+=',requires_openai_auth=false,supports_websockets=false'
+            [ -z "${AGENT_PROVIDER_TOKEN:-}" ] || definition+=',env_key="AGENT_PROVIDER_TOKEN"'
+            local_flags+=(-c "model_provider=\"$provider\"" -c "model_providers.$provider={$definition}")
+            codex_has_option '-m --model' "$@" || codex_sets model '' "$@" ||
+                local_flags+=(--model "$local_model")
+            # Codex 0.166 honours a smaller window and caps larger ones itself.
+            if [ -n "$local_window" ] && ! codex_sets model_context_window '' "$@"; then
+                local_flags+=(-c "model_context_window=$local_window")
+            fi
+            ;;
+        grok)
+            # Grok saves an auth command's token and offers XAI_API_KEY to
+            # its hosted API too, so only an endpoint without a token works.
+            if [ -n "${AGENT_PROVIDER_TOKEN:-}" ]; then
+                echo "error: grok can only use a local endpoint that needs no token;" >&2
+                echo "       unset AGENT_PROVIDER_TOKEN, or use claude or codex" >&2
+                exit 3
+            fi
+            unset GROK_AUTH_PROVIDER_COMMAND GROK_MODELS_LIST_URL
+            export XAI_API_KEY=local-endpoint-no-token
+            export GROK_MODELS_BASE_URL="$base/v1"
+            has_option '-m --model' "$@" || local_flags+=(--model "$local_model")
+            if [ -n "$local_window" ]; then
+                echo "h-agent: grok cannot set a window for a local model; keeping Grok's own window" >&2
+                echo "         and compaction instead of context_window $local_window" >&2
+            fi
+            ;;
+    esac
+    echo "h-agent: $cli → $base (model: $local_model)" >&2
+fi
 # Succeeds when a token count stays below a known context window.
 fits_window() {
     ! positive_int "$hap_context_window" || [ "$1" -lt "$hap_context_window" ]
@@ -917,7 +1356,7 @@ if [ "$profile" = 1 ]; then
 fi
 
 
-flags=()
+flags=(${local_flags[@]+"${local_flags[@]}"})
 case "$cli" in
     claude)
         [ "$skip" = "1" ] && flags+=(--dangerously-skip-permissions)
@@ -1003,7 +1442,8 @@ case "$cli" in
             fi
             # Grok takes a whole percentage of the context window. Without a
             # known window, or when the target does not fit, keep Grok's own.
-            if positive_int "$hap_auto_compact" && positive_int "$hap_context_window" &&
+            # A local model's window is Grok's own, so the percentage is too.
+            if [ -z "$local_url" ] && positive_int "$hap_auto_compact" && positive_int "$hap_context_window" &&
                 [ -z "${GROK_AUTO_COMPACT_THRESHOLD_PERCENT+x}" ]; then
                 pct=$(( (hap_auto_compact * 100 + hap_context_window / 2) / hap_context_window ))
                 if [ "$pct" -ge 1 ] && [ "$pct" -le 99 ]; then
@@ -1042,9 +1482,12 @@ esac
 
 if [ "$run" = 1 ]; then
     # Each CLI's own one-shot form. The prompt travels byte for byte on
-    # stdin, so leading dashes and newlines stay literal.
+    # stdin, so leading dashes and newlines stay literal. Claude and Codex
+    # keep no native transcript of the run; agy and Grok have no such switch.
     case "$cli" in
-        claude) set -- "${flags[@]}" -p "$@" ;;
+        claude)
+            has_option --no-session-persistence "$@" || set -- --no-session-persistence "$@"
+            set -- "${flags[@]}" -p "$@" ;;
         codex)
             # Approval and other top-level-only options go before exec,
             # exec's own options after it.
@@ -1064,6 +1507,7 @@ if [ "$run" = 1 ]; then
                 esac
                 shift
             done
+            has_option --ephemeral ${codex_exec[@]+"${codex_exec[@]}"} || codex_exec=(--ephemeral ${codex_exec[@]+"${codex_exec[@]}"})
             set -- "${flags[@]}" ${codex_top[@]+"${codex_top[@]}"} exec ${codex_exec[@]+"${codex_exec[@]}"} - ;;
         grok) set -- "${flags[@]}" "$@" --prompt-file /dev/stdin ;;
         # agy answers a piped prompt once and exits; a terminal opens its TUI.
