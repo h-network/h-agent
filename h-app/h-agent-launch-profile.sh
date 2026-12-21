@@ -67,7 +67,7 @@ hap_resolve_launch_profile() {
     local name=${AGENT_LAUNCH_PROFILE:-default} file values line
     file=$(hap_profile_path "$name") || return 2
     hap_provider_url='' hap_model='' hap_effort=high hap_skip_permissions=1
-    hap_memory=0 hap_subagents=0 hap_web_search=0
+    hap_memory=0 hap_subagents=0 hap_web_search=0 hap_cloud_mcp=0
     hap_auto_compact=600000 hap_context_window=''
 
     if [[ $name != default || -e $file || -L $file ]]; then
@@ -88,7 +88,7 @@ hap_resolve_launch_profile() {
                     .value | type == "string" and (test("[[:cntrl:]]") | not)
                 elif .key == "auto_compact" or .key == "context_window" then
                     .value | type == "number" and . > 0 and . <= 999999999 and . == floor
-                elif (.key | IN("skip_permissions", "memory", "subagents", "web_search")) then
+                elif (.key | IN("skip_permissions", "memory", "subagents", "web_search", "cloud_mcp")) then
                     .value | type == "boolean"
                 else false end;
             if length == 1 and (.[0] | type == "object" and all(to_entries[]; valid)) then

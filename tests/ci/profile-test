@@ -77,13 +77,14 @@ unset XDG_CONFIG_HOME AGENT_LAUNCH_PROFILE AGENT_EFFORT AGENT_SKIP_PERMISSIONS
 PATH=/nonexistent hap_resolve_launch_profile
 test "$hap_effort:$hap_skip_permissions:$hap_auto_compact" = high:1:600000
 test "$hap_memory:$hap_subagents:$hap_web_search:$hap_model:$hap_context_window" = 0:0:0::
+test "$hap_cloud_mcp" = 0
 
 export XDG_CONFIG_HOME="$tmp/config"
 profiles=$XDG_CONFIG_HOME/h-agent/profiles
 mkdir -p "$profiles"
-echo '{"memory":true,"skip_permissions":false}' >"$profiles/default.json"
+echo '{"memory":true,"skip_permissions":false,"cloud_mcp":true}' >"$profiles/default.json"
 hap_resolve_launch_profile
-test "$hap_memory:$hap_skip_permissions" = 1:0
+test "$hap_memory:$hap_skip_permissions:$hap_cloud_mcp" = 1:0:1
 AGENT_SKIP_PERMISSIONS='' hap_resolve_launch_profile
 test "$hap_skip_permissions" = 1
 cat >"$profiles/work.json" <<'JSON'
@@ -94,8 +95,15 @@ export AGENT_LAUNCH_PROFILE=work
 hap_resolve_launch_profile
 test "$hap_model:$hap_effort:$hap_web_search:$hap_subagents" = lab=v2:medium:1:1
 test "$hap_auto_compact:$hap_context_window:$hap_memory:$hap_skip_permissions" = 400000:500000:0:1
+test "$hap_cloud_mcp" = 0  # named profiles do not inherit default.json
 AGENT_EFFORT='' AGENT_SKIP_PERMISSIONS=0 hap_resolve_launch_profile
 test "$hap_effort:$hap_skip_permissions" = :0
+
+for value in true false; do
+    printf '{"cloud_mcp":%s}\n' "$value" >"$profiles/work.json"
+    hap_resolve_launch_profile
+    if [[ $value == true ]]; then test "$hap_cloud_mcp" = 1; else test "$hap_cloud_mcp" = 0; fi
+done
 
 # Route and model travel together. The window is optional and a later
 # hosted selection must not inherit the previous endpoint.
@@ -120,6 +128,7 @@ done
 AGENT_LAUNCH_PROFILE=../work expect_status 2 hap_resolve_launch_profile
 AGENT_LAUNCH_PROFILE=missing expect_status 2 hap_resolve_launch_profile
 for invalid in '{' '{} {}' '{"unknown":1}' '{"memory":0}' '{"auto_compact":0}' \
+    '{"cloud_mcp":"false"}' '{"cloud_mcp":1}' '{"cloud_mcp":null}' \
     '{"context_window":1.5}' '{"auto_compact":1e30}' '{"context_window":1000000000}'; do
     echo "$invalid" >"$profiles/work.json"
     expect_status 2 hap_resolve_launch_profile

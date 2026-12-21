@@ -234,6 +234,25 @@ class Contract(unittest.TestCase):
             self.assertIn("low", " ".join(argv))
         self.assertEqual(self.request("GET", "/api/v1/sessions")["sessions"], [])
 
+    def test_cloud_mcp_profiles_reach_codex(self):
+        profiles = self.home / ".config/h-agent/profiles"
+        for folder in (profiles.parent.parent, profiles.parent, profiles):
+            folder.mkdir(mode=0o700)
+        (profiles / "default.json").write_text('{"cloud_mcp":false}')
+        (profiles / "native.json").write_text('{"cloud_mcp":true}')
+        (profiles / "bad.json").write_text('{"cloud_mcp":"false"}')
+        caps = self.request("GET", "/api/v1/capabilities")
+        self.assertTrue(caps["providers"]["codex"]["available"])
+        self.assertFalse(caps["settings"]["mcp_injection"])
+        body = {"provider": "codex", "prompt": "test", "store": False}
+        error = self.request("POST", "/api/v1/runs", dict(body, profile="bad"), 422)
+        self.assertEqual(error["error"]["code"], "invalid_profile")
+        self.turn(body, "codex")
+        self.turn(dict(body, profile="native"), "codex")
+        self.turn(body, "codex")
+        calls = [json.loads(row) for row in (self.home / "calls").read_text().splitlines()]
+        self.assertEqual(["features.apps=false" in argv for _, argv, _ in calls], [True, False, True])
+
     def test_refusals_do_not_start_vendor(self):
         for key in ("argv", "env", "cwd", "token", "provider_url", "skip_permissions"):
             self.request("POST", "/api/v1/runs", {"prompt": "x", key: "blocked"}, 400)

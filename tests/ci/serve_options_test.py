@@ -237,11 +237,12 @@ class Management(Base):
         self.raises(403, "management_disabled", manage, "POST", "/api/v1/accounts/codex/w/prepare", {}, self.env)
 
     def test_profiles_and_accounts(self):
-        self.profile("lab", {"provider_url": "http://127.0.0.1:9", "model": "m", "effort": "low"})
+        self.profile("lab", {"provider_url": "http://127.0.0.1:9", "model": "m", "effort": "low", "cloud_mcp": False})
         self.assertEqual(manage("GET", "/api/v1/profiles", {}, self.env)[1]["profiles"],
                          [{"name": "lab", "local": True, "history": {"turns": 3}}])
         detail = manage("GET", "/api/v1/profiles", {}, dict(self.env, H_AGENT_SERVE_MANAGE="read"))[1]
         self.assertEqual(detail["profiles"][0]["effort"], "low")
+        self.assertIs(detail["profiles"][0]["cloud_mcp"], False)
         self.assertNotIn("provider_url", json.dumps(detail))
         env = dict(self.env, H_AGENT_SERVE_MANAGE="accounts")
         self.assertEqual(manage("POST", "/api/v1/accounts/codex/work/prepare", {}, env),

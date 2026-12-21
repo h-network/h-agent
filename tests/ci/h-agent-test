@@ -16,6 +16,8 @@ printf 'OPUS=%s\n' "${ANTHROPIC_DEFAULT_OPUS_MODEL-}"
 printf 'HAIKU=%s\n' "${ANTHROPIC_DEFAULT_HAIKU_MODEL-}"
 printf 'MCPTOK=%s\n' "${HAGENT_MCP_TOKEN_hb-}"
 printf 'NOMEM=%s\n' "${CLAUDE_CODE_DISABLE_AUTO_MEMORY-}"
+printf 'CLAUDEAI=%s\n' "${ENABLE_CLAUDEAI_MCP_SERVERS-unset}"
+printf 'GROKMCP=%s,%s\n' "${GROK_MANAGED_MCPS_ENABLED-unset}" "${GROK_MANAGED_MCP_GATEWAY_TOOLS_ENABLED-unset}"
 printf 'AGYAC=%s\n' "${AGY_CLI_AUTO_COMPACT_OVERRIDE-}"
 printf 'GROKPCT=%s\n' "${GROK_AUTO_COMPACT_THRESHOLD_PERCENT-}"
 printf 'MAXCTX=%s\n' "${CLAUDE_CODE_MAX_CONTEXT_TOKENS-}"
@@ -40,7 +42,8 @@ unset AGENT_PROVIDER_URL AGENT_PROVIDER_MODEL AGENT_PROVIDER_SMALL_MODEL AGENT_P
     GROK_MODELS_BASE_URL GROK_MODELS_LIST_URL GROK_AUTH_PROVIDER_COMMAND \
     AGENT_ACCOUNT CLAUDE_CONFIG_DIR CODEX_HOME GROK_HOME GROK_API_KEY GROK_AUTH_PATH
 unset AGENT_LAUNCH_PROFILE XDG_CONFIG_HOME CLAUDE_CODE_DISABLE_AUTO_MEMORY CLAUDE_CODE_AUTO_COMPACT_WINDOW \
-    AGY_CLI_AUTO_COMPACT_OVERRIDE GROK_AUTO_COMPACT_THRESHOLD_PERCENT GROK_MEMORY GROK_SUBAGENTS GROK_DEFAULT_MODEL
+    AGY_CLI_AUTO_COMPACT_OVERRIDE GROK_AUTO_COMPACT_THRESHOLD_PERCENT GROK_MEMORY GROK_SUBAGENTS GROK_DEFAULT_MODEL \
+    ENABLE_CLAUDEAI_MCP_SERVERS GROK_MANAGED_MCPS_ENABLED GROK_MANAGED_MCP_GATEWAY_TOOLS_ENABLED
 
 fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
 assert_has() { grep -Fqx -- "$2" <<<"$1" || fail "missing: $2"; }
@@ -332,6 +335,69 @@ assert_has "$output" 'NOMEM='
 if AGENT_LAUNCH_PROFILE=missing "$root/h-agent" claude >/dev/null 2>&1; then fail 'missing profile accepted'; fi
 output=$(AGENT_EFFORT='' AGENT_LAUNCH_PROFILE=lab "$root/h-agent" claude)
 assert_lacks "$output" 'ARG=--effort'
+
+# Provider-managed MCP discovery is requested off for profile launches only,
+# whatever happens to the registry; agy and native commands are left alone.
+for env in AGENT_MCP=1 AGENT_MCP=0 AGENT_MCP_FILE=/nonexistent; do
+    assert_has "$(env "$env" "$root/h-agent" claude)" 'CLAUDEAI=false'
+    assert_has "$(env "$env" "$root/h-agent" codex)" 'ARG=features.apps=false'
+    assert_has "$(env "$env" "$root/h-agent" grok)" 'GROKMCP=false,false'
+done
+output=$(FAKE_READ_STDIN=1 "$root/h-agent" run claude -- --literal </dev/null)
+assert_has "$output" 'CLAUDEAI=false'
+output=$("$root/h-agent" run codex hello </dev/null)
+assert_has_sub "$(grep '^ARG=' <<<"$output" | tr '\n' ' ')" 'ARG=-c ARG=features.apps=false'
+assert_has "$("$root/h-agent" run grok hello </dev/null)" 'GROKMCP=false,false'
+output=$("$root/h-agent" agy)
+assert_has "$output" 'CLAUDEAI=unset'
+assert_has "$output" 'GROKMCP=unset,unset'
+assert_lacks "$output" 'features.apps'
+for args in 'claude -p hello' 'claude mcp list' 'codex exec hello' 'codex mcp list' 'grok -p hello' \
+    'grok mcp list' 'grok inspect'; do
+    # shellcheck disable=SC2086
+    output=$("$root/h-agent" $args)
+    assert_has "$output" 'CLAUDEAI=unset'
+    assert_has "$output" 'GROKMCP=unset,unset'
+    assert_lacks "$output" 'features.apps'
+done
+# A variable the caller set, even empty, and an explicit Codex choice win.
+assert_has "$(ENABLE_CLAUDEAI_MCP_SERVERS=true "$root/h-agent" claude)" 'CLAUDEAI=true'
+assert_has "$(ENABLE_CLAUDEAI_MCP_SERVERS='' "$root/h-agent" claude)" 'CLAUDEAI='
+assert_has "$(GROK_MANAGED_MCPS_ENABLED=true "$root/h-agent" grok)" 'GROKMCP=true,false'
+assert_has "$(GROK_MANAGED_MCP_GATEWAY_TOOLS_ENABLED='' "$root/h-agent" grok)" 'GROKMCP=false,'
+for args in '-c|features.apps=true' '-cfeatures.apps=true' '--config=features.apps=true' \
+    '-c| features.apps.extra = 1' '--enable|apps' '--disable=apps'; do
+    IFS='|' read -r -a split <<<"$args"
+    output=$("$root/h-agent" codex "${split[@]}")
+    assert_lacks "$output" 'ARG=features.apps=false'
+done
+# A top-level apps table is not the apps feature.
+for args in '-c|apps={}' '-capps={}' '--config=apps={}'; do
+    IFS='|' read -r -a split <<<"$args"
+    assert_has "$("$root/h-agent" codex "${split[@]}")" 'ARG=features.apps=false'
+done
+assert_has "$("$root/h-agent" codex -c 'memories=true')" 'ARG=features.memories=false'
+# After -- the same text is a literal prompt, not an override.
+output=$("$root/h-agent" codex -- -c features.apps=true)
+assert_has "$output" 'ARG=features.apps=false'
+assert_has "$output" 'ARG=features.apps=true'
+# cloud_mcp true leaves each CLI's own behaviour alone.
+echo '{"cloud_mcp":true}' >"$profiles/cloud.json"
+for cli in claude codex grok; do
+    output=$(AGENT_LAUNCH_PROFILE=cloud "$root/h-agent" "$cli")
+    assert_has "$output" 'CLAUDEAI=unset'
+    assert_has "$output" 'GROKMCP=unset,unset'
+    assert_lacks "$output" 'features.apps'
+done
+# Without jq and with no profile file the defaults still apply.
+mkdir "$tmp/nojq"
+for exe in bash dirname python3; do
+    ln -s "$(command -v "$exe")" "$tmp/nojq/$exe"
+done
+assert_has "$(PATH="$tmp:$tmp/nojq" "$root/h-agent" claude)" 'CLAUDEAI=false'
+output=$(PATH="$tmp:$tmp/nojq" "$root/h-agent" grok)
+assert_has "$output" 'GROKMCP=false,false'
+assert_has "$(PATH="$tmp:$tmp/nojq" "$root/h-agent" codex)" 'ARG=features.apps=false'
 
 # Help, version and subcommands never read a profile; a rejected profile
 # stops before MCP registration.
