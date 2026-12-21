@@ -351,6 +351,11 @@ for module in "${python_modules[@]}"; do
         '# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0'
 done
 
+# Create private parents before a vendor can create ~/.config with its own umask.
+if [ -z "$destdir" ] && [ "${H_AGENT_SEED_CONFIG:-1}" = 1 ]; then
+    seed_cli_config
+fi
+
 cli_ok=()
 cli_failed=()
 
@@ -360,9 +365,6 @@ if [ -z "$destdir" ] && [ "${H_AGENT_INSTALL_CLIS:-1}" = 1 ]; then
     if install_codex; then cli_ok+=(codex); else cli_failed+=(codex); fi
     if install_agy; then cli_ok+=(agy); else cli_failed+=(agy); fi
     if install_grok; then cli_ok+=(grok); else cli_failed+=(grok); fi
-fi
-if [ -z "$destdir" ] && [ "${H_AGENT_SEED_CONFIG:-1}" = 1 ]; then
-    seed_cli_config
 fi
 
 install -d "$bindir"
