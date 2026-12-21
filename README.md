@@ -295,8 +295,7 @@ doesn't support effort levels.
 `h-agent fork grok` uses `--continue --fork-session`. Supplying an ID
 uses `--resume ID --fork-session`. Grok keeps its own session files.
 For [local inference](#local-inference), Grok uses the installed
-`h-agent-provider-token` helper. Grok may still make auxiliary network
-connections. Use network controls if you need to restrict outbound traffic.
+`h-agent-provider-token` helper.
 The named profile helpers cover Claude and Codex. Set `GROK_HOME`
 directly for a separate Grok configuration directory.
 
@@ -435,9 +434,9 @@ retains its legacy value of `1`.
 | `auto_compact` | Target 600000 tokens where supported |
 | `context_window` | Unset. Optional model capacity in tokens. See [local inference](#local-inference) |
 
-agy keeps its native memory, subagent and web search behavior. Grok rounds
-the compaction target to the nearest whole percentage only when a suitable
-context window is supplied.
+agy keeps its native memory, subagent and web search behavior. For hosted
+models, Grok rounds the compaction target to the nearest whole percentage
+only when a suitable context window is supplied.
 
 Files require `jq` and one JSON object. Use single-line strings for model
 and effort, booleans for switches, and token counts from 1 to 999999999 (integers only).
@@ -448,9 +447,16 @@ login directories, MCP, capture hooks and idle compaction settings alone.
 
 ### Local inference
 
-Choose an endpoint that supports the selected CLI's native protocol.
-The launcher performs no model discovery or protocol conversion.
-It rejects local routes before starting agy.
+Interactive sessions and `h-agent run` (including `--json` and `--stream`)
+use the same local route. Choose a server that supports the CLI's native
+protocol. The launcher performs no protocol conversion or model discovery
+and rejects local routes before starting agy.
+
+| CLI | Required local routes |
+| --- | --- |
+| Claude Code | Anthropic Messages at `/v1/messages` |
+| Codex | OpenAI Responses at `/v1/responses` |
+| Grok | Model catalog at `/v1/models` and Chat Completions at `/v1/chat/completions` |
 
 Save the endpoint and its exact model ID together. Replace the example
 values with your server's details.
@@ -471,9 +477,22 @@ AGENT_LAUNCH_PROFILE=lab h-agent run codex --json "Summarize this repository"
 
 Use an HTTP or HTTPS base URL with an optional port and path. Omit
 credentials, query strings and fragments. A trailing `/v1` is accepted.
-Set `AGENT_PROVIDER_TOKEN` only for the intended endpoint. Keep it out of
-the JSON file. The environment pair `AGENT_PROVIDER_URL` and
-`AGENT_PROVIDER_MODEL` takes precedence over the profile as a unit.
+
+A nonempty `AGENT_PROVIDER_URL` requires `AGENT_PROVIDER_MODEL`. Together
+they override the profile's endpoint and model without inheriting its
+model capacity. Explicit native model selections still take precedence.
+Codex rejects conflicting provider, profile or remote options, including
+`--oss`, `--local-provider`, `--profile`, `--remote` and equivalent provider
+or base URL settings passed through `-c`.
+
+Supply `AGENT_PROVIDER_TOKEN` through the environment only for the intended
+endpoint. Without it, Claude and Grok use a placeholder and Codex omits
+authorization. The launcher prints the endpoint and model on stderr.
+
+Local routing applies to primary inference. Grok also requested session
+titles from the local `/v1/responses` route using `grok-4.6`. Both Grok
+and Codex attempted auxiliary connections to hosted services in testing.
+Use network controls if you need to restrict outbound traffic.
 
 #### Model capacity and compaction
 
@@ -481,7 +500,18 @@ Set `context_window` only if you know the local model's capacity in tokens.
 Omit it to keep the CLI's native window. Hosted launches always leave
 capacity to the vendor.
 
-For local Codex launches, h-agent passes an explicit `context_window` as
+**Claude Code** receives `context_window` through
+`CLAUDE_CODE_MAX_CONTEXT_TOKENS` unless already set. With automatic
+compaction enabled, this applies to unrecognized model IDs without the
+`[1m]` suffix. Claude's separate `--autocompact` window includes a
+33000-token reserve above the target.
+
+**Grok 1.0.112** assumed a 256K window for local catalog models in testing.
+It has no per-launch window override for this route. h-agent warns when
+a local profile supplies `context_window` and leaves Grok's native window
+and compaction settings in place.
+
+**Codex** receives an explicit local `context_window` as
 `-c model_context_window=N` unless you set it natively. It preserves the
 native catalog and model instructions and imposes no cap of its own.
 
