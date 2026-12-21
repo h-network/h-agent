@@ -80,8 +80,9 @@ download as siblings of that URL by default (same directory, their own
 filenames). Override them individually with `H_AGENT_SEEDPROFILE_URL`,
 `H_AGENT_SETUPCONFIGDIR_URL`, `H_AGENT_PROFILELIB_URL`, `H_AGENT_LAUNCHPROFILE_URL`, and
 `H_AGENT_CAPTURE_URL` if they live elsewhere.
-Keep the Python modules `h_agent_run.py`, `h_agent_adapters.py` and
-`h_agent_context.py` alongside `h-agent` at the same download location.
+Keep the Python modules `h_agent_run.py`, `h_agent_adapters.py`,
+`h_agent_context.py` and `h_agent_account.py` alongside `h-agent` at the
+same download location.
 Both installation methods place those modules beside the launcher.
 Set `H_AGENT_INSTALL_CLIS=0` to install only the h-agent scripts, without any
 CLI. When `DESTDIR` is set, the installer stages only those scripts and never
@@ -150,6 +151,7 @@ All configuration is supplied at runtime, so the same installation works for
 any account and home directory:
 
 - `AGENT_CLI`: default CLI (`claude`)
+- `AGENT_ACCOUNT` selects a [vendor account](#vendor-accounts) for the launch.
 - `AGENT_SKIP_PERMISSIONS`: `1` to add unattended-mode flags (default), `0` not to
 - `AGENT_CLAUDE_TOOLS`: space-separated Claude tool list; empty means unrestricted
 - `AGENT_IDLE_COMPACTION`: `0` (default) turns claude's idle compaction off for the launch, `1` leaves it on; passed via `--settings`, so it beats `settings.json`
@@ -237,8 +239,8 @@ h-agent run agy --session research --history-age 2h --stream "Review the fix."
 ```
 
 A session name selects `~/.h-agent/sessions/NAME.jsonl` across vendors,
-profiles and workspaces. Use separate names for unrelated work. Names are
-1–200 ASCII letters, digits, underscores, hyphens or dots, without a leading
+accounts, profiles and workspaces. Use separate names for unrelated work.
+Names are 1–200 ASCII letters, digits, underscores, hyphens or dots, without a leading
 dot or `..`. The private file contains plaintext. A per-session lock covers
 recall through commit. Each successful turn adds one line with `run_id`,
 UTC `completed_at`, the original `prompt` and the final `response`. Failed
@@ -311,8 +313,8 @@ doesn't support effort levels.
 
 `h-agent fork grok` uses `--continue --fork-session`. Supplying an ID
 uses `--resume ID --fork-session`. Grok keeps its own session files.
-The named profile helpers cover Claude and Codex. Set `GROK_HOME`
-directly for a separate Grok configuration directory.
+Use a [named account](#vendor-accounts) for a separate Grok configuration
+directory. Prepare its capture hooks separately if you need command logging.
 
 #### MCP servers in Grok
 
@@ -595,6 +597,70 @@ as usable, up to 258400 tokens. This limit applies to the tested setup.
 to 600000 tokens where supported. The CLI may compact earlier. A successful
 launch with this target does not verify that the model can accept that many
 tokens. Codex uses `model_auto_compact_token_limit` for this setting.
+
+### Vendor accounts
+
+Claude Code, Codex and Grok can each use a private configuration directory
+per named login. For example, sign in once and select that account for
+an interactive session or a single headless run.
+
+```sh
+h-agent account prepare codex work
+h-agent account login codex work
+h-agent account status codex work
+AGENT_ACCOUNT=work h-agent codex
+h-agent run codex --account work --json "Summarize this repository"
+```
+
+`prepare` only creates the empty directory and prints its path. It is
+safe to repeat and optional before `login`. To sign in directly, run
+`h-agent account login <cli> NAME [native login options]`. After checking
+for conflicts, h-agent prepares the directory and starts the vendor's
+sign-in command. Status and ordinary launches require an existing directory.
+Preparation alone does not sign you in. The vendor handles a missing login
+at launch without a separate status check.
+
+| CLI | Directory variable | Native login | Status |
+| --- | --- | --- | --- |
+| Claude Code | `CLAUDE_CONFIG_DIR` | `claude auth login` | `claude auth status` |
+| Codex | `CODEX_HOME` | `codex login` | `codex login status` |
+| Grok | `GROK_HOME` | `grok login` | Nonempty `auth.json` only |
+| agy | Default only | `agy login` | `agy login --status` |
+
+`h-agent account status <cli> NAME` passes through native output and exit
+status, which can reveal the signed-in identity. Grok has no native status
+command. Its file check exits 0 for a nonempty file and 1 otherwise.
+Only Grok can verify the login at launch.
+
+**Selection lasts for the launched process and its children.** Your shell
+and `HOME` stay unchanged. `run --account NAME` overrides `AGENT_ACCOUNT`
+for that run. An explicit empty name is invalid. If `AGENT_ACCOUNT` is
+empty or unset and you omit the flag, h-agent preserves any inherited
+directory, including one supplied by h-mesh. Explicit `default` selects
+the native login and refuses a nonempty directory override. For agy, use
+`default` for login and status.
+
+Named logins and launches refuse a conflicting directory, hosted credential
+or endpoint override in the environment. A launch profile with a local
+`provider_url` also conflicts with a named launch. Omit the account for
+local inference.
+
+Named accounts require Python 3.8+ and live under
+`${XDG_CONFIG_HOME:-$HOME/.config}/h-agent/accounts/<cli>/<name>/`.
+Use 1–255 ASCII letters, digits, underscores, dots or hyphens. Names cannot
+start with a dot or hyphen or contain `..`. The name `default` is reserved.
+Use an absolute configuration path without symlinks or `..` components.
+The configuration root and its `h-agent` directory must belong to you and
+deny writes by other users and groups. From `accounts` down, directories
+must belong to you and have mode `0700`. h-agent refuses unsafe paths and
+leaves existing permissions unchanged.
+
+Keep this directory out of version control and cloud sync. Vendor logins
+can store credentials here. Preparation copies no credentials, settings,
+trust decisions or hooks. A fresh named Grok account needs its own
+[command capture hook](#command-capture) before capture works. Launch
+profiles and local `--session` history remain shared across accounts.
+Existing `seedProfile` and `setupConfigDir` directories stay separate.
 
 ### Named profiles
 
