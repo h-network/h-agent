@@ -40,6 +40,8 @@ CLIENT_BOOT = (
 WITHHELD = ("H_AGENT_SERVE_TOKEN", "BACKEND_URL", "BACKEND_TOKEN", "TELEGRAM_BOT_TOKEN",
             "TELEGRAM_ALLOWED_CHAT_IDS", "TELEGRAM_API_BASE")
 GROUPS = ("read", "log", "accounts", "probe", "mcp", "host")
+# Host settings serve reads from the caller; all other H_AGENT_SERVE_* are its own.
+OPERATOR = ("H_AGENT_SERVE_PROBE_ORIGINS",)
 GRACE = 5
 
 
@@ -138,7 +140,7 @@ def service_env(session, manage):
     H_AGENT_SERVE_* value it supplied, plus the controls set here."""
     from h_agent_serve_options import token_endpoint
     env = {k: v for k, v in os.environ.items()
-           if k not in WITHHELD and not k.startswith(("H_AGENT_SERVE_", "_H_AGENT_"))}
+           if k not in WITHHELD and (k in OPERATOR or not k.startswith(("H_AGENT_SERVE_", "_H_AGENT_")))}
     # Runs carry a label so the log route can show only this agent's entries.
     env.setdefault("AGENT_NAME", "serve-" + session)
     env["H_AGENT_SERVE_SESSION"] = session
@@ -201,7 +203,10 @@ def requests_command(argv):
     print(f"  runs here, in {os.getcwd()}, as {shown + ' ' if shown else ''}"
           f"{shlex.join(['h-agent', *argv_run[1:]])}")
     print("  with this shell's environment (account roots, launch profile and endpoint settings)")
-    answer = input("Run it now? [y/N] ").strip().lower()
+    try:
+        answer = input("Hand it to this terminal now? [y/N] ").strip().lower()
+    except EOFError:
+        answer = ""
     if answer not in ("y", "yes"):
         print("Not run; the request stays pending until it expires or is denied.")
         return 1
@@ -215,7 +220,8 @@ def requests_command(argv):
     except FileNotFoundError:
         print("h-agent serve: the request was withdrawn", file=sys.stderr)
         return 1
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("H_AGENT_SERVE_", "_H_AGENT_"))}
+    env = {k: v for k, v in os.environ.items()
+           if k not in WITHHELD and not k.startswith(("H_AGENT_SERVE_", "_H_AGENT_"))}
     env.update(extra)
     os.execve(argv_run[0], argv_run, env)
 
@@ -241,10 +247,6 @@ def serve(argv):
         return 2
     from h_agent_serve import create_server
 
-    path = None
-    if not token:
-        token, path = token_file()
-        print(f"h-agent serve: bearer token in {path} (removed on stop)", file=sys.stderr)
     child_env = service_env(session, manage)
     hosts = None
     if "host" in manage:
@@ -253,6 +255,10 @@ def serve(argv):
         except OSError:
             print("h-agent serve: cannot create the host request directory", file=sys.stderr)
             return 1
+    path = None
+    if not token:
+        token, path = token_file()
+        print(f"h-agent serve: bearer token in {path} (removed on stop)", file=sys.stderr)
     stopping = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *_: stopping.set())

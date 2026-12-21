@@ -65,8 +65,9 @@ usage: h-agent [claude|agy|codex|grok] [args...]
            TELEGRAM_ALLOWED_CHAT_IDS); both stop together. --manage enables
            operator-approved API actions: read, log, accounts, probe, mcp,
            host (comma-separated; none by default). With host, a client can
-           ask for a sign-in, TUI, fork or resume, which runs only after a
-           local 'h-agent serve --consent ID' (--requests lists, --deny refuses)
+           ask for a sign-in, TUI, fork or resume. It is only handed to a local
+           terminal by 'h-agent serve --consent ID' run there (--requests
+           lists, --deny refuses); serve neither tracks nor stops it
   session  list the local conversations kept by 'h-agent run --session NAME'
            (one name per line, or a JSON array), or forget one; native CLI
            sessions are not touched

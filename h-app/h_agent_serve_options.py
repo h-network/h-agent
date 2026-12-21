@@ -10,6 +10,7 @@ groups the operator enabled with 'h-agent serve --manage'. Nothing here relays
 request-supplied argv, environment, paths or URLs to a program.
 """
 
+from collections import deque
 import json
 import os
 from pathlib import Path
@@ -18,9 +19,6 @@ import shutil
 import stat
 import subprocess
 import sys
-
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from h_agent_account import account_dir  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 LAUNCHER = str(HERE / "h-agent")
@@ -73,6 +71,18 @@ def _config(env):
     return Path(env.get("XDG_CONFIG_HOME") or Path(env.get("HOME", "/nonexistent")) / ".config")
 
 
+def read_regular(path, limit=4 * 1024 * 1024, private=False):
+    """Bytes of a regular file, never following a final link or blocking on a
+    FIFO. private also requires the owner and no group or other access."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or (private and (
+                info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077)):
+            raise PermissionError(path)
+        return handle.read(limit + 1)[:limit]
+
+
 def groups(env):
     return {g for g in env.get("H_AGENT_SERVE_MANAGE", "").split(",") if g in GROUPS}
 
@@ -122,8 +132,7 @@ def load_profile(name, env):
     """The parsed profile, or None for an absent default profile."""
     path = _profile_dir(env) / f"{name}.json"
     try:
-        with open(path, encoding="utf-8") as handle:
-            data = json.load(handle)
+        data = json.loads(read_regular(path))
     except FileNotFoundError:
         if name == "default":
             return None
@@ -175,22 +184,27 @@ def _unavailable(cli, env, profile):
 
 
 def _account_exists(cli, name, env):
+    """A prepared account root, checked like h_agent_account.check_directory
+    against this service's configuration root, without following links."""
     if name == "default" or cli == "agy":
         return name == "default"
-    saved = os.environ.copy()
-    try:
-        os.environ["HOME"] = env.get("HOME", "")
-        os.environ.pop("XDG_CONFIG_HOME", None)
-        if env.get("XDG_CONFIG_HOME"):
-            os.environ["XDG_CONFIG_HOME"] = env["XDG_CONFIG_HOME"]
-        with account_dir(cli, name, "path") as (path, _):
-            info = os.lstat(path)
-    except (OSError, ValueError):
+    config = _config(env)
+    if not config.is_absolute() or ".." in config.parts:
         return False
-    finally:
-        os.environ.clear()
-        os.environ.update(saved)
-    return stat.S_ISDIR(info.st_mode)
+    path = config
+    for part in ("", "h-agent", "accounts", cli, name):
+        path = path / part if part else path
+        try:
+            info = os.lstat(path)
+        except OSError:
+            return False
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+            return False
+        if part in ("", "h-agent") and info.st_mode & 0o022:
+            return False
+        if part not in ("", "h-agent") and stat.S_IMODE(info.st_mode) != 0o700:
+            return False
+    return True
 
 
 def list_accounts(cli, env):
@@ -215,7 +229,7 @@ def selectors(data, env):
         raise RequestError(400, "invalid_request")
     if any(not isinstance(v, str) for v in data.values()):
         raise RequestError(400, "invalid_request")
-    provider = data.get("provider") or env.get("AGENT_CLI") or "claude"
+    provider = data["provider"] if "provider" in data else env.get("AGENT_CLI") or "claude"
     if provider not in PROVIDERS:
         raise RequestError(400, "invalid_request")
     # Service controls never reach the run or the vendor CLI.
@@ -405,7 +419,7 @@ def _account_action(cli, name, action, env):
 def _registry(env):
     path = Path(env.get("AGENT_MCP_FILE") or Path(env.get("HOME", "/nonexistent")) / ".config/h-agent/mcp.json")
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(read_regular(path))
     except FileNotFoundError:
         return {}
     except (OSError, ValueError):
@@ -442,20 +456,15 @@ def _templates(env):
     if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022):
         raise RequestError(503, "templates_unsafe")
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        raw = read_regular(path, private=True)
     except FileNotFoundError:
         return {}
     except OSError:
         raise RequestError(503, "templates_unsafe") from None
-    with os.fdopen(fd, encoding="utf-8") as handle:
-        info = os.fstat(handle.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                or stat.S_IMODE(info.st_mode) & 0o077):
-            raise RequestError(503, "templates_unsafe")
-        try:
-            data = json.load(handle)
-        except ValueError:
-            raise RequestError(503, "templates_invalid") from None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise RequestError(503, "templates_invalid") from None
     if not isinstance(data, dict):
         raise RequestError(503, "templates_invalid")
     return {k: v for k, v in data.items() if MCP_NAME_RE.fullmatch(k) and _template_argv(v) is not None}
@@ -572,9 +581,13 @@ def _log(data, env):
     path = Path(env.get("AGENT_CAPTURE_FILE") or Path(env.get("HOME", "/nonexistent")) /
                 ".local/state/h-agent/commands.jsonl")
     commands = "log" in groups(env)
-    matches = []
+    matches = deque(maxlen=limit + 1)
     try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise PermissionError(path)
+        with open(fd, encoding="utf-8", errors="replace") as handle:
             for index, line in enumerate(handle):
                 if before is not None and index >= before:
                     break
@@ -593,10 +606,13 @@ def _log(data, env):
         pass
     except OSError:
         raise RequestError(503, "log_unavailable") from None
+    matches = list(matches)
     page = matches[-limit:]
     out = []
     for _, entry in page:
-        item = {k: entry[k] for k in ("ts", "agent", "event", "tool") if isinstance(entry.get(k), str)}
+        item = {k: entry[k] for k in ("ts", "agent", "event") if isinstance(entry.get(k), str)}
+        if isinstance(entry.get("tool_name"), str):
+            item["tool"] = entry["tool_name"]
         if isinstance(entry.get("session_id"), str):
             item["session"] = entry["session_id"][:8]
         if commands and isinstance(entry.get("command"), str):
@@ -631,8 +647,11 @@ def _probe(data, env):
             raise RequestError(409, "profile_has_no_endpoint")
         if "save_profile" in data or "model" in data:
             raise RequestError(400, "invalid_request")
-        request["profile"] = name
+        # The validated endpoint and model as read now, not the file later.
         url = profile["provider_url"]
+        request["url"] = url
+        if profile.get("model"):
+            request["model"] = profile["model"]
     else:
         url = data["url"]
         if not isinstance(url, str) or not URL_RE.fullmatch(url):
@@ -644,8 +663,8 @@ def _probe(data, env):
         if _normal(url) not in allowed - {""} and _origin(url) not in origins:
             raise RequestError(403, "url_not_allowed")
         request["url"] = url
-    save = data.get("save_profile")
-    if save is not None:
+    if "save_profile" in data:
+        save = data["save_profile"]
         if (not isinstance(save, dict) or "name" not in save
                 or set(save) - {"name", "replace", "accept_window"}
                 or any(type(save.get(k, False)) is not bool for k in ("replace", "accept_window"))
@@ -673,7 +692,8 @@ SESSION_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 
 def host_request(data):
     """The sealed, validated form of a host request (also checked again at consent)."""
-    if not isinstance(data, dict) or data.get("action") not in HOST_ACTIONS:
+    if not isinstance(data, dict) or not isinstance(data.get("action"), str) \
+            or data["action"] not in HOST_ACTIONS:
         raise RequestError(400, "invalid_request")
     required, optional, clis = HOST_ACTIONS[data["action"]]
     keys = set(data) - {"action"}
@@ -725,6 +745,9 @@ def manage(method, path, data, env):
         return _profiles_route(env)
     if route == ("GET", "accounts"):
         return _accounts_route(env)
+    if data and route[:2] in (("POST", "accounts"), ("DELETE", "mcp")):
+        # Actions without parameters take an empty body only.
+        raise RequestError(400, "invalid_request")
     if len(parts) == 4 and parts[0] == "accounts":
         if (method, parts[3]) == ("POST", "prepare"):
             return _account_action(parts[1], parts[2], "prepare", env)

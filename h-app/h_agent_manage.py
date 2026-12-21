@@ -68,8 +68,9 @@ class Job:
     def done(self, result):
         self.emit("run.completed", status="completed", result=result)
 
-    def fail(self, code, message, **extra):
-        self.emit("run.failed", status="failed", error={"code": code, "message": message, **extra})
+    def fail(self, code, message, result=None):
+        extra = {"result": result} if result is not None else {}
+        self.emit("run.failed", status="failed", error={"code": code, "message": message}, **extra)
 
 
 def _clean_env():
@@ -152,12 +153,9 @@ def probe(job, request):
     argv = [LAUNCHER, "probeProvider"]
     if "cli" in request:
         argv += ["--cli", request["cli"]]
-    if "profile" in request:
-        env["AGENT_LAUNCH_PROFILE"] = request["profile"]
-    else:
-        argv.append(request["url"])
-        if "model" in request:
-            argv.append(request["model"])
+    argv.append(request["url"])
+    if "model" in request:
+        argv.append(request["model"])
     process = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True, start_new_session=True)
     models, routes, model, listing, error = [], {}, None, False, None
@@ -181,7 +179,11 @@ def probe(job, request):
                 error = "not_usable"
         code = process.wait()
     except Cancel:
-        process.terminate()
+        # The whole group, curl included.
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
         process.wait()
         raise
     if code != 0:
@@ -272,8 +274,9 @@ def host(job, data):
                 else:
                     state = None
                 if state == "claimed":
-                    # The operator's own terminal owns the command from here.
-                    return job.done({"request_id": request_id, "launched": True})
+                    # Handed to the operator's terminal; whether it then ran
+                    # or succeeded is not known here.
+                    return job.done({"request_id": request_id, "handed_off": True})
                 if state == "denied":
                     return job.fail("consent_denied", "The local operator declined.")
                 if time.time() >= expires:
@@ -283,11 +286,11 @@ def host(job, data):
                     continue
                 time.sleep(POLL)
         except Cancel:
-            if _withdraw(pending, base):
+            if _withdraw(pending, base) or not Path(f"{base}.claimed").exists():
                 raise
-            # Already claimed: the local command is not stopped by the service.
+            # Already handed off: the service does not stop the local command.
             job.emit("run.cancelled", status="cancelled",
-                     detail="launched locally before the cancel; the local command was not stopped")
+                     detail="handed to the local terminal before the cancel; the local command was not stopped")
             raise SystemExit(0) from None
     finally:
         for suffix in ("pending", "claimed", "denied", "withdrawn"):

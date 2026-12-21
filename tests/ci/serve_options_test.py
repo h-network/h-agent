@@ -41,11 +41,22 @@ class Base(unittest.TestCase):
             (self.bin / cli).chmod(0o700)
         self.env = {"HOME": str(self.home), "PATH": f"{self.bin}:{os.path.dirname(sys.executable)}:/usr/bin:/bin", "LANG": "C.UTF-8",
                     "AGENT_CAPTURE": "0", "TMPDIR": str(self.home)}
+        # Private like an installed configuration, whatever the umask.
+        for part in (".config", ".config/h-agent"):
+            (self.home / part).mkdir(mode=0o700)
+            os.chmod(self.home / part, 0o700)
         self.profiles = self.home / ".config" / "h-agent" / "profiles"
 
     def profile(self, name, data):
-        self.profiles.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.profiles.mkdir(exist_ok=True, mode=0o700)
         (self.profiles / f"{name}.json").write_text(json.dumps(data))
+
+    def account(self, cli, name):
+        path = self.home / ".config/h-agent"
+        for part in ("accounts", cli, name):
+            path = path / part
+            path.mkdir(mode=0o700, exist_ok=True)
+            os.chmod(path, 0o700)
 
     def raises(self, status, code, fn, *args):
         with self.assertRaises(RequestError) as ctx:
@@ -64,7 +75,7 @@ class Selectors(Base):
         self.assertEqual(selectors({"effort": ""}, self.env)[1], ["--effort="])
 
     def test_invalid_selectors(self):
-        for data in ({"prompt": "x"}, {"provider": "bash"}, {"model": "-rf"}, {"model": 5},
+        for data in ({"prompt": "x"}, {"provider": "bash"}, {"provider": ""}, {"model": "-rf"}, {"model": 5},
                      {"account": "../x"}, {"profile": ".hidden"}, {"model": "a b"}):
             self.raises(400, "invalid_request", selectors, data, self.env)
         self.raises(400, "invalid_effort", selectors, {"effort": "turbo"}, self.env)
@@ -73,8 +84,10 @@ class Selectors(Base):
     def test_accounts(self):
         self.assertEqual(selectors({"account": "default"}, self.env)[1], ["--account=default"])
         self.raises(409, "account_missing", selectors, {"account": "work"}, self.env)
-        (self.home / ".config/h-agent/accounts/claude/work").mkdir(parents=True, mode=0o700)
+        self.account("claude", "work")
         self.assertEqual(selectors({"account": "work"}, self.env)[1], ["--account=work"])
+        os.chmod(self.home / ".config/h-agent/accounts/claude/work", 0o755)
+        self.raises(409, "account_missing", selectors, {"account": "work"}, self.env)
 
     def test_profiles_and_fixed_local_model(self):
         self.raises(404, "profile_not_found", selectors, {"profile": "lab"}, self.env)
@@ -84,7 +97,7 @@ class Selectors(Base):
         _, argv, env = selectors({"profile": "lab", "model": "local-m"}, self.env)
         self.assertEqual((argv, env["AGENT_LAUNCH_PROFILE"]), ([], "lab"))
         self.raises(409, "model_fixed", selectors, {"profile": "lab", "model": "other"}, self.env)
-        (self.home / ".config/h-agent/accounts/claude/work").mkdir(parents=True, mode=0o700)
+        self.account("claude", "work")
         self.raises(409, "account_conflict", selectors, {"profile": "lab", "account": "work"}, self.env)
         local = dict(self.env, AGENT_PROVIDER_URL="http://127.0.0.1:9", AGENT_PROVIDER_MODEL="m")
         self.raises(409, "provider_unavailable", selectors, {"provider": "agy"}, local)
@@ -110,6 +123,7 @@ class Discovery(Base):
         self.profile("lab", {"provider_url": "http://127.0.0.1:9", "model": "m"})
         self.profile("hosted", {"model": "big"})
         self.profile("broken", [])
+        os.mkfifo(self.profiles / "fifo.json")
         caps = capabilities(dict(self.env, H_AGENT_SERVE_MANAGE="read,probe"))
         providers = caps["providers"]
         self.assertEqual(set(providers), {"claude", "codex", "grok", "agy"})
@@ -150,6 +164,8 @@ class Management(Base):
                       manage("GET", "/api/v1/accounts", {}, self.env)[1]["accounts"])
         self.raises(409, "native_only", manage, "POST", "/api/v1/accounts/agy/x/prepare", {}, env)
         self.raises(400, "invalid_request", manage, "POST", "/api/v1/accounts/codex/..x/prepare", {}, env)
+        self.raises(400, "invalid_request", manage, "POST", "/api/v1/accounts/codex/work/prepare",
+                    {"mode": "777"}, env)
 
     def test_native_status_reports_exit_status_only(self):
         env = dict(self.env, H_AGENT_SERVE_MANAGE="accounts")
@@ -192,6 +208,7 @@ class Management(Base):
         self.assertNotIn("/usr/bin/true", json.dumps(servers))
         self.assertEqual(manage("DELETE", "/api/v1/mcp/docs", {}, env)[1]["removed"], True)
         self.raises(404, "not_found", manage, "DELETE", "/api/v1/mcp/docs", {}, env)
+        self.raises(400, "invalid_request", manage, "DELETE", "/api/v1/mcp/fs", {"x": 1}, env)
         # Linked templates are refused.
         templates.rename(folder / "real.json")
         templates.symlink_to(folder / "real.json")
@@ -205,7 +222,7 @@ class Management(Base):
     def test_log_is_scoped_paged_and_command_opt_in(self):
         log = self.home / "log.jsonl"
         rows = [{"ts": str(i), "agent": "claude" if i % 2 else "codex", "name": "serve-s" if i < 8 else "other",
-                 "event": "PreToolUse", "tool": "Bash", "command": f"echo {i}", "session_id": f"abcdef{i}0"}
+                 "event": "PreToolUse", "tool_name": "Bash", "command": f"echo {i}", "session_id": f"abcdef{i}0"}
                 for i in range(10)]
         log.write_text("".join(json.dumps(r) + "\n" for r in rows) + "not json\n")
         env = dict(self.env, H_AGENT_SERVE_MANAGE="read", H_AGENT_SERVE_SESSION="s", AGENT_CAPTURE_FILE=str(log))
@@ -213,6 +230,7 @@ class Management(Base):
         self.assertEqual([e["ts"] for e in page["entries"]], ["5", "6", "7"])
         self.assertTrue(page["has_more"])
         self.assertNotIn("command", page["entries"][0])
+        self.assertEqual(page["entries"][0]["tool"], "Bash")
         older = manage("GET", "/api/v1/log", {"limit": "3", "before": page["next_cursor"]}, env)[1]
         self.assertEqual([e["ts"] for e in older["entries"]], ["2", "3", "4"])
         self.assertEqual(manage("GET", "/api/v1/log", {"cli": "codex"}, env)[1]["entries"][0]["ts"], "0")
@@ -279,7 +297,8 @@ class Probe(Base):
         self.assertNotIn(b"tok-1", job.stdin_bytes)
         self.assertNotIn("tok-1", " ".join(job.argv))
         for body in ({}, {"url": self.url, "profile": "x"}, {"url": "ftp://x"},
-                     {"url": self.url, "save_profile": {"name": "p"}}, {"url": self.url, "cli": "agy"}):
+                     {"url": self.url, "save_profile": {"name": "p"}}, {"url": self.url, "cli": "agy"},
+                     {"url": self.url, "model": "m1", "save_profile": None}):
             self.raises(400, "invalid_request", manage, "POST", "/api/v1/probe", body, env)
 
     def test_probe_events_and_saving(self):
@@ -314,6 +333,9 @@ class Probe(Base):
         # A saved profile can be checked again by name.
         path.unlink()
         self.profile("lab", {"provider_url": self.url, "model": "m2"})
+        job = manage("POST", "/api/v1/probe", {"profile": "lab", "cli": "codex"},
+                     dict(self.env, H_AGENT_SERVE_MANAGE="probe"))
+        self.assertEqual(json.loads(job.stdin_bytes), {"cli": "codex", "url": self.url, "model": "m2"})
         events = self.launch({"profile": "lab", "cli": "codex"}, dict(self.env, H_AGENT_SERVE_MANAGE="probe"))
         self.assertEqual(events[-1]["result"]["model"], "m2")
 
@@ -390,6 +412,8 @@ class HostRequests(Base):
 
     def test_validation(self):
         for body in ({"action": "shell", "provider": "claude"}, {"action": "tui", "provider": "claude", "argv": []},
+                     {"action": ["tui"], "provider": "claude"}, {"action": {"a": 1}}, [],
+                     {"action": "tui", "provider": ["claude"]},
                      {"action": "native.resume", "provider": "agy", "session_id": "x"},
                      {"action": "account.login", "provider": "codex"},
                      {"action": "tui", "provider": "claude", "profile": "../x"}):
@@ -406,7 +430,7 @@ class HostRequests(Base):
         out = self.cli("--consent", ident, tty_input="y\n")
         self.assertIn(f"in {self.home}", out)
         last = self.finish(proc)
-        self.assertEqual((last["type"], last["result"]["launched"]), ("run.completed", True))
+        self.assertEqual((last["type"], last["result"]["handed_off"]), ("run.completed", True))
         calls = (self.home / "calls").read_text().splitlines()
         self.assertIn("--resume", calls)
         self.assertEqual(calls[calls.index("--resume") + 1], "s-1")
@@ -416,6 +440,7 @@ class HostRequests(Base):
     def test_deny_decline_expiry_and_cancel_never_launch(self):
         proc, ident = self.start({"action": "account.login", "provider": "codex", "account": "work"})
         self.assertIn("Not run", self.cli("--consent", ident, tty_input="n\n"))
+        self.assertIn("Not run", self.cli("--consent", ident, tty_input="\x04"))
         self.assertEqual(self.cli("--deny", ident).returncode, 0)
         self.assertEqual(self.finish(proc)["error"]["code"], "consent_denied")
         proc, ident = self.start({"action": "tui", "provider": "claude"}, consent_seconds=1)
@@ -441,8 +466,9 @@ class ServeCli(Base):
         try:
             os.environ.clear()
             os.environ.update(self.env, H_AGENT_SERVE_MANAGE="mcp,host", H_AGENT_SERVE_HOST_DIR="/tmp",
-                              TELEGRAM_BOT_TOKEN="t")
+                              TELEGRAM_BOT_TOKEN="t", H_AGENT_SERVE_PROBE_ORIGINS="http://10.0.0.5:8000")
             env = cli.service_env("demo", ["read"])
+            self.assertEqual(env["H_AGENT_SERVE_PROBE_ORIGINS"], "http://10.0.0.5:8000")
             self.assertEqual((env["AGENT_NAME"], env["H_AGENT_SERVE_MANAGE"]), ("serve-demo", "read"))
             self.assertNotIn("H_AGENT_SERVE_HOST_DIR", env)
             self.assertNotIn("TELEGRAM_BOT_TOKEN", env)
