@@ -391,12 +391,10 @@ for cli in claude codex grok; do
 done
 # Without jq and with no profile file the defaults still apply.
 mkdir "$tmp/nojq"
-for dir in /usr/local/bin /usr/bin /bin; do
-    for exe in "$dir"/*; do
-        name=${exe##*/}
-        [ "$name" = jq ] || [ -e "$tmp/nojq/$name" ] || ln -s "$exe" "$tmp/nojq/$name"
-    done
+for exe in bash dirname python3; do
+    ln -s "$(command -v "$exe")" "$tmp/nojq/$exe"
 done
+assert_has "$(PATH="$tmp:$tmp/nojq" "$root/h-agent" claude)" 'CLAUDEAI=false'
 output=$(PATH="$tmp:$tmp/nojq" "$root/h-agent" grok)
 assert_has "$output" 'GROKMCP=false,false'
 assert_has "$(PATH="$tmp:$tmp/nojq" "$root/h-agent" codex)" 'ARG=features.apps=false'
