@@ -45,7 +45,7 @@ class Serve(unittest.TestCase):
         env = dict(self.env, **extra)
         proc = subprocess.Popen([LAUNCHER, "serve", *args], env=env, cwd=self.home, text=True,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        self.addCleanup(self.reap, proc)
         lines = []
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
@@ -58,6 +58,14 @@ class Serve(unittest.TestCase):
                 return proc, match.group(1), lines
         proc.kill()
         self.fail("serve did not start: " + "".join(lines) + proc.stderr.read())
+
+    @staticmethod
+    def reap(proc):
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        proc.stdout.close()
+        proc.stderr.close()
 
     def run_serve(self, *args, **extra):
         return subprocess.run([LAUNCHER, "serve", *args], env=dict(self.env, **extra), cwd=self.home,
@@ -168,9 +176,11 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"synthetic 
             result = self.run_serve("--client", "telegram", "demo", **dict(base, **change))
             self.assertEqual(result.returncode, 2, (change, result.stderr))
             self.assertNotIn("http://127.0.0.1", result.stderr, change)
-        env = dict(base)
-        self.env.pop("H_AGENT_UI_PATH")
-        result = self.run_serve("--client", "telegram", "demo", **env)
+        # A disposable h_ui without the client shadows any installed one.
+        empty = Path(self.home) / "empty-ui" / "h_ui"
+        empty.mkdir(parents=True)
+        (empty / "__init__.py").write_text("")
+        result = self.run_serve("--client", "telegram", "demo", H_AGENT_UI_PATH=str(empty.parent), **base)
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("h_ui.surfaces.telegram_fixed", result.stderr)
 

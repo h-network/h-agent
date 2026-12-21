@@ -386,12 +386,44 @@ loaded from the interpreter's own packages or from the h-ui checkout named by
 `H_AGENT_UI_PATH`, never from the working directory or `PYTHONPATH`. If the
 client exits, the service stops too.
 
-An offline demo with synthetic values and a local Telegram stub:
+The client is h-ui's `h_ui.surfaces.telegram_fixed` and needs Python 3.10
+or newer; see h-ui's `docs/TELEGRAM-FIXED.md`. It polls Telegram outbound,
+so a real bot needs its real token and network access:
 
 ```sh
-H_AGENT_UI_PATH=/opt/h-ui TELEGRAM_BOT_TOKEN=synthetic \
-  TELEGRAM_ALLOWED_CHAT_IDS=42 TELEGRAM_API_BASE=http://127.0.0.1:9000 \
-  h-agent serve --client telegram demo
+H_AGENT_UI_PATH=/path/to/h-ui TELEGRAM_BOT_TOKEN=<bot_id>:<secret> \
+  TELEGRAM_ALLOWED_CHAT_IDS=<your chat id> h-agent serve --client telegram ospf
+```
+
+To try it with no Telegram traffic, first start a local Bot API stub of
+your own on a loopback port, then point the client at it with a dummy token
+of the same shape:
+
+```sh
+H_AGENT_UI_PATH=/path/to/h-ui TELEGRAM_BOT_TOKEN=424242:OFFLINE_DEMO_TOKEN_NOT_REAL \
+  TELEGRAM_ALLOWED_CHAT_IDS=1001 TELEGRAM_API_BASE=http://127.0.0.1:<stub port> \
+  h-agent serve --client telegram ospf
+```
+
+h-ui also ships a self-contained offline rendering preview. It runs its own
+Bot API recorder and a scripted backend, not `h-agent serve` or any agent:
+
+```sh
+cd /path/to/h-ui && python3 -s tools/demo_telegram_fixed.py
+```
+
+Without a client, any loopback HTTP client can use the API. With the
+temporary token, this submits a prompt and follows its events while the
+token stays out of every process's arguments:
+
+```sh
+token_file=/tmp/h-agent-serve-....token   # path printed by h-agent serve
+url=http://127.0.0.1:<port>                # also printed
+auth() { printf 'header = "Authorization: Bearer %s"\n' "$(cat "$token_file")"; }
+run=$(auth | curl -fsS -K - -H 'Content-Type: application/json' \
+    --data '{"prompt":"Say hello."}' "$url/api/v1/runs" |
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["run_id"])')
+auth | curl -fsS -N -K - "$url/api/v1/runs/$run/events"
 ```
 
 The pinned snapshot in [Install](#install) predates `serve`; use a checkout
