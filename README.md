@@ -624,13 +624,13 @@ at launch without a separate status check.
 | --- | --- | --- | --- |
 | Claude Code | `CLAUDE_CONFIG_DIR` | `claude auth login` | `claude auth status` |
 | Codex | `CODEX_HOME` | `codex login` | `codex login status` |
-| Grok | `GROK_HOME` | `grok login` | Nonempty `auth.json` only |
+| Grok | `GROK_HOME` | `grok login` | Local `auth.json` file check |
 | agy | Default only | `agy login` | `agy login --status` |
 
 `h-agent account status <cli> NAME` passes through native output and exit
 status, which can reveal the signed-in identity. Grok has no native status
-command. Its file check exits 0 for a nonempty file and 1 otherwise.
-Only Grok can verify the login at launch.
+command. For Grok, h-agent exits 0 only when `auth.json` is a nonempty
+regular file. It rejects symlinks. Only Grok can verify the login at launch.
 
 **Selection lasts for the launched process and its children.** Your shell
 and `HOME` stay unchanged. `run --account NAME` overrides `AGENT_ACCOUNT`

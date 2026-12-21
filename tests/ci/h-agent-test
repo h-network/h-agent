@@ -519,6 +519,13 @@ unset OPENAI_API_KEY ANTHROPIC_API_KEY CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_V
 # Named accounts: a private directory per CLI, selected per launch, mapped
 # only to that CLI's root variable. "default" is the CLI's own login.
 export XDG_CONFIG_HOME="$tmp/xdg"
+expect_status() {
+    local want=$1 status=0
+    shift
+    env "$@" >"$tmp/acct.out" 2>&1 || status=$?
+    [ "$status" = "$want" ] || fail "status $status, wanted $want: $*"
+    ! grep -q '^ARG=' "$tmp/acct.out" || fail "launched the CLI: $*"
+}
 work=$("$root/h-agent" account prepare codex work)
 { [ "$work" = "$tmp/xdg/h-agent/accounts/codex/work" ] && [ -d "$work" ]; } || fail 'account prepare'
 assert_has "$(AGENT_ACCOUNT=work "$root/h-agent" codex hi)" "ROOT=$work"
@@ -539,16 +546,22 @@ assert_has_sub "$("$root/h-agent" account status codex work | tr '\n' ' ')" "ROO
 assert_has_sub "$("$root/h-agent" account login agy default | tr '\n' ' ')" 'ROOT= ARG=login '
 grok_dir=$("$root/h-agent" account prepare grok solo)
 if "$root/h-agent" account status grok solo >/dev/null 2>&1; then fail 'grok status without a sign-in file'; fi
+for fake in dir link empty; do
+    case "$fake" in
+        dir) mkdir "$grok_dir/auth.json" ;;
+        link) echo '{}' >"$tmp/elsewhere.json"; ln -s "$tmp/elsewhere.json" "$grok_dir/auth.json" ;;
+        empty) : >"$grok_dir/auth.json" ;;
+    esac
+    expect_status 1 "$root/h-agent" account status grok solo
+    rm -rf "$grok_dir/auth.json"
+done
 echo '{}' >"$grok_dir/auth.json"
 "$root/h-agent" account status grok solo | grep -q 'sign-in file is present' || fail 'grok status'
+for override in GROK_MODELS_BASE_URL=http://lab:1/v1 GROK_MODELS_LIST_URL=http://lab:1/models XAI_API_KEY=synthetic; do
+    expect_status 3 AGENT_ACCOUNT=solo "$override" "$root/h-agent" grok hi
+    expect_status 3 "$override" "$root/h-agent" account status grok solo
+done
 # Unknown, invalid and conflicting selections stop before the CLI runs.
-expect_status() {
-    local want=$1 status=0
-    shift
-    env "$@" >"$tmp/acct.out" 2>&1 || status=$?
-    [ "$status" = "$want" ] || fail "status $status, wanted $want: $*"
-    ! grep -q '^ARG=' "$tmp/acct.out" || fail "launched the CLI: $*"
-}
 expect_status 3 AGENT_ACCOUNT=missing "$root/h-agent" codex hi
 grep -q 'account prepare codex missing' "$tmp/acct.out" || fail 'missing account hint'
 expect_status 2 AGENT_ACCOUNT=../x "$root/h-agent" codex hi
@@ -561,6 +574,13 @@ mkdir -p "$XDG_CONFIG_HOME/h-agent/profiles"
 echo '{"provider_url":"http://lab:8000","model":"qwen"}' >"$XDG_CONFIG_HOME/h-agent/profiles/local.json"
 expect_status 3 AGENT_ACCOUNT=work AGENT_LAUNCH_PROFILE=local "$root/h-agent" codex hi
 expect_status 3 "$root/h-agent" account status codex missing
+# Login refuses conflicts before it creates anything.
+expect_status 3 OPENAI_API_KEY=synthetic "$root/h-agent" account login codex never
+expect_status 3 CODEX_HOME=/elsewhere "$root/h-agent" account login codex never
+[ ! -e "$XDG_CONFIG_HOME/h-agent/accounts/codex/never" ] || fail 'a refused login created an account'
+# An explicit empty name is an error, not a silent switch to the default.
+expect_status 2 AGENT_ACCOUNT=work "$root/h-agent" run codex --account '' hi
+expect_status 2 AGENT_ACCOUNT=work "$root/h-agent" run codex --account= hi
 expect_status 2 "$root/h-agent" account prepare agy work
 for args in '' 'prepare codex' 'status codex a b' 'remove codex a' 'login nope a'; do
     # shellcheck disable=SC2086
