@@ -254,6 +254,26 @@ echo '{"type":"turn.completed"}'
         self.assertFalse((self.transcript.parent / "x.jsonl").exists())
         self.request(SESSIONS + "/%2E%2E/history", status=400)
 
+    def test_pending_host_action_shares_job_slot_and_cancels(self):
+        folder = self.home / "requests"
+        folder.mkdir(mode=0o700)
+        self.server.child_env.update(H_AGENT_SERVE_MANAGE="host", H_AGENT_SERVE_HOST_DIR=str(folder))
+        job = self.request("/api/v1/host-requests", {"action": "tui", "provider": "claude"}, 202)
+        path = RUNS + "/" + job["run_id"]
+        stream = self.request(path + "/events?after=1", live=True)
+        self.assertEqual(stream.readline(), b"id: 2\n")
+        pending = json.loads(stream.readline()[6:])
+        self.assertEqual(pending["state"], "pending_consent")
+        self.assertEqual(pending["provider"], "h-agent")
+        stream.close()
+        self.request(RUNS, {"prompt": "busy"}, 409)
+        self.request(path + "/cancel", "", 202)
+        terminal = self.request(path + "/events")[-1]
+        self.assertEqual(terminal["type"], "run.cancelled")
+        self.assertEqual(self.request(path)["result"], terminal)
+        self.assertEqual(list(folder.iterdir()), [])
+        self.assertFalse((self.home / "input").exists())
+
     def test_locked_session_timeout(self):
         # Each level private, whatever the umask, as the session store requires.
         self.transcript.parent.parent.mkdir(mode=0o700)
