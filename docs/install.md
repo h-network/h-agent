@@ -4,21 +4,21 @@
 
 ## Install
 
-From a trusted working directory, install the `develop` version in `~/.local/bin`.
+From a trusted working directory, install the `main` release in `~/.local/bin`.
 Use Bash 4+, curl and Python 3.8+. Telegram needs Python 3.10+ and h-ui.
 Install jq for launch profiles, provider probes and the MCP registry.
 
 ```bash
-installer=$(curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/develop/install.sh) &&
-  H_AGENT_VERSION=develop bash -c "$installer"
+installer=$(curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/main/install.sh) &&
+  H_AGENT_VERSION=main bash -c "$installer"
 export PATH="$HOME/.local/bin:$PATH"
 h-agent --help
 ```
 
 The URL selects the installer. `H_AGENT_VERSION` selects the files it downloads.
-For the older release, use the [instructions on main](https://github.com/h-network/h-agent/blob/main/README.md#install).
+To try unreleased changes, follow the [instructions on develop](https://github.com/h-network/h-agent/blob/develop/README.md#install).
 To keep your own CLIs and require Telegram support, use
-`H_AGENT_INSTALL_CLIS=0 H_AGENT_INSTALL_UI=1 H_AGENT_VERSION=develop bash -c "$installer"`
+`H_AGENT_INSTALL_CLIS=0 H_AGENT_INSTALL_UI=1 H_AGENT_VERSION=main bash -c "$installer"`
 after downloading the script.
 
 ### Pin a snapshot
@@ -41,7 +41,7 @@ containing them and follow the [Telegram guide](serve.md#telegram-setup).
 
 ## Vendor CLIs
 
-The development installer includes Claude Code `2.1.311`, Codex CLI `0.166.0`,
+The installer includes Claude Code `2.1.311`, Codex CLI `0.166.0`,
 Grok Build `1.0.112` and the latest agy available from its official installer.
 Claude Code, Codex CLI and Grok Build are
 left untouched when the exact versions are already installed. Installation does
@@ -89,8 +89,8 @@ Choose a different h-agent prefix or stage a package by setting the same
 variables supported by the Makefile:
 
 ```sh
-installer=$(curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/develop/install.sh) &&
-  PREFIX=/opt/h-agent DESTDIR=/tmp/package-root H_AGENT_VERSION=develop bash -c "$installer"
+installer=$(curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/main/install.sh) &&
+  PREFIX=/opt/h-agent DESTDIR=/tmp/package-root H_AGENT_VERSION=main bash -c "$installer"
 ```
 
 `H_AGENT_VERSION` and `H_AGENT_REPOSITORY` select the Git ref and repository
