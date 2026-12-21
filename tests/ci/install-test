@@ -9,11 +9,12 @@ trap 'rm -rf "$tmp"' EXIT
 # Use real downloads from the checkout. Even the failure test cannot access HTTPS.
 command -v curl >/dev/null
 echo 'proto = "=file"' >"$tmp/.curlrc"
+installer=./install.sh
 install_local() {
     local home=$1
     shift
     env -i PATH="$PATH" HOME="$home" CURL_HOME="$tmp" H_AGENT_INSTALL_CLIS=0 \
-        H_AGENT_INSTALL_URL="file://${root// /%20}/h-app/h-agent" "$@" ./install.sh
+        H_AGENT_INSTALL_URL="file://${root// /%20}/h-app/h-agent" "$@" "$installer"
 }
 
 check_install() {
@@ -23,7 +24,8 @@ check_install() {
         cmp "h-app/$file" "$1/$file"
     done
     for file in h_agent_run.py h_agent_adapters.py h_agent_context.py h_agent_account.py \
-        h_agent_serve.py h_agent_serve_cli.py; do
+        h_agent_client.py h_agent_setup.py \
+        h_agent_serve.py h_agent_serve_cli.py h_agent_serve_options.py h_agent_manage.py; do
         test "$(stat -c %a "$1/$file")" = 644
         cmp "h-app/$file" "$1/$file"
     done
@@ -185,6 +187,46 @@ check_install "$tmp/prefix/bin"
 install_local "$tmp/stage-home" PREFIX=/opt/h-agent DESTDIR="$tmp/stage" H_AGENT_INSTALL_CLIS=1 >/dev/null
 check_install "$tmp/stage/opt/h-agent/bin"
 rmdir "$tmp/no-seed" "$tmp/stage-home"
+test ! -e "$tmp/stage/opt/h-agent/lib"
+test ! -e "$tmp/prefix/lib"
+
+# A tiny package and its own known digest exercise the pinned archive path
+# offline. The unmodified production installer must reject this fixture.
+ui=$tmp/ui
+pin=$(sed -nE 's/^UI_REVISION = "([a-f0-9]{40})"$/\1/p' h-app/h_agent_serve_cli.py)
+test -n "$pin"
+package=$ui/tree/h-ui-$pin/h_ui
+mkdir -p "$package/surfaces/telegram"
+touch "$package/__init__.py" "$package/surfaces/__init__.py"
+echo pass >"$package/surfaces/telegram/__init__.py"
+echo 'never copy project files' >"$ui/tree/h-ui-$pin/README.md"
+tar -czf "$ui/source.tar.gz" -C "$ui/tree" "h-ui-$pin"
+ui_stage() {
+    install_local "$ui/home" DESTDIR="$ui/stage" PREFIX='/usr/local' \
+        H_AGENT_UI_ARCHIVE="$ui/source.tar.gz" "$@"
+}
+if ui_stage >"$tmp/log" 2>&1; then exit 1; fi
+grep -q 'does not match the pinned revision' "$tmp/log"
+test ! -e "$ui/stage"
+ui_stage H_AGENT_INSTALL_UI=0 >/dev/null
+test ! -e "$ui/stage/usr/local/lib"
+sed -E 's/^expected = "[a-f0-9]{64}"$/expected = "7612925f12ab9412f07ed04dbc2b76c5b442f52f0f103f1cce84ff890d6c0d70"/' \
+    ./install.sh >"$ui/test-installer.sh"
+chmod +x "$ui/test-installer.sh"
+installer=$ui/test-installer.sh ui_stage H_AGENT_INSTALL_UI=1 >/dev/null
+where=$ui/stage/usr/local/lib/h-agent/h-ui/$pin
+diff -r "$package" "$where/h_ui"
+test "$(ls -A "$where")" = h_ui
+test ! -e "$ui/home"
+installer=$ui/test-installer.sh ui_stage >/dev/null
+ln -s /dev/null "$package/extra"
+tar -czf "$ui/source.tar.gz" -C "$ui/tree" "h-ui-$pin"
+if installer=$ui/test-installer.sh ui_stage >"$tmp/log" 2>&1; then exit 1; fi
+grep -q 'unsafe h-ui archive entry' "$tmp/log"
+rm "$package/extra"
+head -c 100 "$ui/source.tar.gz" >"$ui/partial"
+if installer=$ui/test-installer.sh ui_stage H_AGENT_UI_ARCHIVE="$ui/partial" >/dev/null 2>&1; then exit 1; fi
+diff -r "$package" "$where/h_ui"
 
 if install_local "$tmp/relative" PREFIX=relative >/dev/null 2>&1; then
     echo 'relative PREFIX was accepted' >&2

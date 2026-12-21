@@ -24,7 +24,9 @@ usage: h-agent [claude|agy|codex|grok] [args...]
        h-agent probeProvider [--cli claude|codex|grok] <url> [model-id] [--save-profile NAME]
        h-agent --log [agent-name]
        h-agent session list [--json] | forget [--] NAME
-       h-agent serve [--port N] [--client telegram] SESSION
+       h-agent setup telegram [NAME]
+       h-agent serve [--port N] [--client telegram[:NAME]] [--manage GROUPS] SESSION
+       h-agent serve --requests | --consent ID | --deny ID
        h-agent account prepare|login|status <claude|codex|grok|agy> NAME
 
   claude   --dangerously-skip-permissions, tools limited to
@@ -57,11 +59,19 @@ usage: h-agent [claude|agy|codex|grok] [args...]
            per launch with AGENT_ACCOUNT=NAME or 'h-agent run --account NAME'.
            "default" is h-agent's private login used when none is chosen;
            agy keeps only its own
+  setup    pair a Telegram bot with one private chat and save the connection
+           under h-agent/clients/telegram/NAME.json (NAME defaults to default)
   serve    answer prompts for one local session over an API on 127.0.0.1
            only (bearer token: H_AGENT_SERVE_TOKEN, else a private temp
-           file whose path is printed). --client telegram also starts the
-           h-ui Telegram client for one chat (TELEGRAM_BOT_TOKEN,
-           TELEGRAM_ALLOWED_CHAT_IDS); both stop together
+           file whose path is printed). --client telegram:NAME starts h-ui
+           with a saved bot. --client telegram uses TELEGRAM_BOT_TOKEN and
+           TELEGRAM_ALLOWED_CHAT_IDS if supplied, else the saved default.
+           The server and client stop together. --manage enables
+           operator-approved API actions: read, log, accounts, probe, mcp,
+           host (comma-separated; none by default). With host, a client can
+           ask for a sign-in, TUI, fork or resume. It is only handed to a local
+           terminal by 'h-agent serve --consent ID' run there (--requests
+           lists, --deny refuses); serve neither tracks nor stops it
   session  list the local conversations kept by 'h-agent run --session NAME'
            (one name per line, or a JSON array), or forget one; native CLI
            sessions are not touched
@@ -844,6 +854,17 @@ if [ "${1:-}" = account ]; then
     exit $?
 fi
 
+if [ "${1:-}" = setup ]; then
+    shift
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "error: python3 is required for h-agent setup" >&2
+        exit 127
+    fi
+    setup_dir=${BASH_SOURCE[0]%/*}
+    [ "$setup_dir" != "${BASH_SOURCE[0]}" ] || setup_dir=.
+    exec python3 -I -B "$setup_dir/h_agent_setup.py" "$@"
+fi
+
 if [ "${1:-}" = serve ]; then
     # One session over a loopback API; no profile, MCP or CLI is resolved here.
     shift
@@ -853,7 +874,7 @@ if [ "${1:-}" = serve ]; then
     fi
     serve_dir=${BASH_SOURCE[0]%/*}
     [ "$serve_dir" != "${BASH_SOURCE[0]}" ] || serve_dir=.
-    exec python3 -I "$serve_dir/h_agent_serve_cli.py" serve "$@"
+    exec python3 -I -B "$serve_dir/h_agent_serve_cli.py" serve "$@"
 fi
 
 if [ "${1:-}" = session ]; then

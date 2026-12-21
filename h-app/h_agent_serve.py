@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-"""Loopback HTTP facade for a single h-agent run --session conversation."""
+"""Loopback HTTP facade for one agent and its scoped conversations."""
 
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -10,12 +10,23 @@ import re
 import subprocess
 import threading
 import time
+from urllib.parse import parse_qsl, unquote
 
-from h_agent_context import _validate_name
+from h_agent_context import ServedSessions, _external, _validate_name
+from h_agent_serve_options import Launch, RequestError, capabilities, manage, selectors
 
 
-START_TIMEOUT = 10
-MAX_BODY = 64 * 1024
+START_TIMEOUT = 8
+MAX_BODY = 128 * 1024
+MAX_PROMPT = 64 * 1024
+HISTORY = {
+    "turns": {"default": 3, "max": 64},
+    "budget_bytes": {"default": 30720, "max": 1048576},
+    "age_seconds": {"default": None, "max": 999999999 * 86400},
+}
+SELECTORS = {"provider", "model", "effort", "profile", "account"}
+LIMIT_FLAGS = {"history_turns": "--history-turns", "history_budget_bytes": "--history-bytes",
+               "history_age": "--history-age"}
 MAX_RUNS = 4
 MAX_EVENTS = 512
 MAX_REPLAY = 4 * 1024 * 1024
@@ -23,17 +34,18 @@ LAUNCHER = str(Path(__file__).resolve().with_name("h-agent"))
 
 
 class Run:
-    def __init__(self, server, prompt):
+    def __init__(self, server, launch, provider):
+        self.provider = provider
         self.server = server
         self.run_id = self.result = None
         self.events = deque()
         self.size = 0
         self.sequence = 0
-        self.worker = threading.Thread(target=self.read, args=(prompt,))
+        self.worker = threading.Thread(target=self.read, args=(launch.stdin_bytes,))
         self.process = subprocess.Popen(
-            [LAUNCHER, "run", server.provider, "--session", server.session, "--stream", "-"],
+            launch.argv,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            env=server.child_env, start_new_session=True)
+            env=launch.env, start_new_session=True)
 
     def publish(self, event):
         # Called with the server condition held. Never wait for subscribers.
@@ -54,12 +66,17 @@ class Run:
                 pipe.write(prompt)
             for line in self.process.stdout:
                 event = json.loads(line)
-                if (event["sequence"] != self.sequence + 1 or event["provider"] != server.provider
+                if (event["sequence"] != self.sequence + 1
+                        or (self.provider and event["provider"] != self.provider)
                         or (self.run_id and event["run_id"] != self.run_id)):
                     raise ValueError
                 with server.changed:
                     if not self.run_id:
-                        if event["type"] != "run.started":
+                        if (event["type"] != "run.started" or not re.fullmatch("[0-9a-f]{32}", event["run_id"])
+                                or event["run_id"] in server.runs):
+                            raise ValueError
+                        self.provider = event["provider"]
+                        if not self.provider:
                             raise ValueError
                         self.run_id = event["run_id"]
                         server.runs[self.run_id] = self
@@ -77,7 +94,7 @@ class Run:
             with server.changed:
                 if self.run_id:
                     self.result = terminal or {
-                        "run_id": self.run_id, "provider": server.provider,
+                        "run_id": self.run_id, "provider": self.provider,
                         "sequence": self.sequence + 1, "type": "run.failed", "status": "failed",
                         "duration_ms": int((time.monotonic() - started) * 1000),
                         "error": {"code": "runner_failed", "message": "The runner stopped unexpectedly."}}
@@ -105,22 +122,23 @@ class Server(ThreadingHTTPServer):
         self.authorization = "Bearer " + token
         self.child_env = child_env.copy()
         for key in ("H_AGENT_SERVE_TOKEN", "BACKEND_URL", "BACKEND_TOKEN", "TELEGRAM_BOT_TOKEN",
-                    "TELEGRAM_ALLOWED_CHAT_IDS", "TELEGRAM_API_BASE"):
+                    "TELEGRAM_ALLOWED_CHAT_IDS", "TELEGRAM_API_BASE", "_H_AGENT_SESSION_SCOPE"):
             self.child_env.pop(key, None)
+        self.sessions = ServedSessions(self.child_env.get("HOME"), session)
         self.changed = threading.Condition()
         self.runs = {}
         self.active = None
         self.closing = False
         super().__init__(("127.0.0.1", port), Handler)
 
-    def start(self, prompt):
+    def start(self, launch, provider=None):
         with self.changed:
             if self.closing:
                 return 503, "stopping"
             if self.active:
                 return 409, "busy"
             try:
-                run = Run(self, prompt)
+                run = Run(self, launch, provider)
             except OSError:
                 return 503, "runner_unavailable"
             self.active = run
@@ -155,6 +173,88 @@ def unique_object(pairs):
     return dict(pairs)
 
 
+def prompt_run(server, data):
+    if data.keys() - SELECTORS - LIMIT_FLAGS.keys() - {"prompt", "conversation_id", "store", "history"}:
+        raise ValueError
+    prompt = data.get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip() or "\0" in prompt:
+        raise RequestError(400, "invalid_prompt")
+    stdin = prompt.encode()
+    if len(stdin) > MAX_PROMPT:
+        raise RequestError(413, "prompt_too_large")
+
+    external = "history" in data
+    store = data.get("store", not external)
+    if type(store) is not bool or (external and store) or (not store and "conversation_id" in data):
+        raise ValueError
+    args = []
+    for key, flag in LIMIT_FLAGS.items():
+        if key not in data:
+            continue
+        value = data[key]
+        if not (external or store):
+            raise ValueError
+        if key == "history_age":
+            if not ((type(value) is int and value == 0) or
+                    (isinstance(value, str) and re.fullmatch(r"0|[1-9][0-9]{0,8}[smhd]", value))):
+                raise ValueError
+        elif type(value) is not int or not 0 <= value <= HISTORY[key[len("history_"):]]["max"]:
+            raise ValueError
+        args.extend([flag, str(value)])
+
+    scope = None
+    if external:
+        stdin = json.dumps({"prompt": prompt, "history": data["history"]}, ensure_ascii=False).encode()
+        _external(stdin, data.get("history_age", 0) not in (0, "0"))
+        args.extend(["--input-format", "json"])
+    elif store:
+        name = data.get("conversation_id", server.session)
+        scope = server.sessions.scope(name)
+        args.extend(["--session", name])
+
+    selected = {k: data[k] for k in SELECTORS if k in data}
+    provider, extra, env = selectors(selected, server.child_env.copy())
+    env = {k: v for k, v in env.items() if not k.startswith("H_AGENT_SERVE_")}
+    if scope:
+        env["_H_AGENT_SESSION_SCOPE"] = scope
+    argv = [LAUNCHER, "run", provider, *extra, *args, "--stream", "-"]
+    return server.start(Launch(argv, env, stdin), provider)
+
+
+def session_request(store, method, match, data):
+    name, action = match.groups()
+    if name is None and method == "GET":
+        if data:
+            raise ValueError
+        return 200, {"sessions": store.names()}
+    if not name:
+        raise RequestError(404, "not_found")
+    name = unquote(name, errors="strict")
+    _validate_name(name)
+    if method == "GET" and action == "history":
+        limit = data.get("limit", "20")
+        if data.keys() - {"limit", "before"} or not re.fullmatch("[1-9][0-9]?|100", limit):
+            raise ValueError
+        try:
+            return 200, store.history(name, int(limit), data.get("before"))
+        except ValueError:
+            raise RequestError(400, "invalid_cursor") from None
+        except OverflowError:
+            raise RequestError(413, "exchange_too_large") from None
+    if method == "DELETE" and not action:
+        if data:
+            raise ValueError
+        store.forget(name)
+        return 200, {"forgotten": name}
+    if method == "POST" and action in ("rename", "fork"):
+        if data.keys() != {"conversation_id"}:
+            raise ValueError
+        target = data["conversation_id"]
+        store.transfer(name, target, copy=action == "fork")
+        return 200, {"conversation_id": target}
+    raise RequestError(404, "not_found")
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 15
 
@@ -164,7 +264,7 @@ class Handler(BaseHTTPRequestHandler):
     def reply(self, status, value):
         if isinstance(value, str):
             value = {"error": {"code": value}}
-        body = json.dumps(value).encode()
+        body = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -200,72 +300,109 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.wfile.write(b"id: %d\ndata: %s\n\n" % (after, line))
 
+    def parameters(self, path, query):
+        if self.command == "GET":
+            try:
+                return unique_object(parse_qsl(query, strict_parsing=True, keep_blank_values=True,
+                                               max_num_fields=16, errors="strict"))
+            except ValueError:
+                raise RequestError(400, "invalid_query") from None
+        if query:
+            raise RequestError(400, "invalid_query")
+        sizes = self.headers.get_all("Content-Length", ["0"])
+        if ("Transfer-Encoding" in self.headers or len(sizes) != 1
+                or not re.fullmatch("[0-9]+", sizes[0])):
+            raise RequestError(400, "invalid_body")
+        if len(sizes[0]) > 10 or int(sizes[0]) > MAX_BODY:
+            raise RequestError(413, "body_too_large")
+        size = int(sizes[0])
+        if not size and path != "/api/v1/runs":
+            return {}
+        if re.fullmatch(r"/api/v1/runs/[0-9a-f]{32}/cancel", path):
+            raise RequestError(400, "invalid_body")
+        if self.headers.get_content_type() != "application/json":
+            raise RequestError(415, "expected_json")
+        body = self.rfile.read(size)
+        data = json.loads(body.decode(), object_pairs_hook=unique_object)
+        if len(body) != size or not isinstance(data, dict):
+            raise ValueError
+        # Reject lone surrogate escapes and non-JSON numbers before dispatch.
+        json.dumps(data, ensure_ascii=False, allow_nan=False).encode()
+        return data
+
+    def job(self, match, data):
+        run_id, action = match.groups()
+        get = self.command == "GET"
+        if get and action == "/events":
+            after = data.get("after", self.headers.get("Last-Event-ID", "0"))
+            if data.keys() - {"after"} or not re.fullmatch("[0-9]{1,18}", after):
+                raise RequestError(400, "invalid_query")
+        elif data:
+            raise RequestError(400, "invalid_query" if get else "invalid_body")
+        with self.server.changed:
+            run = self.server.runs.get(run_id)
+            if not run:
+                return 404, "not_found"
+            if get and not action:
+                return 200, run.snapshot()
+            if self.command == "POST" and action == "/cancel":
+                if run.result:
+                    return 409, "finished"
+                run.process.terminate()
+                return 202, run.snapshot()
+            if not get or action != "/events":
+                return 404, "not_found"
+        return self.events(run, int(after))
+
     def dispatch(self):
         server = self.server
-        get = self.command == "GET"
-        if get and self.path == "/healthz":
-            return self.reply(200, {"ok": True})
+        if self.command == "GET" and self.path == "/healthz":
+            return 200, {"ok": True}
         auth = self.headers.get_all("Authorization", [])
         if len(auth) != 1 or not auth[0].isascii() or not hmac.compare_digest(auth[0], server.authorization):
-            return self.reply(401, "unauthorized")
-        if self.command not in ("GET", "POST"):
-            return self.reply(405, "method_not_allowed")
-        if get and self.path == "/api/v1/capabilities":
-            return self.reply(200, {"session": server.session, "provider": server.provider})
-        if not get:
-            sizes = self.headers.get_all("Content-Length", ["0"])
-            if ("Transfer-Encoding" in self.headers or len(sizes) != 1
-                    or not re.fullmatch("[0-9]+", sizes[0])):
-                return self.reply(400, "invalid_body")
-            if len(sizes[0]) > 10 or int(sizes[0]) > MAX_BODY:
-                return self.reply(413, "body_too_large")
-            size = int(sizes[0])
-            if self.path == "/api/v1/runs":
-                if self.headers.get_content_type() != "application/json":
-                    return self.reply(415, "expected_json")
-                body = self.rfile.read(size)
-                try:
-                    data = json.loads(body.decode(), object_pairs_hook=unique_object)
-                    if (len(body) != size or not isinstance(data, dict) or set(data) != {"prompt"}
-                            or not isinstance(data["prompt"], str) or not data["prompt"].strip()
-                            or "\0" in data["prompt"]):
-                        raise ValueError
-                    prompt = data["prompt"].encode()
-                except (ValueError, RecursionError):
-                    return self.reply(400, "invalid_prompt")
-                return self.reply(*server.start(prompt))
-            if size:
-                return self.reply(400, "invalid_body")
-        path, sep, query = self.path.partition("?")
+            return 401, "unauthorized"
+        if self.command not in ("GET", "POST", "DELETE"):
+            return 405, "method_not_allowed"
+        path, _, query = self.path.partition("?")
+        data = self.parameters(path, query)
+        if self.command == "GET" and path == "/api/v1/capabilities":
+            if data:
+                raise ValueError
+            return 200, {**capabilities(server.child_env.copy()), "session": server.session,
+                         "provider": server.provider, "limits": {
+                             "prompt_bytes": MAX_PROMPT, "body_bytes": MAX_BODY, "history": HISTORY}}
+        if self.command == "POST" and path == "/api/v1/runs":
+            return prompt_run(server, data)
         match = re.fullmatch(r"/api/v1/runs/([0-9a-f]{32})(/cancel|/events)?", path)
-        if not match:
-            return self.reply(404, "not_found")
-        run_id, action = match.groups()
-        if sep and (action != "/events" or not re.fullmatch("after=[0-9]{1,18}", query)):
-            return self.reply(400, "invalid_query")
-        with server.changed:
-            run = server.runs.get(run_id)
-            if not run:
-                reply = 404, "not_found"
-            elif get and not action:
-                reply = 200, run.snapshot()
-            elif not get and action == "/cancel":
-                if run.result:
-                    reply = 409, "finished"
-                else:
-                    run.process.terminate()
-                    reply = 202, run.snapshot()
-            elif get and action == "/events":
-                reply = None
-            else:
-                reply = 404, "not_found"
-        if reply:
-            return self.reply(*reply)
-        return self.events(run, int(query[6:] or 0))
+        if match:
+            return self.job(match, data)
+        match = re.fullmatch(r"/api/v1/sessions(?:/([^/]+)(?:/(history|rename|fork))?)?", path)
+        if match:
+            try:
+                return session_request(server.sessions, self.command, match, data)
+            except BlockingIOError:
+                return 409, "busy"
+            except FileExistsError:
+                return 409, "session_exists"
+            except FileNotFoundError:
+                return 404, "not_found"
+            except OSError:
+                return 503, "history_unavailable"
+        action = manage(self.command, path, data, server.child_env.copy())
+        if isinstance(action, Launch):
+            return server.start(action)
+        return action or (404, "not_found")
 
     def do_GET(self):
         try:
-            self.dispatch()
+            try:
+                result = self.dispatch()
+            except RequestError as exc:
+                result = exc.status, exc.code
+            except (ValueError, RecursionError):
+                result = 400, "invalid_request"
+            if result is not None:  # SSE writes its own headers and frames.
+                self.reply(*result)
         except (ConnectionError, TimeoutError):
             pass
 

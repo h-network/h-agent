@@ -10,7 +10,7 @@ import stat
 import sys
 
 
-def check_directory(path, config, info):
+def check_directory(path, config, info, kind="account"):
     label = shlex.quote(str(path))
     if stat.S_ISLNK(info.st_mode):
         raise PermissionError(f"refusing symlink {label}")
@@ -24,20 +24,29 @@ def check_directory(path, config, info):
         if info.st_mode & 0o022:
             raise PermissionError(f"{label} allows group or other writes. Review before running chmod go-w {label}")
     elif stat.S_IMODE(info.st_mode) != 0o700:
-        raise PermissionError(f"account directory {label} requires mode 0700")
+        raise PermissionError(f"{kind} directory {label} requires mode 0700")
 
 
-@contextmanager
-def account_dir(cli, name, action):
+def account_dir(cli, name, action, *, config=None):
     """Keep the checked directory open for installer writes."""
     if (cli not in ("claude", "codex", "grok") or ".." in name
             or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,254}", name)):
         raise ValueError("invalid CLI or account name")
-    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    if not config.is_absolute() or ".." in config.parts or re.search(r"[\x00-\x1f\x7f]", str(config)):
-        raise ValueError("invalid account configuration path")
+    return private_config_dir(action, "accounts", cli, name, config=config)
 
-    target = config / "h-agent" / "accounts" / cli / name
+
+@contextmanager
+def private_config_dir(action, *parts, config=None):
+    """Open a private directory below h-agent, keeping each lookup relative to its checked parent."""
+    if not parts or any(part in ("", ".", "..") or "/" in part for part in parts):
+        raise ValueError("invalid configuration directory")
+    kind = "account" if parts[0] == "accounts" else "client"
+    if config is None:
+        config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    if not config.is_absolute() or ".." in config.parts or re.search(r"[\x00-\x1f\x7f]", str(config)):
+        raise ValueError(f"invalid {kind} configuration path")
+
+    target = config.joinpath("h-agent", *parts)
     if action == "path":
         yield target, None
         return
@@ -57,11 +66,11 @@ def account_dir(cli, name, action):
                 raise
             except OSError:
                 # Diagnose a refused component without following it.
-                check_directory(current, config, os.stat(part, dir_fd=fd, follow_symlinks=False))
+                check_directory(current, config, os.stat(part, dir_fd=fd, follow_symlinks=False), kind)
                 raise PermissionError(f"cannot open directory {current}") from None
             os.close(fd)
             fd = child
-            check_directory(current, config, os.fstat(fd))
+            check_directory(current, config, os.fstat(fd), kind)
         yield target, fd
     finally:
         os.close(fd)

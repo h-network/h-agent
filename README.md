@@ -34,7 +34,7 @@ Install for the current user with one command:
 curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/main/install.sh | bash
 ```
 
-To pin the installer and all ten h-agent files to one commit, use the
+To pin the installer and its h-agent files to one commit, use the
 default sources with no `H_AGENT_REPOSITORY` or URL overrides. This example
 uses a tested snapshot, not an official release.
 
@@ -46,7 +46,9 @@ installer=$(curl -fsSL "https://raw.githubusercontent.com/h-network/h-agent/$sha
 
 The shell runs the installer only after the download succeeds.
 `H_AGENT_VERSION` on `bash` selects the same commit for the payload.
-Vendor CLI versions are separate from this pin.
+Vendor CLI versions are separate from this pin. This historical snapshot
+predates `serve` and Telegram setup. For those features, use a checkout
+containing them and follow the [Telegram guide](docs/serve.md#telegram-setup).
 
 This installs `h-agent` plus Claude Code `2.1.311`, Codex CLI `0.166.0`,
 Grok Build `1.0.112` and the latest agy available from its official installer.
@@ -108,16 +110,20 @@ download as siblings of that URL by default (same directory, their own
 filenames). Override them individually with `H_AGENT_SEEDPROFILE_URL`,
 `H_AGENT_SETUPCONFIGDIR_URL`, `H_AGENT_PROFILELIB_URL`, `H_AGENT_LAUNCHPROFILE_URL`, and
 `H_AGENT_CAPTURE_URL` if they live elsewhere.
-Keep the Python modules `h_agent_run.py`, `h_agent_adapters.py`,
-`h_agent_context.py` and `h_agent_account.py` alongside `h-agent` at the
-same download location.
-Both installation methods place those modules beside the launcher.
+Keep all the `h_agent_*.py` modules from `h-app/` at the same download
+location. Both installation methods place them beside the launcher.
 Set `H_AGENT_INSTALL_CLIS=0` to install only the h-agent scripts, without any
 CLI. When `DESTDIR` is set, the installer stages only those scripts and never
 changes the invoking user's CLI installations or configuration. Set
 `H_AGENT_SEED_CONFIG=0` to skip seeding independently of CLI installation.
 With that option or `make install`, the first private default launch creates
 the directory if needed and leaves initial configuration to the CLI.
+
+On this branch a normal online `install.sh` run also tries to install
+the pinned h-ui package for Telegram. Set `H_AGENT_INSTALL_UI=1` to require
+it or `H_AGENT_INSTALL_UI=0` to skip it. The default skips h-ui with
+`H_AGENT_INSTALL_CLIS=0`, a `file:` launcher source or `DESTDIR`. For an
+offline h-ui archive, see [Telegram setup](docs/serve.md#telegram-setup).
 
 System-wide (typically requires elevated permissions):
 
@@ -358,76 +364,47 @@ All supplied pairs are included unless you set limits.
 The caller owns persistence. Plain input remains text even if it looks
 like JSON.
 
-### Serve one session (proof of concept)
+### Serve one agent over HTTP
 
-`h-agent serve` answers prompts for one local session over a small HTTP API
-on `127.0.0.1` only. It runs in the current directory with the usual
-`AGENT_CLI`, `AGENT_ACCOUNT` and `AGENT_LAUNCH_PROFILE`, so it reaches only
-processes on the same host or in the same container namespace; publish no
-port for it. See [docs/serve.md](docs/serve.md) for the API.
+Run `h-agent serve --port 8765 research` in the working directory you want
+the agent to use. It binds to `127.0.0.1`. Omit `--port` for a free port.
+The server prints its address and a temporary bearer file path on stderr.
+Keep the bearer private. Anyone who has it can run the agent with the
+server's tools and access its conversations.
 
-```sh
-h-agent serve research                 # ephemeral port, printed on stderr
-h-agent serve --port 8765 research
-```
+Send `{"prompt":"Say hello."}` to `POST /api/v1/runs` for the default
+session. Select another CLI with `provider` or start another conversation
+with `conversation_id`. Follow the returned run ID over SSE or read its
+final result with GET. Only one turn can run at a time.
 
-Requests need a bearer token: `H_AGENT_SERVE_TOKEN` (at least 16 visible
-characters), or else a random one that h-agent writes to a private
-temporary file. Only the file's path is printed, and the file is removed
-on stop. Stop with Ctrl-C or SIGTERM; a running turn is cancelled. The API,
-token and Telegram variables never reach the CLI it runs.
+See the [REST and SSE guide](docs/serve.md) for a token-safe curl walkthrough,
+session history, management commands, containers and h-ui setup. The
+[OpenAPI 3.1 contract](api/v1/openapi.yaml) describes the wire format.
+Use a checkout containing these routes. The pinned install example above
+predates `serve`.
 
-`--client telegram` also starts the h-ui Telegram client for exactly one
-chat once the API is listening, and stops both together. The client gets
-only `BACKEND_URL`, `BACKEND_TOKEN`, `TELEGRAM_BOT_TOKEN`,
-`TELEGRAM_ALLOWED_CHAT_IDS` (one positive chat id), an optional loopback
-`TELEGRAM_API_BASE`, and `PATH`, `HOME`, `LANG` and `XDG_STATE_HOME`. It is
-loaded from the interpreter's own packages or from the h-ui checkout named by
-`H_AGENT_UI_PATH`, never from the working directory or `PYTHONPATH`. If the
-client exits, the service stops too.
+### Telegram bots
 
-The client is h-ui's `h_ui.surfaces.telegram_fixed` and needs Python 3.10
-or newer; see h-ui's `docs/TELEGRAM-FIXED.md`. It polls Telegram outbound,
-so a real bot needs its real token and network access:
+After [installing h-ui](docs/serve.md#telegram-setup), pair a bot once,
+then start it from the agent's working directory.
 
 ```sh
-H_AGENT_UI_PATH=/path/to/h-ui TELEGRAM_BOT_TOKEN=<bot_id>:<secret> \
-  TELEGRAM_ALLOWED_CHAT_IDS=<your chat id> h-agent serve --client telegram ospf
+h-agent setup telegram work
+h-agent serve --client telegram:work ospf
 ```
 
-To try it with no Telegram traffic, first start a local Bot API stub of
-your own on a loopback port, then point the client at it with a dummy token
-of the same shape:
+The hidden prompt accepts the BotFather token. Open the pairing link in
+your private chat, press Start and confirm the chat ID in the terminal.
+The approved chat can run tools with your OS account's access.
 
-```sh
-H_AGENT_UI_PATH=/path/to/h-ui TELEGRAM_BOT_TOKEN=424242:OFFLINE_DEMO_TOKEN_NOT_REAL \
-  TELEGRAM_ALLOWED_CHAT_IDS=1001 TELEGRAM_API_BASE=http://127.0.0.1:<stub port> \
-  h-agent serve --client telegram ospf
-```
+Send `/menu` to see the available CLIs, model, effort and memory controls.
+Changing CLIs keeps the same session. Use `/settings` to check the active
+selection and `/cancel` to stop a turn.
 
-h-ui also ships a self-contained offline rendering preview. It runs its own
-Bot API recorder and a scripted backend, not `h-agent serve` or any agent:
-
-```sh
-cd /path/to/h-ui && python3 -s tools/demo_telegram_fixed.py
-```
-
-Without a client, any loopback HTTP client can use the API. With the
-temporary token, this submits a prompt and follows its events while the
-token stays out of every process's arguments:
-
-```sh
-token_file=/tmp/h-agent-serve-....token   # path printed by h-agent serve
-url=http://127.0.0.1:<port>                # also printed
-auth() { printf 'header = "Authorization: Bearer %s"\n' "$(cat "$token_file")"; }
-run=$(auth | curl -fsS -K - -H 'Content-Type: application/json' \
-    --data '{"prompt":"Say hello."}' "$url/api/v1/runs" |
-    python3 -c 'import json, sys; print(json.load(sys.stdin)["run_id"])')
-auth | curl -fsS -N -K - "$url/api/v1/runs/$run/events"
-```
-
-The pinned snapshot in [Install](#install) predates `serve`; use a checkout
-of this proof of concept to try it.
+Use a separate name and bot token for each additional bot. The bot, vendor
+account, launch profile and session are independent. Omit the name in both
+commands to use the default. See [selection and storage](docs/serve.md#telegram-setup)
+for the existing environment variables and running multiple bots.
 
 ### Grok Build
 
