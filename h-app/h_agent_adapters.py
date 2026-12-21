@@ -91,11 +91,10 @@ class Claude:
     def _assistant(self, event):
         # An API failure arrives as a synthetic message holding provider
         # text. Only its category and HTTP status are kept, for the result.
-        if event.get("is_api_error_message") is True:
-            status = event.get("api_error_status")
-            self._api_error = (event.get("error"), status if type(status) is int else None)
-            return []
-        if event.get("error"):
+        if event.get("is_api_error_message") or event.get("error"):
+            if event.get("is_api_error_message") is True:
+                status = event.get("api_error_status")
+                self._api_error = (event.get("error"), status if type(status) is int else None)
             return []
         message = event.get("message")
         blocks = message.get("content") if isinstance(message, dict) else None
@@ -138,10 +137,12 @@ class Claude:
 
     def _api_failure(self, event):
         """Classify a failed run only on Claude's own category and HTTP status."""
-        if event.get("terminal_reason") != "api_error" or self._api_error is None:
+        if (event.get("is_error") is not True or event.get("subtype") != "success"
+                or event.get("terminal_reason") != "api_error" or self._api_error is None):
             return None
         category, status = self._api_error
-        if status is None or event.get("api_error_status") != status:
+        final = event.get("api_error_status")
+        if status is None or type(final) is not int or final != status:
             return None
         if category == "rate_limit" and status == 429:
             return RATE_LIMITED
@@ -186,6 +187,7 @@ class Codex:
         self._answer = None
         self._done = set()
         self._saw_error = False
+        self._error_meta = {}  # model and usage from error lines, for failures only
 
     @staticmethod
     def stdin(prompt):
@@ -199,6 +201,12 @@ class Codex:
             # Codex also reports retries this way ("Reconnecting... 2/5"), so
             # only turn.failed ends the run.
             self._saw_error = True
+            if _text(event.get("model")):
+                self._error_meta["model"] = event["model"]
+            if isinstance(event.get("usage"), dict):
+                self._error_meta["usage"] = copy.deepcopy(event["usage"])
+            if isinstance(event.get("usage_is_incomplete"), bool):
+                self._error_meta["usage_is_incomplete"] = event["usage_is_incomplete"]
             return []
         if kind in ("item.started", "item.completed"):
             return self._item(kind, event.get("item"))
@@ -220,13 +228,21 @@ class Codex:
             return []
         result.update(self._meta)
         _usage(event, result)
+        if result["status"] == "failed":
+            self._fill_from_errors(result)
         self.result = result
         return []
+
+    def _fill_from_errors(self, result):
+        # The turn's own fields win; error lines only fill what is missing.
+        for key, value in self._error_meta.items():
+            result.setdefault(key, value)
 
     def flush(self):
         """At the end of the stream, an error line without a turn result fails the run."""
         if self.result is None and self._saw_error:
             self.result = {**_error("vendor_error", "Codex failed to complete the turn."), **self._meta}
+            self._fill_from_errors(self.result)
         return []
 
     @staticmethod

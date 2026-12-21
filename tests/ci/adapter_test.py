@@ -47,6 +47,31 @@ class ClaudeErrors(unittest.TestCase):
                      ("rate_limit", 429, 500), ("rate_limit", 429, None), ("rate_limit", None, 429)):
             self.assertEqual(claude_api_error(*args)["error"]["code"], "vendor_error", args)
 
+    def test_classification_needs_an_explicit_failure(self):
+        self.assertEqual(claude_api_error("rate_limit", 429, 429, is_error=None)["error"]["code"], "vendor_error")
+        self.assertEqual(claude_api_error("rate_limit", 429, 429, is_error="yes")["error"]["code"], "vendor_error")
+        for status, final in ((429, 429.0), (429, "429"), ("429", 429), (True, 1)):
+            self.assertEqual(claude_api_error("rate_limit", status, final)["error"]["code"], "vendor_error")
+
+    def test_explicit_subtypes_win(self):
+        line = {"type": "assistant", "error": "rate_limit", "is_api_error_message": True,
+                "api_error_status": 429, "parent_tool_use_id": None, "message": {"content": []}}
+        result = run(Claude(), line, {"type": "result", "subtype": "error_max_turns", "is_error": True,
+                                      "terminal_reason": "api_error", "api_error_status": 429})
+        self.assertEqual(result["error"]["code"], "max_turns")
+
+    def test_untrusted_marker_is_hidden_but_not_classified(self):
+        claude = Claude()
+        line = {"type": "assistant", "error": "rate_limit", "is_api_error_message": "yes",
+                "api_error_status": 429, "parent_tool_use_id": None,
+                "message": {"content": [{"type": "text", "text": "provider text"}]}}
+        self.assertEqual(claude.feed(line), [])
+        hidden = dict(line, error=None)
+        self.assertEqual(claude.feed(hidden), [])
+        result = run(claude, {"type": "result", "subtype": "success", "is_error": True,
+                              "terminal_reason": "api_error", "api_error_status": 429})
+        self.assertEqual(result["error"]["code"], "vendor_error")
+
     def test_earlier_api_error_does_not_fail_a_success(self):
         line = {"type": "assistant", "error": "rate_limit", "is_api_error_message": True,
                 "api_error_status": 429, "parent_tool_use_id": None, "message": {"content": []}}
@@ -76,6 +101,26 @@ class CodexErrors(unittest.TestCase):
                       "error": {"message": "exceeded retry limit, last status: 429 Too Many Requests"}})
         self.assertEqual(result["error"]["code"], "vendor_error")
         self.assertEqual((result["vendor_session_id"], result["usage"]), ("t1", {"output_tokens": 2}))
+
+    def test_error_metadata_only_fills_failures(self):
+        noted = {"type": "error", "message": "x", "model": "m-err", "usage": {"input_tokens": 3},
+                 "usage_is_incomplete": True}
+        result = run(Codex(), noted, flush=True)
+        self.assertEqual((result["model"], result["usage"], result["usage_is_incomplete"]),
+                         ("m-err", {"input_tokens": 3}, True))
+        result = run(Codex(), noted, {"type": "turn.failed", "model": "m-turn", "usage": {"input_tokens": 9}})
+        self.assertEqual((result["model"], result["usage"], result["usage_is_incomplete"]),
+                         ("m-turn", {"input_tokens": 9}, True))
+        result = run(Codex(), noted, {"type": "turn.failed", "usage": {}, "usage_is_incomplete": False})
+        self.assertEqual((result["model"], result["usage"], result["usage_is_incomplete"]), ("m-err", {}, False))
+        bad = {"type": "error", "message": "x", "model": 5, "usage": [1], "usage_is_incomplete": "yes"}
+        result = run(Codex(), bad, flush=True)
+        self.assertFalse({"model", "usage", "usage_is_incomplete"} & result.keys())
+        result = run(Codex(), noted, {"type": "item.completed", "item": {"id": "m", "type": "agent_message", "text": "ok"}},
+                     {"type": "turn.completed", "usage": {"input_tokens": 1}})
+        self.assertEqual(result["usage"], {"input_tokens": 1})
+        self.assertNotIn("model", result)
+        self.assertNotIn("usage_is_incomplete", result)
 
     def test_error_without_a_turn_result_fails_at_end(self):
         result = run(Codex(), {"type": "thread.started", "thread_id": "t1"}, self.RETRY, flush=True)
