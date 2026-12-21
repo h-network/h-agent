@@ -32,7 +32,7 @@ USAGE = ("usage: h-agent serve [--port N] [--client telegram[:NAME] [--voice]] [
          "uses that saved bot. Plain telegram uses the environment pair or the saved default.\n"
          "Use 'h-agent setup voice' once before adding --voice for spoken replies.\n")
 CLIENT_MODULE = "h_ui.surfaces.telegram"
-UI_REVISION = "3eeabb79a81a066abc8b4beac4fb1e0ced3608dc"
+UI_REVISION = "3761eaac6b4bff3ec52c41fb58a79c1b558d1a6a"
 # The client runs isolated (-I) from an explicit checkout, the pinned
 # installation or site-packages, never through cwd or PYTHONPATH.
 CLIENT_BOOT = (

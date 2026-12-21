@@ -94,7 +94,7 @@ export PATH="$HOME/.local/bin:$PATH"
 ```
 
 The installer verifies the Python files from
-[h-ui at 3eeabb7](https://github.com/h-network/h-ui/tree/3eeabb79a81a066abc8b4beac4fb1e0ced3608dc)
+[h-ui at 3761eaa](https://github.com/h-network/h-ui/tree/3761eaac6b4bff3ec52c41fb58a79c1b558d1a6a)
 and places them under `$PREFIX/lib/h-agent/h-ui/<revision>/`. The default
 prefix is `~/.local`. The optional download warns on failure. Set
 `H_AGENT_INSTALL_UI=1` to require success or `0` to skip it. File-based
@@ -106,7 +106,7 @@ requires a verified install unless explicitly disabled.
 `make install` installs h-agent only. At launch, a trusted absolute checkout
 in `H_AGENT_UI_PATH` takes precedence over the bundled version. Without either,
 the isolated Python interpreter uses its installed packages. The launcher
-runs [`h_ui.surfaces.telegram`](https://github.com/h-network/h-ui/blob/3eeabb79a81a066abc8b4beac4fb1e0ced3608dc/docs/TELEGRAM.md).
+runs [`h_ui.surfaces.telegram`](https://github.com/h-network/h-ui/blob/3761eaac6b4bff3ec52c41fb58a79c1b558d1a6a/docs/TELEGRAM.md).
 Existing bot pairings and h-agent session history continue to work after upgrading.
 
 ### Pair and launch
@@ -173,18 +173,18 @@ testing only, set it to a loopback HTTP Bot API stub for both commands and
 use fake tokens. This override is never saved. In an h-ui checkout,
 `python3 -s tools/demo_telegram.py` runs a separate scripted preview.
 
-### Spoken replies (preview)
+### Spoken replies
 
-The preview needs the companion h-ui checkout with voice support. The
-bundled [h-ui version](#install-the-client) still supports text only.
-Keep your existing bot pairing. Stop its current poller before starting
-the preview.
+Use the [bundled Telegram client](#install-the-client) and your existing
+bot pairing. Stop the bot’s current poller before starting it with voice.
+If you previously set `H_AGENT_UI_PATH` to an older checkout, unset it first.
 
 ```sh
 h-agent setup voice
-H_AGENT_UI_PATH=/absolute/path/to/voice-enabled/h-ui \
-  h-agent serve --client telegram:work --voice ospf
+h-agent serve --client telegram:work --voice ospf
 ```
+
+For the default bot, use `h-agent serve --client telegram --voice ospf`.
 
 Setup downloads Piper, FFmpeg and the English Bryce Medium voice. It needs
 Python 3.10+, pip, compatible binary wheels and about 425 MiB of installed
@@ -202,7 +202,7 @@ Speech runs locally on the CPU. Telegram still receives the text and voice
 note. Your selected model provider is unchanged. The bot speaks only successful
 answers, skips progress and errors, and keeps audio out of session history.
 A failed render, busy speech worker or failed upload leaves the text available.
-Voice input is outside this preview.
+Send prompts as text. The bot does not transcribe incoming voice messages.
 
 ## CLI coverage
 
