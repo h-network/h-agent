@@ -30,8 +30,8 @@ USAGE = ("usage: h-agent serve [--port N] [--client telegram[:NAME]] [--manage G
          "       h-agent serve --requests | --consent ID | --deny ID\n\n"
          "Use 'h-agent setup telegram [NAME]' to pair a bot. An explicit name always\n"
          "uses that saved bot. Plain telegram uses the environment pair or the saved default.\n")
-CLIENT_MODULE = "h_ui.surfaces.telegram_fixed"
-UI_REVISION = "652321d2f3295df896ba71c66574c1afd339cb48"
+CLIENT_MODULE = "h_ui.surfaces.telegram"
+UI_REVISION = "3eeabb79a81a066abc8b4beac4fb1e0ced3608dc"
 # The client runs isolated (-I) from an explicit checkout, the pinned
 # installation or site-packages, never through cwd or PYTHONPATH.
 CLIENT_BOOT = (

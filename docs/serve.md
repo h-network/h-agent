@@ -94,7 +94,7 @@ export PATH="$HOME/.local/bin:$PATH"
 ```
 
 The installer verifies the Python files from
-[h-ui at 652321d](https://github.com/h-network/h-ui/tree/652321d2f3295df896ba71c66574c1afd339cb48)
+[h-ui at 3eeabb7](https://github.com/h-network/h-ui/tree/3eeabb79a81a066abc8b4beac4fb1e0ced3608dc)
 and places them under `$PREFIX/lib/h-agent/h-ui/<revision>/`. The default
 prefix is `~/.local`. The optional download warns on failure. Set
 `H_AGENT_INSTALL_UI=1` to require success or `0` to skip it. File-based
@@ -105,8 +105,9 @@ requires a verified install unless explicitly disabled.
 
 `make install` installs h-agent only. At launch, a trusted absolute checkout
 in `H_AGENT_UI_PATH` takes precedence over the bundled version. Without either,
-the isolated Python interpreter uses its installed packages. The client
-module remains `h_ui.surfaces.telegram_fixed`.
+the isolated Python interpreter uses its installed packages. The launcher
+runs [`h_ui.surfaces.telegram`](https://github.com/h-network/h-ui/blob/3eeabb79a81a066abc8b4beac4fb1e0ced3608dc/docs/TELEGRAM.md).
+Existing bot pairings and h-agent session history continue to work after upgrading.
 
 ### Pair and launch
 
@@ -162,10 +163,15 @@ server and client together with Ctrl-C. The server withholds its bearer
 and Telegram settings from agent runs. Processes under the same OS identity
 can still read the saved configuration.
 
-For offline testing only, set `TELEGRAM_API_BASE` to a loopback HTTP Bot API
-stub for both commands and use fake tokens. This override is never saved.
-h-ui's `python3 -s tools/demo_telegram_fixed.py` runs a separate scripted
-preview.
+Send `/menu` in the allowed private chat to see the controls available for
+this server. `/cli`, `/model`, `/effort` and `/memory` change the client's
+turn settings. The chat continues to use the startup session. `/settings`
+shows the selection, `/usage` shows reported usage and `/cancel` stops a turn.
+
+Leave `TELEGRAM_API_BASE` unset for normal Telegram HTTPS access. For offline
+testing only, set it to a loopback HTTP Bot API stub for both commands and
+use fake tokens. This override is never saved. In an h-ui checkout,
+`python3 -s tools/demo_telegram.py` runs a separate scripted preview.
 
 ## CLI coverage
 
@@ -590,15 +596,12 @@ can race that signal. A timeout does not prove that nothing ran.
 
 ### Compatibility
 
-The original prompt-only client can still read `session` and `provider`
-and submit just `prompt`. The richer h-ui AgentV1 adapter discovers
-providers and limits, uses `hui-` conversation IDs, and sends explicit
-model, effort and turn count. Both clients use the same event sequence
-and GET recovery. AgentV1 maps 409 busy to a general rejection (it
-special-cases 429), and a late cancel can raise an HTTP error. The fixed
-adapter recognizes 409 busy and finished. The original fixed client reports
-503 as a failed start. A client should still treat the outcome as uncertain. Preserve the job handle for
-GET recovery. Neither client automatically follows API renames or forks.
+Prompt-only clients can still read `session` and `provider` and submit just
+`prompt`. The bundled Telegram client discovers available providers and
+limits and omits `conversation_id` to share the startup session. It treats
+a 503 on submission as uncertain and does not automatically resubmit.
+After a 410 replay gap it uses the job ID to recover the result with GET.
+Renaming or forking a transcript does not switch the chat to the new ID.
 
 When migrating from the archived API at `22e6230`, use the service root
 as the client base URL. Retain the `/api/v1` prefix exactly once.

@@ -39,7 +39,10 @@ class Serve(unittest.TestCase):
         ui.mkdir(parents=True)
         for pkg in (ui.parent, ui):
             (pkg / "__init__.py").write_text("")
-        (ui / "telegram_fixed.py").write_text(STUB)
+        telegram = ui / "telegram"
+        telegram.mkdir()
+        (telegram / "__init__.py").write_text("")
+        (telegram / "__main__.py").write_text(STUB)
         self.env = {"HOME": self.home, "PATH": os.environ["PATH"], "LANG": "C.UTF-8",
                     "TMPDIR": self.home, "H_AGENT_UI_PATH": str(Path(self.home) / "ui")}
 
@@ -188,7 +191,9 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"synthetic 
             result = self.run_serve("demo", "--client=" + selector, **extra)
             self.assertEqual(result.returncode, 1)  # stub exits after recording
             self.assertNotIn("SYNTHETIC_", result.stdout + result.stderr)
-            self.assertEqual(json.loads(record.read_text())["env"]["TELEGRAM_ALLOWED_CHAT_IDS"], expected)
+            client_env = json.loads(record.read_text())["env"]
+            self.assertEqual(client_env["TELEGRAM_ALLOWED_CHAT_IDS"], expected)
+            self.assertNotIn("TELEGRAM_API_BASE", client_env)
             record.unlink()
         for selector, extra in (("telegram:missing", legacy), ("telegram:", legacy),
                                 ("telegram:../work", {}), ("telegram:a:b", {}),
@@ -216,7 +221,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"synthetic 
         (empty / "__init__.py").write_text("")
         result = self.run_serve("--client", "telegram", "demo", H_AGENT_UI_PATH=str(empty.parent), **base)
         self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn("h_ui.surfaces.telegram_fixed", result.stderr)
+        self.assertIn("(h_ui.surfaces.telegram)", result.stderr)
 
 
 if __name__ == "__main__":
