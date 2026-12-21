@@ -48,7 +48,7 @@ stream claude <<'EOF'
 {"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hel"}},"parent_tool_use_id":null}
 {"type":"assistant","message":{"model":"claude-test","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"echo SECRET"}}]},"parent_tool_use_id":null}
 {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"SECRET","is_error":false}]},"parent_tool_use_id":null}
-{"type":"assistant","message":{"model":"claude-test","content":[{"type":"text","text":"Hello"}]},"parent_tool_use_id":null}
+{"type":"assistant","message":{"model":"primary-answer","content":[{"type":"text","text":"Hello"}]},"parent_tool_use_id":null}
 {"type":"result","subtype":"success","is_error":false,"result":"Hello","session_id":"s-claude","usage":{"input_tokens":3,"output_tokens":1}}
 EOF
 stream codex <<'EOF'
@@ -81,7 +81,8 @@ for cli in claude agy codex grok; do
     check "$out" "'sequence' not in r and 'type' not in r and None not in r.values()"
     case "$cli" in
         claude) { grep -qx -- '-p' "$tmp/out/argv" && grep -qx stream-json "$tmp/out/argv"; } ||
-                    fail 'claude stream options' ;;
+                    fail 'claude stream options'
+                check "$out" "r['model'] == 'primary-answer'" ;;
         codex) [ "$(grep -nx exec "$tmp/out/argv" | cut -d: -f1)" -lt "$(grep -nx -- --json "$tmp/out/argv" | cut -d: -f1)" ] ||
                     fail 'codex --json before exec' ;;
         grok) { grep -qx streaming-json "$tmp/out/argv" && [ "$(tail -n 1 "$tmp/out/argv")" = /dev/stdin ]; } ||
@@ -175,6 +176,7 @@ grep -q 'first question' "$tmp/out/stdin" || fail 'session history not sent'
 out=$(FAKE_STREAM="$tmp/claude.jsonl" "$root/h-agent" run claude --input-format json --stream - \
     <<<'{"prompt":"now","history":[{"role":"user","content":"before"},{"role":"assistant","content":"answer"}]}')
 check "$(tail -n 1 <<<"$out")" "r['type'] == 'run.completed' and r['history_turns_included'] == 1"
+check "$(tail -n 1 <<<"$out")" "r['model'] == 'primary-answer'"
 { grep -q before "$tmp/out/stdin" && grep -q now "$tmp/out/stdin"; } || fail 'external history'
 
 # A completed answer that cannot be stored fails without a response.

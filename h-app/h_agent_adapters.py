@@ -48,6 +48,7 @@ class Claude:
         self._done = set()
         self._session = None
         self._model = None
+        self._answer_model = None
 
     @staticmethod
     def stdin(prompt):
@@ -94,6 +95,8 @@ class Claude:
             if not isinstance(block, dict):
                 continue
             if block.get("type") == "text" and _text(block.get("text")):
+                model = _text(message.get("model"))
+                self._answer_model = model if model and not model.startswith("<") else None
                 out.append({"type": "assistant.message", "text": block["text"]})
             elif block.get("type") == "tool_use":
                 call_id, name = _text(block.get("id")), _text(block.get("name"))
@@ -126,6 +129,7 @@ class Claude:
         subtype = event.get("subtype")
         if event.get("is_error") is False and subtype == "success" and isinstance(event.get("result"), str):
             result = {"status": "completed", "response": event["result"]}
+            self._model = self._answer_model or self._model
         else:
             result = _error(*self.FAILURES.get(subtype, ("vendor_error", "The Claude run failed.")))
         session = _text(event.get("session_id")) or self._session
