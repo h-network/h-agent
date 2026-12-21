@@ -3,10 +3,12 @@ set -euo pipefail
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../../h-app" && pwd)
 
-# Use real curl against loopback. A listed model need not support /v1/messages,
-# and HTTP 200 alone does not prove that the reply is an Anthropic message.
+# Real curl against a loopback endpoint. A listed model need not answer every
+# API, and HTTP 200 alone does not prove the reply has the right shape.
 python3 -I - "$root/h-agent" <<'PY'
 import json
+import os
+import pty
 import subprocess
 import sys
 import tempfile
@@ -14,63 +16,152 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+TOKEN = "fixture-secret"
+ROUTES = {"/v1/messages": "claude", "/v1/responses": "codex", "/v1/chat/completions": "grok"}
+REPLIES = {"claude": {"type": "message"},
+           "codex": {"object": "response", "status": "completed", "error": None},
+           "grok": {"choices": [{"message": {"role": "assistant", "content": "hi"}}]}}
+
 
 class Provider(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def do_GET(self):
-        if self.path == "/v1/models":
-            models = ["missing", "ready", "invalid", "slow"]
-            listing = {"data": [{"id": name} for name in models]}
-        elif self.path == "/ollama/api/tags":
-            listing = {"models": [{"name": "local"}]}
-        else:
-            self.send_error(404)
-            return
+    def authorized(self):
+        bearer = self.headers.get("Authorization")
+        return bearer in ("Bearer " + TOKEN, "Bearer local-endpoint-no-token")
+
+    def reply(self, body):
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(json.dumps(listing).encode())
+        self.wfile.write(json.dumps(body).encode())
+
+    def do_GET(self):
+        if not self.authorized():
+            return self.send_error(401)
+        if self.path == "/v1/models":
+            self.reply({"data": [{"id": "ready", "max_model_len": 32768}, {"id": "chatonly"},
+                                 {"id": "missing"}, {"id": "invalid"}, {"id": "slow"}]})
+        elif self.path == "/ollama/api/tags":
+            self.reply({"models": [{"name": "local"}]})
+        else:
+            self.send_error(404)
 
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        cli = ROUTES.get(self.path.removeprefix("/ollama"))
         model = payload["model"]
-        if self.path not in ("/v1/messages", "/ollama/v1/messages") or model == "missing":
-            self.send_error(404)
-            return
+        if not self.authorized() or (cli == "claude" and not self.headers.get("anthropic-version")):
+            return self.send_error(401)
+        if cli is None or model == "missing" or (model == "chatonly" and cli != "grok"):
+            return self.send_error(404)
         if model == "slow":
             time.sleep(2)
             return
-        if self.headers.get("x-api-key") != "fixture" or not self.headers.get("anthropic-version"):
-            self.send_error(401)
-            return
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(b'{"type":"message"}' if model in ("ready", "local") else b'{"type":"error"}')
+        self.reply(REPLIES[cli] if model in ("ready", "chatonly", "local") else {"type": "error"})
 
 
+def probe(*args, token=True, tty_input=None, extra=None):
+    env = {"HOME": home, "PATH": home + "/bin:/usr/local/bin:/usr/bin:/bin", "PROBE_TIMEOUT": "1",
+           "XDG_CONFIG_HOME": home + "/xdg"}
+    if token:
+        env["AGENT_PROVIDER_TOKEN"] = TOKEN
+    env.update(extra or {})
+    argv = [launcher, "probeProvider", *args]
+    if tty_input is None:
+        result = subprocess.run(argv, cwd=home, env=env, text=True, capture_output=True,
+                                stdin=subprocess.DEVNULL, timeout=20)
+        out, code = result.stdout + result.stderr, result.returncode
+    else:
+        # An interactive terminal answers the prompts.
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.chdir(home)
+            os.execve(argv[0], argv, env)
+        os.write(fd, tty_input.encode())
+        chunks = []
+        while True:
+            try:
+                data = os.read(fd, 4096)
+            except OSError:
+                break
+            if not data:
+                break
+            chunks.append(data)
+        out, code = b"".join(chunks).decode(), os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    assert TOKEN not in out, out
+    assert TOKEN not in open(home + "/curl-argv").read(), "token in curl arguments"
+    return code, out
+
+
+def saved(name):
+    path = f"{home}/xdg/h-agent/profiles/{name}.json"
+    return json.load(open(path)) if os.path.exists(path) else None
+
+
+launcher = sys.argv[1]
 with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}"
-    env = {"HOME": home, "PATH": "/usr/local/bin:/usr/bin:/bin", "AGENT_PROVIDER_TOKEN": "fixture",
-           "PROBE_TIMEOUT": "1"}
-    for model, error in (("ready", None), ("absent", "not served"), ("missing", "404"),
-                         ("invalid", "not an Anthropic message"), ("slow", "NO ANSWER within 1s")):
-        result = subprocess.run([sys.argv[1], "probeProvider", url + "/v1/", model],
-                                cwd=home, env=env, text=True, capture_output=True, timeout=5)
-        if error is None:
-            assert result.returncode == 0, result.stderr
-            assert f"export AGENT_PROVIDER_URL={url}" in result.stdout.splitlines()
-            assert "export AGENT_PROVIDER_MODEL=ready" in result.stdout.splitlines()
-        else:
-            assert result.returncode == 1 and error in result.stderr, (model, result)
-            assert "export AGENT_PROVIDER_" not in result.stdout, model
+    # Real curl behind a recorder of its arguments.
+    os.mkdir(home + "/bin")
+    real = subprocess.run(["sh", "-c", "command -v curl"], capture_output=True, text=True).stdout.strip()
+    with open(home + "/bin/curl", "w") as f:
+        f.write(f'#!/bin/sh\nprintf "%s\\n" "$*" >>"$HOME/curl-argv"\nexec {real} "$@"\n')
+    os.chmod(home + "/bin/curl", 0o755)
+    open(home + "/curl-argv", "w").close()
 
-    # With no explicit model, discover the default via the alternate tags API.
-    result = subprocess.run([sys.argv[1], "probe-provider", url + "/ollama"],
-                            cwd=home, env=env, text=True, capture_output=True, timeout=5)
-    assert result.returncode == 0, result.stderr
-    assert "export AGENT_PROVIDER_MODEL=local" in result.stdout.splitlines()
+    # Every route answers: grok is skipped with a token, checked without one.
+    code, out = probe(url + "/v1/", "ready")
+    assert code == 0 and "claude  OK" in out and "codex   OK" in out, out
+    assert "grok    SKIPPED  h-agent sends grok no endpoint token" in out and "agy     SKIPPED" in out, out
+    assert f"export AGENT_PROVIDER_URL={url}" in out and "export AGENT_PROVIDER_MODEL=ready" in out, out
+    code, out = probe(url, "ready", "--cli", "grok", token=False)
+    assert code == 0 and "grok    OK       /v1/chat/completions" in out and "claude" not in out, out
+    code, out = probe("--cli", "grok", url, "ready")
+    assert code == 1 and "SKIPPED" in out, out
+
+    # Success needs one passing route; the rest are reported.
+    code, out = probe(url, "chatonly", token=False)
+    assert code == 0 and "claude  FAILED   HTTP 404" in out and "grok    OK" in out, out
+    for model, error in (("absent", "not served"), ("missing", "HTTP 404"),
+                         ("invalid", "not an Anthropic message"), ("slow", "no answer within 1s")):
+        code, out = probe(url, model, "--cli", "claude")
+        assert code == 1 and error in out and "export AGENT_PROVIDER_" not in out, (model, out)
+
+    # Ollama's tags list: grok needs the /v1/models catalog.
+    code, out = probe(url + "/ollama", token=False)
+    assert code == 0 and "claude  OK" in out and "grok needs a /v1/models catalog" in out, out
+    assert "export AGENT_PROVIDER_MODEL=local" in out, out
+
+    # Invalid usage writes nothing.
+    for args in (("--save-profile",), (url, "--save-profile", "../x"), ("ftp://host",), (), ("--bogus", url)):
+        code, out = probe(*args)
+        assert code == 2, (args, out)
+
+    # Saving needs a passing route and, without a terminal, an explicit model.
+    code, out = probe(url, "--save-profile", "lab")
+    assert code == 2 and "name one" in out and saved("lab") is None, out
+    code, out = probe(url, "missing", "--save-profile", "lab")
+    assert code == 1 and saved("lab") is None, out
+    code, out = probe(url, "ready", "--save-profile", "lab")
+    assert code == 0 and saved("lab") == {"provider_url": url, "model": "ready"}, out
+
+    # A saved profile can be probed again without its URL.
+    code, out = probe(extra={"AGENT_LAUNCH_PROFILE": "lab"})
+    assert code == 0 and "checks for ready" in out, out
+    code, out = probe(url, "chatonly", "--save-profile", "lab", token=False)
+    assert code == 1 and saved("lab")["model"] == "ready", out
+
+    # A terminal picks the model and may accept the advertised window.
+    code, out = probe(url, "--save-profile", "pick", tty_input="1\ny\n")
+    assert code == 0 and saved("pick") == {"provider_url": url, "model": "ready",
+                                           "context_window": 32768}, out
+    code, out = probe(url, "--save-profile", "nowin", tty_input="1\nn\n")
+    assert code == 0 and saved("nowin") == {"provider_url": url, "model": "ready"}, out
+    code, out = probe(url, "--save-profile", "abort", tty_input="9\n")
+    assert code == 1 and saved("abort") is None, out
+    assert "/v1/responses" in open(home + "/curl-argv").read()
     server.shutdown()
 PY
 

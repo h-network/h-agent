@@ -21,7 +21,7 @@ usage: h-agent [claude|agy|codex|grok] [args...]
        h-agent fork [claude|codex|grok] [session-id]
        h-agent mcp <add|list|remove> ...      (h-agent's MCP registry)
        h-agent [claude|agy|codex|grok] mcp ... (that CLI's own mcp command)
-       h-agent probeProvider <url> [model-id]
+       h-agent probeProvider [--cli claude|codex|grok] <url> [model-id] [--save-profile NAME]
        h-agent --log [agent-name]
 
   claude   --dangerously-skip-permissions, tools limited to
@@ -44,7 +44,9 @@ usage: h-agent [claude|agy|codex|grok] [args...]
   mcp      register MCP servers once; every launch injects them into
            claude, codex, agy and grok (see 'h-agent mcp --help')
   probeProvider
-           verify that an endpoint serves Claude's Anthropic protocol
+           check a local endpoint's model on the claude, codex and grok API
+           routes; --save-profile NAME saves it as a launch profile
+           (see 'h-agent probeProvider --help')
   --log    print the capture log (AGENT_CAPTURE_FILE); optionally filtered
            to one CLI, AGENT_NAME label, or session id
 
@@ -180,110 +182,220 @@ PERL
 
 probe_provider_usage() {
     cat <<'EOF'
-usage: h-agent probeProvider <url> [model-id]
+usage: h-agent probeProvider [--cli claude|codex|grok] <url> [model-id] [--save-profile NAME]
+       AGENT_LAUNCH_PROFILE=NAME h-agent probeProvider [--cli claude|codex|grok]
 
-Discover models from /v1/models or /api/tags, then verify that the endpoint
-serves the Anthropic /v1/messages protocol. Requires curl and jq.
+Lists the endpoint's models from /v1/models or /api/tags, then sends one
+short request for the model on each CLI's API route: claude to /v1/messages,
+codex to /v1/responses and grok to /v1/chat/completions. grok is checked
+only without a token and with a /v1/models catalog; agy is unsupported.
+--cli checks one route. A passing route shows that the endpoint answers that
+API for the model, not that tools or a full session work.
+
+Without a model id the first listed model is checked; with --save-profile
+an interactive terminal offers a choice, and otherwise more than one model
+needs an explicit model id. Without a URL, the launch profile named by
+AGENT_LAUNCH_PROFILE supplies its provider_url and model.
+
+--save-profile NAME writes provider_url, model and, if you accept the
+model's advertised max_model_len, context_window to that launch profile,
+only after a route passes. Nothing else is ever written.
+
+Exit status: 0 if any checked route passes, 1 if none does or saving fails,
+2 for invalid usage. Requires curl and jq.
 
 Environment:
-  PROBE_TIMEOUT         message probe timeout in seconds (default: 90)
-  AGENT_PROVIDER_TOKEN  optional endpoint token
+  PROBE_TIMEOUT         seconds per API request (default: 90)
+  AGENT_PROVIDER_TOKEN  optional endpoint token, sent only to this endpoint
 EOF
 }
 
-probe_provider() {
-    case "${1:-}" in
-        -h|--help|help) probe_provider_usage; return 0 ;;
-        "") probe_provider_usage >&2; return 2 ;;
+# One short request on one CLI's API route. The token travels to curl on
+# stdin, never in its arguments.
+probe_provider_route() {
+    local cli=$1 url=$2 model=$3 response=$4 endpoint check name payload http_status curl_status
+    local headers="Authorization: Bearer $token"
+    case "$cli" in
+        claude) endpoint=messages; check='.type == "message"'; name='an Anthropic message'
+            headers+=$'\nanthropic-version: 2023-06-01\nx-api-key: '"$token" ;;
+        codex) endpoint=responses; name='a Responses result'
+            check='.object == "response" and .error == null and (.status == "completed" or .status == "incomplete")' ;;
+        grok) endpoint=chat/completions; check='.choices[0].message | type == "object"'; name='a Chat Completions result' ;;
     esac
-    if [ "$#" -gt 2 ]; then
-        probe_provider_usage >&2
-        return 2
+    if [ "$cli" = codex ]; then
+        payload=$(jq -nc --arg model "$model" '{model:$model, input:"hi", max_output_tokens:16, store:false}')
+    else
+        payload=$(jq -nc --arg model "$model" '{model:$model, max_tokens:1, messages:[{role:"user", content:"hi"}]}')
     fi
+    if http_status=$(curl -sS --max-time "$timeout" -o "$response" -w '%{http_code}' \
+        -X POST "$url/v1/$endpoint" -H 'content-type: application/json' -H @- \
+        --data "$payload" <<<"$headers" 2>/dev/null); then
+        curl_status=0
+    else
+        curl_status=$?
+    fi
+    if [ "$curl_status" -eq 28 ]; then
+        echo "no answer within ${timeout}s; the model may still be loading"
+    elif [ "$curl_status" -ne 0 ]; then
+        echo "request to /v1/$endpoint failed (curl exit $curl_status)"
+    elif [ "$http_status" = 200 ] && jq -e "$check" "$response" >/dev/null 2>&1; then
+        echo "/v1/$endpoint"
+        return 0
+    else
+        echo "HTTP $http_status from /v1/$endpoint, not $name"
+    fi
+    return 1
+}
+
+probe_provider() {
+    local clis=(claude codex grok) save='' args=()
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            -h|--help|help) probe_provider_usage; return 0 ;;
+            --cli)
+                case "${2:-}" in
+                    claude|codex|grok) clis=("$2"); shift ;;
+                    *) probe_provider_usage >&2; return 2 ;;
+                esac ;;
+            --save-profile)
+                [ -n "${2:-}" ] || { probe_provider_usage >&2; return 2; }
+                save=$2; shift ;;
+            -*) probe_provider_usage >&2; return 2 ;;
+            *) args+=("$1") ;;
+        esac
+        shift
+    done
+    local dependency
     for dependency in curl jq; do
         if ! command -v "$dependency" >/dev/null 2>&1; then
             echo "error: probeProvider requires $dependency" >&2
             return 1
         fi
     done
+    local dir=${BASH_SOURCE[0]%/*}
+    [ "$dir" != "${BASH_SOURCE[0]}" ] || dir=.
+    # shellcheck source=h-app/h-agent-launch-profile.sh
+    . "$dir/h-agent-launch-profile.sh" || return 2
 
-    local url=$1 requested_model=${2:-} timeout=${PROBE_TIMEOUT:-90}
+    local url requested_model='' timeout=${PROBE_TIMEOUT:-90}
     local token=${AGENT_PROVIDER_TOKEN:-local-endpoint-no-token}
-    local list_timeout=10
-    local models='' route='' response http_status curl_status payload probe_model
-    local tmpdir
-    url=${url%/}
+    case "${#args[@]}" in
+        0)
+            # The launch profile's own endpoint; saving it again is pointless.
+            if [ -n "$save" ] || [ -z "${AGENT_LAUNCH_PROFILE:-}" ]; then
+                probe_provider_usage >&2
+                return 2
+            fi
+            hap_resolve_launch_profile || return 2
+            if [ -z "$hap_provider_url" ]; then
+                echo "error: launch profile '$AGENT_LAUNCH_PROFILE' has no provider_url" >&2
+                return 2
+            fi
+            url=$hap_provider_url requested_model=$hap_model ;;
+        1|2) url=${args[0]} requested_model=${args[1]:-} ;;
+        *) probe_provider_usage >&2; return 2 ;;
+    esac
+    if ! hap_valid_provider "$url" "${requested_model:-model}"; then
+        echo 'error: give an http(s) server address without credentials, query or quotes,' >&2
+        echo '       and a plain model id' >&2
+        return 2
+    fi
+    if [ -n "$save" ] && ! hap_profile_path "$save" >/dev/null; then
+        return 2
+    fi
+    if [[ $token =~ [[:cntrl:]] ]]; then
+        echo 'error: invalid AGENT_PROVIDER_TOKEN' >&2
+        return 2
+    fi
+    url=${url%"${url##*[!/]}"}
     url=${url%/v1}
-    url=${url%/}
+    url=${url%"${url##*[!/]}"}
 
-    response=$(curl -fsS --max-time "$list_timeout" "$url/v1/models" 2>/dev/null || true)
-    if [ -n "$response" ]; then
-        models=$(printf '%s' "$response" | jq -r '.data[]?.id | select(type == "string" and length > 0)' 2>/dev/null || true)
-    fi
-    if [ -n "$models" ]; then
-        route=/v1/models
-    else
-        response=$(curl -fsS --max-time "$list_timeout" "$url/api/tags" 2>/dev/null || true)
-        if [ -n "$response" ]; then
-            models=$(printf '%s' "$response" | jq -r '.models[]?.name | select(type == "string" and length > 0)' 2>/dev/null || true)
+    local listing='' route schema models='' line
+    for route in /v1/models /api/tags; do
+        if [ "$route" = /v1/models ]; then schema='.data[]? | [.id, (.max_model_len // "")]'
+        else schema='.models[]? | [.name, ""]'; fi
+        # Tab-separated id and advertised window; ids with controls are dropped.
+        if listing=$(curl -fsS -H @- --max-time 10 "$url$route" <<<"Authorization: Bearer $token" 2>/dev/null |
+            jq -r "$schema"' | select((.[0] | type == "string" and length > 0 and (test("[[:cntrl:]]") | not)))
+                | [.[0], (if (.[1] | type == "number") and .[1] > 0 and .[1] == (.[1] | floor) then (.[1] | tostring) else "" end)]
+                | @tsv' 2>/dev/null) && [ -n "$listing" ]; then
+            break
         fi
-        [ -n "$models" ] && route=/api/tags
-    fi
-    if [ -z "$models" ]; then
-        echo "NOT USABLE — could not list models from $url/v1/models or $url/api/tags" >&2
+        listing=''
+    done
+    if [ -z "$listing" ]; then
+        echo 'NOT USABLE — could not list models from /v1/models or /api/tags' >&2
         return 1
     fi
-
+    models=$(cut -f1 <<<"$listing")
     printf 'serves (from %s):\n' "$route"
     printf '%s\n' "$models" | sed 's/^/  /'
+
+    local model='' count
+    count=$(wc -l <<<"$models")
     if [ -n "$requested_model" ]; then
         if ! grep -Fqx -- "$requested_model" <<<"$models"; then
             echo "error: '$requested_model' is not served by this endpoint" >&2
             return 1
         fi
-        probe_model=$requested_model
+        model=$requested_model
+    elif [ -n "$save" ] && [ "$count" -gt 1 ]; then
+        if [ ! -t 0 ]; then
+            echo 'error: this endpoint serves several models; name one to save' >&2
+            return 2
+        fi
+        local i=1 choice
+        while IFS= read -r line; do printf '  %d) %s\n' "$i" "$line" >&2; i=$((i + 1)); done <<<"$models"
+        printf 'Model to save [1-%d]: ' "$count" >&2
+        if ! IFS= read -r choice || [[ ! $choice =~ ^[1-9][0-9]*$ ]] || [ "$choice" -gt "$count" ]; then
+            echo 'aborted; nothing saved' >&2
+            return 1
+        fi
+        model=$(sed -n "${choice}p" <<<"$models")
     else
-        probe_model=$(head -n 1 <<<"$models")
+        model=${models%%$'\n'*}
+    fi
+    if ! hap_valid_provider "$url" "$model"; then
+        echo "error: h-agent cannot use the model id '$model'" >&2
+        return 1
     fi
 
-    payload=$(jq -nc --arg model "$probe_model" \
-        '{model: $model, max_tokens: 1, messages: [{role: "user", content: "hi"}]}') || return 1
+    local tmpdir cli result passed=0
     tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/h-agent-probe.XXXXXXXX") || return 1
-    response=$tmpdir/response
     trap 'rm -rf "$tmpdir"' RETURN
-    if http_status=$(curl -sS --max-time "$timeout" -o "$response" -w '%{http_code}' \
-        -X POST "$url/v1/messages" \
-        -H 'content-type: application/json' \
-        -H 'anthropic-version: 2023-06-01' \
-        -H "x-api-key: $token" \
-        --data "$payload"); then
-        curl_status=0
-    else
-        curl_status=$?
+    printf 'checks for %s:\n' "$model"
+    for cli in "${clis[@]}"; do
+        if [ "$cli" = grok ] && [ -n "${AGENT_PROVIDER_TOKEN:-}" ]; then
+            printf '  %-7s SKIPPED  h-agent sends grok no endpoint token\n' grok
+        elif [ "$cli" = grok ] && [ "$route" != /v1/models ]; then
+            printf '  %-7s SKIPPED  grok needs a /v1/models catalog\n' grok
+        elif result=$(probe_provider_route "$cli" "$url" "$model" "$tmpdir/$cli"); then
+            passed=$((passed + 1))
+            printf '  %-7s OK       %s\n' "$cli" "$result"
+        else
+            printf '  %-7s FAILED   %s\n' "$cli" "$result"
+        fi
+    done
+    [ "${#clis[@]}" -eq 1 ] || printf '  %-7s SKIPPED  local endpoints unsupported\n' agy
+    if [ "$passed" -eq 0 ]; then
+        echo 'NOT USABLE — no checked route answered; nothing saved' >&2
+        return 1
     fi
+    printf 'export AGENT_PROVIDER_URL=%q\n' "$url"
+    printf 'export AGENT_PROVIDER_MODEL=%q\n' "$model"
+    [ -n "$save" ] || return 0
 
-    if [ "$curl_status" -eq 28 ]; then
-        echo "NO ANSWER within ${timeout}s — the model may still be loading (cold start)" >&2
-        return 1
+    # The advertised window is an offer, never a guess.
+    local window='' advertised answer
+    advertised=$(awk -F'\t' -v m="$model" '$1 == m { print $2; exit }' <<<"$listing")
+    if [[ $advertised =~ ^[1-9][0-9]{0,8}$ ]] && [ -t 0 ]; then
+        printf 'Save context_window %s (the endpoint'"'"'s max_model_len for %s)? [y/N] ' \
+            "$advertised" "$model" >&2
+        IFS= read -r answer || answer=''
+        case "$answer" in y|Y|yes|YES) window=$advertised ;; esac
     fi
-    if [ "$curl_status" -ne 0 ]; then
-        echo "NOT USABLE — request to $url/v1/messages failed (curl exit $curl_status)" >&2
-        return 1
-    fi
-    if [ "$http_status" = 200 ] && jq -e '.type == "message"' "$response" >/dev/null 2>&1; then
-        echo "USABLE by claude (model: $probe_model)"
-        printf 'export AGENT_PROVIDER_URL=%q\n' "$url"
-        printf 'export AGENT_PROVIDER_MODEL=%q\n' "$probe_model"
-        [ -n "${AGENT_PROVIDER_TOKEN:-}" ] && printf 'export AGENT_PROVIDER_TOKEN=%q\n' "$AGENT_PROVIDER_TOKEN"
-        return 0
-    fi
-    if [ "$http_status" = 404 ]; then
-        echo "NOT USABLE — /v1/messages returned 404 for a model this endpoint serves" >&2
-        return 1
-    fi
-    echo "NOT USABLE — HTTP $http_status, and the reply was not an Anthropic message" >&2
-    sed -n '1,10{s/^/  /;p;}' "$response" >&2
-    return 1
+    hap_save_provider_profile "$save" "$url" "$model" "$window"
 }
 
 mcp_usage() {
