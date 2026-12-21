@@ -11,6 +11,7 @@ for cli in claude agy codex grok; do
     cat >"$tmp/$cli" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$@" >"$FAKE_DIR/argv"
+printf '%s' "${CODEX_HOME:-}" >"$FAKE_DIR/codex-home"
 cat >"$FAKE_DIR/stdin"
 [ -z "${FAKE_SLEEP:-}" ] || sleep "$FAKE_SLEEP"
 if [ -n "${FAKE_BUSY:-}" ]; then
@@ -182,23 +183,48 @@ check "$out" "r['provider'] == 'grok'"
 { grep -qx -- --reasoning-effort "$tmp/out/argv" && grep -qx low "$tmp/out/argv"; } || fail 'grok effort'
 FAKE_STREAM="$tmp/codex.jsonl" "$root/h-agent" run codex --effort=medium --json hi >/dev/null
 grep -qx 'model_reasoning_effort="medium"' "$tmp/out/argv" || fail 'codex effort'
-[ "$(FAKE_STREAM="$tmp/claude.jsonl" "$root/h-agent" run --session plain hello)" = Hello ] || fail 'default CLI'
 
-# A session recalls completed exchanges and stores only successes.
-FAKE_STREAM="$tmp/codex.jsonl" "$root/h-agent" run codex --session s1 --json 'first question' >/dev/null
-FAKE_STREAM="$tmp/grokfail.jsonl" "$root/h-agent" run grok --session s1 --json 'lost question' >/dev/null || true
-out=$(FAKE_STREAM="$tmp/grok.jsonl" "$root/h-agent" run grok --session s1 --json 'second question')
-check "$out" "r['history_turns_included'] == 1 and r['history_truncated'] is False"
-grep -q 'first question' "$tmp/out/stdin" || fail 'session history not sent'
-! grep -q 'lost question' "$tmp/out/stdin" || fail 'failed run was stored'
-[ "$(wc -l <"$HOME/.h-agent/sessions/s1.jsonl")" = 2 ] || fail 'session rows'
-
-# External history arrives as JSON on stdin.
-out=$(FAKE_STREAM="$tmp/claude.jsonl" "$root/h-agent" run claude --input-format json --stream - \
-    <<<'{"prompt":"now","history":[{"role":"user","content":"before"},{"role":"assistant","content":"answer"}]}')
-check "$(tail -n 1 <<<"$out")" "r['type'] == 'run.completed' and r['history_turns_included'] == 1"
+# Neither a standalone prompt nor caller-supplied history starts a local session.
+"$root/h-agent" run claude 'one shot' >/dev/null
+[ ! -e "$HOME/.h-agent/sessions" ] || fail 'standalone run created a session store'
+cat >"$tmp/external.json" <<'EOF'
+{"prompt":"now\n","history":[
+  {"role":"user","content":"one"},{"role":"assistant","content":"a"},
+  {"role":"user","content":"two"},{"role":"assistant","content":"b"},
+  {"role":"user","content":"old"},{"role":"assistant","content":"omit"},
+  {"role":"user","content":"before"},{"role":"assistant","content":"answer"}]}
+EOF
+out=$(FAKE_STREAM="$tmp/claude.jsonl" "$root/h-agent" run claude --input-format json --json - <"$tmp/external.json")
+check "$out" "r['history_turns_included'] == 4 and r['history_truncated'] is False"
+out=$(FAKE_STREAM="$tmp/claude.jsonl" "$root/h-agent" run claude --input-format json --history-turns 1 \
+    --stream - <"$tmp/external.json")
+check "$(tail -n 1 <<<"$out")" "r['type'] == 'run.completed' and r['history_turns_included'] == 1 and r['history_truncated']"
 check "$(tail -n 1 <<<"$out")" "r['model'] == 'primary-answer'"
-{ grep -q before "$tmp/out/stdin" && grep -q now "$tmp/out/stdin"; } || fail 'external history'
+printf 'Prior conversation (quoted history)\n[user] before\n[assistant] answer\n\nCurrent user message\nnow\n' |
+    cmp - "$tmp/out/stdin" || fail 'external history selection or prompt changed'
+[ ! -e "$HOME/.h-agent/sessions" ] || fail 'external history created a session store'
+
+# Recall crosses vendor and account boundaries. Only original successful turns persist.
+[ "$(FAKE_STREAM="$tmp/claude.jsonl" "$root/h-agent" run --session s1 older)" = Hello ] || fail 'default CLI'
+sed 's/"Hello"/"First answer"/' "$tmp/codex.jsonl" >"$tmp/first.jsonl"
+out=$(XDG_CONFIG_HOME="$tmp/xdg" FAKE_STREAM="$tmp/first.jsonl" "$root/h-agent" run codex \
+    --account work --session s1 --history-turns 0 --json 'first question')
+check "$out" "r['response'] == 'First answer' and r['history_turns_included'] == 0 and r['history_truncated']"
+[ "$(cat "$tmp/out/codex-home")" = "$tmp/xdg/h-agent/accounts/codex/work" ] || fail 'named account lost'
+printf 'first question' | cmp - "$tmp/out/stdin" || fail 'disabled recall changed the prompt'
+status=0
+FAKE_STREAM="$tmp/grokfail.jsonl" "$root/h-agent" run grok --session s1 --json 'lost question' >/dev/null || status=$?
+[ "$status" = 1 ] || fail 'expected failed turn'
+out=$(printf 'second question\n\n' | FAKE_STREAM="$tmp/claude.jsonl" "$root/h-agent" run claude \
+    --session s1 --history-turns 1 --stream -)
+check "$(tail -n 1 <<<"$out")" "r['type'] == 'run.completed' and r['response'] == 'Hello' and r['history_turns_included'] == 1 and r['history_truncated']"
+printf 'Prior conversation (quoted history)\n[user] first question\n[assistant] First answer\n\nCurrent user message\nsecond question\n\n' |
+    cmp - "$tmp/out/stdin" || fail 'session history selection or prompt changed'
+session=$HOME/.h-agent/sessions/s1.jsonl
+[ "$(wc -l <"$session")" = 3 ] || fail 'session row count'
+jq -se 'map([.prompt,.response]) == [["older","Hello"],["first question","First answer"],["second question\n\n","Hello"]]' \
+    "$session" >/dev/null || fail 'expected one original prompt and final answer per successful turn'
+cp "$session" "$tmp/committed"
 
 # A completed answer that cannot be stored fails without a response.
 stream blank <<'EOF'
@@ -272,7 +298,7 @@ wait "$holder"
 [ "$status" = 130 ] || fail "queued cancel exit $status"
 check "$(cat "$tmp/queued.out")" "r['status'] == 'cancelled'"
 [ ! -e "$tmp/out/argv" ] || fail 'a cancelled queued run started the CLI'
-[ "$(wc -l <"$HOME/.h-agent/sessions/s1.jsonl")" = 2 ] || fail 'queued run stored'
+cmp "$session" "$tmp/committed" || fail 'queued cancellation changed history'
 
 # h-agent session lists and forgets local run sessions, before any profile
 # or CLI is resolved, and creates nothing just by listing.
