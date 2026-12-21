@@ -210,15 +210,17 @@ Environment:
 EOF
 }
 
-# One short request on one CLI's API route. The token travels to curl on
-# stdin, never in its arguments.
+# One short request on one CLI's API route, authenticated as the launcher
+# does it: claude and grok send the token or the placeholder, codex sends the
+# token or nothing. Headers travel to curl on stdin, never in its arguments.
 probe_provider_route() {
     local cli=$1 url=$2 model=$3 response=$4 endpoint check name payload http_status curl_status
-    local headers="Authorization: Bearer $token"
+    local headers="Authorization: Bearer ${token:-local-endpoint-no-token}"
     case "$cli" in
         claude) endpoint=messages; check='.type == "message"'; name='an Anthropic message'
-            headers+=$'\nanthropic-version: 2023-06-01\nx-api-key: '"$token" ;;
+            headers+=$'\nanthropic-version: 2023-06-01' ;;
         codex) endpoint=responses; name='a Responses result'
+            headers=${token:+"Authorization: Bearer $token"}
             check='.object == "response" and .error == null and (.status == "completed" or .status == "incomplete")' ;;
         grok) endpoint=chat/completions; check='.choices[0].message | type == "object"'; name='a Chat Completions result' ;;
     esac
@@ -227,7 +229,8 @@ probe_provider_route() {
     else
         payload=$(jq -nc --arg model "$model" '{model:$model, max_tokens:1, messages:[{role:"user", content:"hi"}]}')
     fi
-    if http_status=$(curl -sS --max-time "$timeout" -o "$response" -w '%{http_code}' \
+    # -q ignores any .curlrc, so nothing redirects or adds to these requests.
+    if http_status=$(curl -q -sS --max-time "$timeout" -o "$response" -w '%{http_code}' \
         -X POST "$url/v1/$endpoint" -H 'content-type: application/json' -H @- \
         --data "$payload" <<<"$headers" 2>/dev/null); then
         curl_status=0
@@ -278,7 +281,7 @@ probe_provider() {
     . "$dir/h-agent-launch-profile.sh" || return 2
 
     local url requested_model='' timeout=${PROBE_TIMEOUT:-90}
-    local token=${AGENT_PROVIDER_TOKEN:-local-endpoint-no-token}
+    local token=${AGENT_PROVIDER_TOKEN:-}
     case "${#args[@]}" in
         0)
             # The launch profile's own endpoint; saving it again is pointless.
@@ -316,7 +319,7 @@ probe_provider() {
         if [ "$route" = /v1/models ]; then schema='.data[]? | [.id, (.max_model_len // "")]'
         else schema='.models[]? | [.name, ""]'; fi
         # Tab-separated id and advertised window; ids with controls are dropped.
-        if listing=$(curl -fsS -H @- --max-time 10 "$url$route" <<<"Authorization: Bearer $token" 2>/dev/null |
+        if listing=$(curl -q -fsS -H @- --max-time 10 "$url$route" <<<"${token:+Authorization: Bearer $token}" 2>/dev/null |
             jq -r "$schema"' | select((.[0] | type == "string" and length > 0 and (test("[[:cntrl:]]") | not)))
                 | [.[0], (if (.[1] | type == "number") and .[1] > 0 and .[1] == (.[1] | floor) then (.[1] | tostring) else "" end)]
                 | @tsv' 2>/dev/null) && [ -n "$listing" ]; then
@@ -397,7 +400,7 @@ probe_provider() {
             echo 'aborted; nothing saved' >&2
             return 1
         fi
-        case "$answer" in y|Y|yes|YES) window=$advertised ;; esac
+        case "$answer" in [yY]|[yY][eE][sS]) window=$advertised ;; esac
     fi
     hap_save_provider_profile "$save" "$url" "$model" "$window"
 }
