@@ -423,8 +423,34 @@ done
 # Codex takes approval before exec and exec's own options after it.
 output=$("$root/h-agent" run codex -a on-request -o last.txt -m m1 hello </dev/null)
 args=$(grep '^ARG=' <<<"$output" | tr '\n' ' ')
-assert_has_sub "$args" 'ARG=-a ARG=on-request ARG=exec ARG=-o ARG=last.txt ARG=-m ARG=m1 ARG=- '
+assert_has_sub "$args" 'ARG=-a ARG=on-request ARG=exec ARG=--ephemeral ARG=-o ARG=last.txt ARG=-m ARG=m1 ARG=- '
 assert_lacks "$output" 'ARG=--dangerously-bypass-approvals-and-sandbox'
+# h-agent run keeps no Claude or Codex transcript, adding each switch once;
+# direct native launches are left alone.
+for args in 'claude hi' 'claude --no-session-persistence hi' 'claude -- hi'; do
+    # shellcheck disable=SC2086
+    output=$("$root/h-agent" run $args </dev/null)
+    [ "$(count "$output" '^ARG=--no-session-persistence$')" = 1 ] || fail "claude persistence: $args"
+done
+assert_has_sub "$(grep '^ARG=' <<<"$("$root/h-agent" run claude --model m1 hi </dev/null)" | tr '\n' ' ')" \
+    'ARG=-p ARG=--no-session-persistence ARG=--model ARG=m1 '
+for args in 'codex hi' 'codex --ephemeral hi' 'codex -m m1 -- hi'; do
+    # shellcheck disable=SC2086
+    output=$("$root/h-agent" run $args </dev/null)
+    [ "$(count "$output" '^ARG=--ephemeral$')" = 1 ] || fail "codex persistence: $args"
+done
+output=$("$root/h-agent" run codex --json hi 2>&1 >/dev/null </dev/null || true)
+assert_has_sub "$(grep '^ARG=' <<<"$output" | tr '\n' ' ')" 'ARG=exec ARG=--ephemeral '
+output=$("$root/h-agent" run claude --session p5 --json hi 2>&1 >/dev/null </dev/null || true)
+[ "$(count "$output" '^ARG=--no-session-persistence$')" = 1 ] || fail 'structured claude persistence'
+for args in 'claude -p hi' 'codex exec hi' 'grok -p hi' 'agy -p hi'; do
+    # shellcheck disable=SC2086
+    output=$("$root/h-agent" $args </dev/null)
+    assert_lacks "$output" 'ARG=--no-session-persistence'
+    assert_lacks "$output" 'ARG=--ephemeral'
+done
+assert_lacks "$("$root/h-agent" run grok hi </dev/null)" 'ARG=--ephemeral'
+
 # A run variable inherited from the environment does not select run mode.
 assert_has "$(run=1 "$root/h-agent" codex --version)" 'ARG=--version'
 assert_lacks "$(run=1 "$root/h-agent" claude </dev/null)" 'ARG=-p'
