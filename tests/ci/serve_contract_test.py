@@ -33,6 +33,11 @@ if os.environ.get("CHECK_LOCAL_CLAUDE"):
     assert os.environ["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:9"
     assert os.environ["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "lab-local"
     assert "--dangerously-skip-permissions" not in sys.argv
+if os.environ.get("CHECK_ACCOUNT"):
+    root = Path(os.environ["CLAUDE_CONFIG_DIR" if cli == "claude" else "GROK_HOME"])
+    expected = "fixture-secret-" + cli if root.name == "work" else None
+    assert os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") == (expected if cli == "claude" else None)
+    assert os.environ.get("XAI_API_KEY") == (expected if cli == "grok" else None)
 prompt = sys.stdin.read()
 if cli == "agy":
     prompt = json.loads(prompt)["message"]["content"]
@@ -113,6 +118,7 @@ class Contract(unittest.TestCase):
             reply = conn.getresponse()
             raw = reply.read()
             self.assertFalse(self.token.encode() in raw)
+            self.assertNotIn(b"fixture-secret-", raw)
             self.assertEqual(reply.status, status, (method, path))
             if reply.getheader("Content-Type") == "text/event-stream":
                 events = []
@@ -233,6 +239,22 @@ class Contract(unittest.TestCase):
             self.assertIn("qa-model", argv)
             self.assertIn("low", " ".join(argv))
         self.assertEqual(self.request("GET", "/api/v1/sessions")["sessions"], [])
+
+    def test_saved_account_is_selected_for_one_turn_only(self):
+        self.start(CHECK_ACCOUNT="1")
+        for cli in ("claude", "grok"):
+            env = dict(HOME=str(self.home), PATH=str(self.bin) + os.pathsep + os.defpath)
+            subprocess.run([self.bin / "h-agent", "account", "prepare", cli, "work"],
+                           env=env, stdout=subprocess.DEVNULL, check=True, timeout=5)
+            key = self.home / ".config/h-agent/accounts" / cli / "work/.h-agent-token"
+            key.write_text("fixture-secret-" + cli)
+            key.chmod(0o600)
+            self.assertIn({"provider": cli, "name": "work", "state": "prepared"},
+                          self.request("GET", "/api/v1/accounts")["accounts"])
+            self.request("GET", "/api/v1/capabilities")
+            body = {"provider": cli, "prompt": "hello", "store": False}
+            self.turn(dict(body, account="work"), cli)
+            self.turn(body, cli)
 
     def test_cloud_mcp_profiles_reach_codex(self):
         profiles = self.home / ".config/h-agent/profiles"

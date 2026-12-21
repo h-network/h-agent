@@ -207,6 +207,7 @@ an account on the host.
 | `--history-turns`, `--history-bytes`, `--history-age` | `history_turns`, `history_budget_bytes`, `history_age` | HTTP uses integer bytes and bounded limits. |
 | `session list [--json]`, `session forget [--] NAME` | `GET /sessions`, `DELETE /sessions/ID` | Only served transcripts. |
 | Read, rename or copy a transcript | `GET /sessions/ID/history`, `POST /sessions/ID/rename` or `/fork` | Independent of native CLI session IDs. |
+| `account list PROVIDER` | `GET /accounts` | Shows names and preparation state for all providers. |
 | `account prepare`, `account status` | `POST /accounts/PROVIDER/NAME/prepare`, `GET /accounts/PROVIDER/NAME/status` | Requires `accounts`. Output is limited to state. |
 | `probeProvider` or `probe-provider`, `--cli`, URL, model, `--save-profile` | `POST /probe` | Requires `probe`. A job checks selected API routes. |
 | `mcp list`, `add`, `remove` | `GET /mcp`, `GET /mcp/templates`, `POST /mcp`, `DELETE /mcp/NAME` | Read summaries or select an approved template. |
@@ -215,7 +216,7 @@ an account on the host.
 | `account login`, interactive launch, native `fork` or resume | `POST /host-requests` | Local operator controls the terminal and decision. |
 | `serve --requests`, `--consent ID`, `--deny ID` | Local shell only | A bearer cannot grant its own request. |
 | Other `<cli> mcp …`, arbitrary vendor flags, login options, raw command or credential bindings | Use the corresponding CLI directly on the host | Unrestricted arguments would expose program execution, files or credentials. |
-| `setup telegram [NAME]`, `serve [--port N] [--client telegram[:NAME]] [--manage LIST] SESSION`, cwd, account roots, installation and seeding | Host setup | Start or restart the process locally. No HTTP bind, install, root or directory switch. |
+| `setup PROVIDER`, `setup telegram [NAME]`, `serve [--port N] [--client telegram[:NAME]] [--manage LIST] SESSION`, cwd, account roots, installation and seeding | Host setup | Enter credentials locally. No HTTP bind, install, root or directory switch. |
 
 ### Switch CLI without losing the conversation
 
@@ -428,6 +429,14 @@ has no HTTP route. The following examples show HTTP request bodies. Substitute a
 names and addresses from your own setup.
 
 ### Accounts and profiles
+
+Run [`h-agent setup <cli>`](../README.md#vendor-accounts) on the host
+to configure named logins. Credential entry stays in the terminal.
+For example, `{"provider":"claude","account":"work","prompt":"Hello"}`
+selects the private Claude `work` login for one `POST /runs` request.
+Use `profile` independently for model and behavior settings. No API
+request needs a provider token. History follows the conversation ID across
+account changes.
 
 `GET /accounts` returns `accounts` with provider, name and state.
 `GET /profiles` returns `profiles` with name, local flag and history defaults.

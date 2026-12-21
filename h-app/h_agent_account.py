@@ -1,13 +1,18 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-"""Prepare or resolve a private vendor configuration directory."""
+"""Private provider directories and per-account credentials."""
 
 from contextlib import contextmanager, suppress
+import fcntl
 import os
+import secrets
 from pathlib import Path
 import re
 import shlex
 import stat
 import sys
+
+TOKEN_FILE = ".h-agent-token"
+TOKEN_ENV = {"claude": "CLAUDE_CODE_OAUTH_TOKEN", "grok": "XAI_API_KEY"}
 
 
 def check_directory(path, config, info, kind="account"):
@@ -76,21 +81,120 @@ def private_config_dir(action, *parts, config=None):
         os.close(fd)
 
 
-def main(args):
-    if len(args) != 3 or args[0] not in ("path", "prepare", "resolve"):
-        print("usage: h_agent_account.py path|prepare|resolve CLI NAME", file=sys.stderr)
-        return 2
-    action, cli, name = args
-    if action == "prepare":
-        os.umask(0o077)
+def read_private(directory, filename, limit):
+    fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
     try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600):
+            raise PermissionError("configuration requires a private, user-owned 0600 file")
+        raw = os.read(fd, limit + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > limit:
+        raise ValueError("configuration too large")
+    return raw
+
+
+def write_private(directory, target, body, *, replace):
+    staged = ".tmp." + secrets.token_hex(12)
+    fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                 0o600, dir_fd=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(body)
+        if replace:
+            os.replace(staged, target, src_dir_fd=directory, dst_dir_fd=directory)
+        else:
+            os.link(staged, target, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+    finally:
+        with suppress(FileNotFoundError):
+            os.unlink(staged, dir_fd=directory)
+
+
+def account_names(cli, *, config=None):
+    """Include the implicit default, then only usable, private named directories."""
+    if cli not in ("claude", "codex", "grok", "agy"):
+        raise ValueError("invalid CLI")
+    yield "default"
+    if cli == "agy":
+        return
+    try:
+        with private_config_dir("resolve", "accounts", cli, config=config) as (_, directory):
+            names = sorted(os.listdir(directory))
+    except FileNotFoundError:
+        return
+    for name in names:
+        if name != "default":
+            with suppress(ValueError, OSError):
+                with account_dir(cli, name, "resolve", config=config):
+                    yield name
+
+
+def validate_token(token):
+    if not re.fullmatch(r"[!-~]{1,16384}", token):
+        raise ValueError("invalid provider token")
+    return token
+
+
+def saved_token(directory):
+    try:
+        raw = read_private(directory, TOKEN_FILE, 16384)
+    except FileNotFoundError:
+        return None
+    if not raw.isascii():
+        raise ValueError("invalid provider token")
+    return validate_token(raw.decode("ascii"))
+
+
+def update_token(cli, name, token, previous):
+    """Compare under lock so two overlapping prompts cannot overwrite each other."""
+    with account_dir(cli, name, "prepare") as (_, directory):
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        if saved_token(directory) != previous:
+            raise ValueError("account changed during setup, please try again")
+        if token is None:
+            os.unlink(TOKEN_FILE, dir_fd=directory)
+        else:
+            write_private(directory, TOKEN_FILE, validate_token(token), replace=previous is not None)
+
+
+def load_token(cli, name):
+    with account_dir(cli, name, "resolve") as (_, directory):
+        fcntl.flock(directory, fcntl.LOCK_SH)
+        token = saved_token(directory)
+    if token is None:
+        raise ValueError("account token changed, please try again")
+    return token
+
+
+def main(args):
+    try:
+        if len(args) == 2 and args[0] == "list":
+            print("\n".join(account_names(args[1])))
+            return 0
+        if len(args) == 3 and args[:2] == ["key-status", "grok"]:
+            load_token("grok", args[2])
+            print("grok: a saved API key is configured; Grok checks it at launch")
+            return 0
+        if len(args) >= 3 and args[0] == "launch" and args[1] in TOKEN_ENV:
+            # Only the vendor receives the token. Never print it or pass it in argv.
+            cli, name = args[1:3]
+            os.environ[TOKEN_ENV[cli]] = load_token(cli, name)
+            os.execvp(cli, [cli, *args[3:]])
+        if len(args) != 3 or args[0] not in ("path", "prepare", "resolve"):
+            print("usage: h_agent_account.py path|prepare|resolve CLI NAME or list CLI", file=sys.stderr)
+            return 2
+        action, cli, name = args
+        if action == "prepare":
+            os.umask(0o077)
         with account_dir(cli, name, action) as (path, _):
             print(path)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     except FileNotFoundError:
-        print(f"error: unknown account, run h-agent account prepare {cli} {name}", file=sys.stderr)
+        print(f"error: unknown account, run h-agent account prepare {args[1]} {args[2]}", file=sys.stderr)
         return 3
     except PermissionError as exc:
         print(f"error: {exc}", file=sys.stderr)

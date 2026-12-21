@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-"""Pair a private Telegram chat and store its bot locally."""
+"""Set up named provider accounts or pair a private Telegram chat."""
 
 import getpass
 import http.client
@@ -7,6 +7,7 @@ import json
 import os
 import re
 import secrets
+import subprocess
 import sys
 import time
 from urllib.parse import urlsplit
@@ -14,8 +15,16 @@ import warnings
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from h_agent_client import load_client, save_client, telegram_api_base, validate_name, validate_token
+from h_agent_account import account_dir, saved_token, update_token, validate_token as provider_token
 
-USAGE = """usage: h-agent setup telegram [NAME]
+PROVIDERS = ("claude", "codex", "grok", "agy")
+USAGE = """usage: h-agent setup <claude|codex|grok|agy>
+       h-agent setup telegram [NAME]
+
+Enter an account name (default, work, etc.) and an optional hidden
+Claude OAuth token, OpenAI API key or xAI API key. Enter keeps an existing
+login. You can also use native sign-in now or later. agy has one login.
+Repeat for another account, then select it with 'run --account NAME'.
 
 Save a bot for one private chat. NAME defaults to default. Stop any other
 poller for this bot first. Enter the token at the hidden prompt, then
@@ -100,6 +109,75 @@ def confirm(prompt):
         raise SetupError("Cancelled.")
 
 
+def login(cli, name, key=None):
+    command = [os.path.join(os.path.dirname(os.path.abspath(__file__)), "h-agent"),
+               "account", "login", cli, name]
+    if key is not None:
+        # Codex owns the credential store. Never pass the key as an argument
+        # or relay diagnostics from a failed key import.
+        result = subprocess.run(command + ["--with-api-key"], input=(key + "\n").encode(),
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        result = subprocess.run(command)
+    if result.returncode:
+        raise SetupError(f"Sign-in failed for {cli} account '{name}'.")
+
+
+def setup_account(cli, name):
+    previous = None
+    try:
+        with account_dir(cli, name, "resolve") as (_, directory):
+            if cli != "codex":
+                previous = saved_token(directory)
+    except FileNotFoundError:
+        pass
+    label = {"claude": "Claude OAuth token", "codex": "OpenAI API key", "grok": "xAI API key"}[cli]
+    hint = "Enter to keep, - to clear" if previous else "Enter to skip"
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        token = getpass.getpass(f"{label} (hidden, {hint}): ").strip()
+    if previous and token == "-":
+        confirm(f"Clear the saved token for '{name}'? [y/N] ")
+        update_token(cli, name, None, previous)
+    elif token:
+        provider_token(token)
+        if cli == "codex":
+            confirm(f"Replace any existing Codex login for '{name}' with this key? [y/N] ")
+            login(cli, name, token)
+        else:
+            if previous:
+                confirm(f"Replace the saved token for '{name}'? [y/N] ")
+            update_token(cli, name, token, previous)
+            print("Token saved. The CLI will check it at launch.")
+            if cli == "grok":
+                print("Grok uses an active native session before the saved API key.")
+        return
+    elif previous:
+        print("Kept the saved token.")
+        return
+    method = "device code" if cli == "codex" else "native login"
+    if input(f"Sign in now using {method}? [y/N] ").strip().lower() in ("y", "yes"):
+        login(cli, name)
+    else:
+        with account_dir(cli, name, "prepare"):
+            pass
+        print(f"To sign in later, run 'h-agent account login {cli} {name}'.")
+
+
+def setup_accounts(cli):
+    if cli == "agy":
+        print("agy uses its single native default account.")
+        login(cli, "default")
+        return
+    name = input("Profile name [default]: ").strip() or "default"
+    while True:
+        setup_account(cli, name)
+        print(f"Use 'AGENT_ACCOUNT={name} h-agent {cli}' or 'h-agent run {cli} --account {name} PROMPT'.")
+        if input("Add another profile? [y/N] ").strip().lower() not in ("y", "yes"):
+            return
+        name = input("Profile name: ").strip()
+
+
 def setup(name):
     override = telegram_api_base()
     base = override or "https://api.telegram.org"
@@ -146,9 +224,27 @@ def setup(name):
 
 
 def main(argv):
-    if argv in (["-h"], ["--help"], ["help"], ["telegram", "-h"], ["telegram", "--help"]):
+    if argv in (["-h"], ["--help"], ["help"]) or (len(argv) == 2 and
+            argv[0] in (*PROVIDERS, "telegram") and argv[1] in ("-h", "--help")):
         print(USAGE)
         return 0
+    if len(argv) == 1 and argv[0] in PROVIDERS:
+        if not sys.stdin.isatty():
+            print("h-agent setup requires an interactive terminal", file=sys.stderr)
+            return 2
+        try:
+            setup_accounts(argv[0])
+        except (KeyboardInterrupt, EOFError):
+            print("\nSetup cancelled.", file=sys.stderr)
+        except getpass.GetPassWarning:
+            print("Cannot hide the token on this terminal.", file=sys.stderr)
+        except (SetupError, ValueError) as exc:
+            print(f"h-agent setup: {exc}", file=sys.stderr)
+        except OSError:
+            print("Cannot access the account. Check ownership and private permissions.", file=sys.stderr)
+        else:
+            return 0
+        return 1
     if len(argv) not in (1, 2) or argv[0] != "telegram":
         print(USAGE, file=sys.stderr)
         return 2
