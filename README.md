@@ -157,7 +157,9 @@ any account and home directory:
 - `AGENT_IDLE_COMPACTION`: `0` (default) turns claude's idle compaction off for the launch, `1` leaves it on; passed via `--settings`, so it beats `settings.json`
 - `AGENT_EFFORT` sets reasoning effort for all four CLIs. It defaults to `high`. An empty value uses the CLI's default. Claude and agy take `--effort`, Codex takes a `-c model_reasoning_effort` override and Grok takes `--reasoning-effort`. Supported values depend on the selected model.
 - Set `AGENT_PROVIDER_URL` and `AGENT_PROVIDER_MODEL` together to select a [local endpoint](#local-inference) and its model.
-- `AGENT_PROVIDER_SMALL_MODEL` optionally selects a smaller model for Claude.
+- `AGENT_PROVIDER_SMALL_MODEL` optionally selects Claude's background model
+  only when `AGENT_PROVIDER_URL` and `AGENT_PROVIDER_MODEL` supply the route.
+  A profile route uses its own model for background tasks.
 - `AGENT_PROVIDER_TOKEN` supplies an optional endpoint token.
 - `AGENT_CAPTURE` enables logging by default. Set it to `0` to disable logging.
 - `AGENT_CAPTURE_FILE`: capture log path (default `~/.local/state/h-agent/commands.jsonl`)
@@ -512,8 +514,8 @@ a local profile supplies `context_window` and leaves Grok's native window
 and compaction settings in place.
 
 **Codex** receives an explicit local `context_window` as
-`-c model_context_window=N` unless you set it natively. It preserves the
-native catalog and model instructions and imposes no cap of its own.
+`-c model_context_window=N` unless you set it natively. h-agent preserves
+the native catalog and model instructions and imposes no cap of its own.
 
 In offline tests with Codex 0.166.0 and the uncatalogued local model ID
 `qwen4-35b-a3b-obliterated`, Codex reported 95% of the requested window
