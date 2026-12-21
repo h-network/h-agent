@@ -682,9 +682,9 @@ if [ "${1:-}" = --log ] || [ "${1:-}" = log ]; then
     exit $?
 fi
 
-# Named vendor logins live in private directories managed by
-# h_agent_account.py; "default" is the CLI's own login. Only the CLI's root
-# variable changes, and only for this launch.
+# Vendor logins, including "default", live in private directories managed
+# by h_agent_account.py; agy keeps its own. Only the CLI's root variable
+# changes, and only for this launch.
 account_var() {
     case "$1" in
         claude) echo CLAUDE_CONFIG_DIR ;;
