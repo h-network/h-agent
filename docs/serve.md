@@ -431,8 +431,13 @@ names and addresses from your own setup.
 
 `GET /accounts` returns `accounts` with provider, name and state.
 `GET /profiles` returns `profiles` with name, local flag and history defaults.
-The `read` group exposes additional non-secret preferences. Account roots
-indicate preparation only. For the `accounts` group, send `{}` to
+The `read` group exposes additional non-secret preferences, including
+`cloud_mcp` if set in the profile. By default, h-agent asks Claude, Codex
+and Grok to disable provider-managed connectors. Set `cloud_mcp` to `true`
+to keep the CLI's native discovery behavior. The separate `AGENT_MCP`
+setting controls whether h-agent loads its own registry.
+
+Account roots indicate preparation only. For the `accounts` group, send `{}` to
 `POST /accounts/codex/work/prepare`, then use
 `GET /accounts/codex/work/status`. Status is `signed_in`, `signed_out` or
 `unknown`. Claude, Codex and agy checks wait up to 20 seconds. An inconclusive

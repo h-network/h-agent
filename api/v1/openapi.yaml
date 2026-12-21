@@ -632,6 +632,7 @@
           "memory": {"type":"boolean"},
           "subagents": {"type":"boolean"},
           "web_search": {"type":"boolean"},
+          "cloud_mcp": {"type":"boolean","description":"When true, leave provider-managed connector discovery to the CLI. False or omitted requests disabling discovery on supported CLIs."},
           "skip_permissions": {"type":"boolean"},
           "context_window": {"type":"integer","minimum":0},
           "auto_compact": {"type":"integer","minimum":0}

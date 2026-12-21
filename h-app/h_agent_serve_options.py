@@ -42,7 +42,7 @@ PROFILE_RE = re.compile(r"[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,199}")
 MCP_NAME_RE = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 URL_RE = re.compile(r"https?://([a-zA-Z0-9_][a-zA-Z0-9._-]*|\[[a-fA-F0-9:]*:[a-fA-F0-9:]+\])"
                     r"(:([0-9]{1,5}))?(/[a-zA-Z0-9._~%/-]*)?")
-PROFILE_BOOLS = ("skip_permissions", "memory", "subagents", "web_search")
+PROFILE_BOOLS = ("skip_permissions", "memory", "subagents", "web_search", "cloud_mcp")
 PROFILE_DETAIL = ("model", "effort", "auto_compact", "context_window") + PROFILE_BOOLS
 SELECTORS = ("provider", "model", "effort", "account", "profile")
 # Match the launcher's account_var and account_conflicts. Only the selected
