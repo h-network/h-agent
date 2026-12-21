@@ -195,6 +195,7 @@ British English voice `en-GB-RyanNeural` at its normal speed. Microsoft
 receives the text spoken in each note, even when your model runs locally.
 Setup installs edge-tts and FFmpeg (about 180 MiB installed) and sends a
 fixed test phrase to Microsoft. It needs internet access and no API key.
+If Microsoft takes longer than 20 seconds, the bot skips the voice note.
 
 ```sh
 h-agent setup voice edge

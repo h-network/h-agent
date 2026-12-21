@@ -5,6 +5,7 @@ from hashlib import sha256
 from io import BytesIO
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -131,6 +132,21 @@ printf 'OggS---OpusHead'
                                 env={"TELEGRAM_VOICE_DIR": str(target)}, timeout=5,
                                 input=b"hello " * 120 + b"SECRET_TAIL", capture_output=True, check=True)
         self.assertEqual(result.stdout, b"OggS---OpusHead")
+
+    def test_edge_deadline_also_bounds_stalled_setup(self):
+        script = """
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import h_agent_voice as voice
+async def stalled(text):
+    time.sleep(30)
+voice._edge_mp3 = stalled
+voice._edge_audio("hello", timeout=1)
+"""
+        result = subprocess.run([sys.executable, "-I", "-B", "-S", "-c", script,
+                                 str(Path(voice.__file__).parent)], timeout=5, capture_output=True)
+        self.assertEqual(result.returncode, -signal.SIGALRM, result.stderr)
+        self.assertEqual(result.stdout, b"")
 
     def test_edge_rejects_empty_or_oversize_audio(self):
         async def chunks():

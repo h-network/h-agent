@@ -121,6 +121,19 @@ async def _edge_mp3(text):
     return audio
 
 
+def _edge_audio(text, timeout=20):
+    import asyncio
+    import signal
+
+    # This helper is a disposable process. Socket timeouts alone can miss
+    # stalled DNS or WebSocket setup. Do not leave an alarm running for FFmpeg.
+    signal.alarm(timeout)
+    try:
+        return asyncio.run(_edge_mp3(text))
+    finally:
+        signal.alarm(0)
+
+
 def _synthesize():
     # Run only in the isolated child. The bot itself never imports the model runtime.
     bundle = Path(os.environ["TELEGRAM_VOICE_DIR"])
@@ -135,8 +148,7 @@ def _synthesize():
     output = ["-c:a", "libopus", "-b:a", "24k", "-f", "ogg", "pipe:1"]
     # h-ui passes only the selected bundle path. Never select Edge by availability.
     if bundle.name == EDGE_BUNDLE:
-        import asyncio
-        audio = asyncio.run(_edge_mp3(text))
+        audio = _edge_audio(text)
         return subprocess.run(args + ["-f", "mp3", "-i", "pipe:0"] + output, input=audio).returncode
 
     import onnxruntime as ort
