@@ -178,31 +178,42 @@ use fake tokens. This override is never saved. In an h-ui checkout,
 Use the [bundled Telegram client](#install-the-client) and your existing
 bot pairing. Stop the bot’s current poller before starting it with voice.
 If you previously set `H_AGENT_UI_PATH` to an older checkout, unset it first.
+Use `--client telegram` for the default bot or `--client telegram:work` for a
+bot saved as `work`.
+
+**Offline Bryce** runs locally on the CPU at 1.2× speed. Setup downloads
+Piper, FFmpeg and the English Bryce Medium model (about 425 MiB installed).
+It checks the model files and renders a test phrase locally.
 
 ```sh
 h-agent setup voice
 h-agent serve --client telegram:work --voice ospf
 ```
 
-For the default bot, use `h-agent serve --client telegram --voice ospf`.
+**Online Ryan** uses [edge-tts](https://github.com/rany2/edge-tts) and the
+British English voice `en-GB-RyanNeural` at its normal speed. Microsoft
+receives the text spoken in each note, even when your model runs locally.
+Setup installs edge-tts and FFmpeg (about 180 MiB installed) and sends a
+fixed test phrase to Microsoft. It needs internet access and no API key.
 
-Setup downloads Piper, FFmpeg and the English Bryce Medium voice. It needs
-Python 3.10+, pip, compatible binary wheels and about 425 MiB of installed
-space. It checks both model files and renders a test phrase before making
-the voice available. Running setup again checks the installed voice locally.
-The files live under `${XDG_DATA_HOME:-~/.local/share}/h-agent/telegram-voice/`
-in a directory for the current Python version.
+```sh
+h-agent setup voice edge
+h-agent serve --client telegram:work --voice=edge ospf
+```
 
-With `--voice`, the bot sends the complete text first, then a voice note at
-1.2× speed. For long answers it reads up to 600 characters and points you
-to the text. Use `/voice off` to mute or `/voice on` to resume for this
-process. Start without `--voice` for text only. Each bot has its own switch.
+Install either or both with Python 3.10+, pip and compatible binary wheels.
+Each engine has its own directory under
+`${XDG_DATA_HOME:-~/.local/share}/h-agent/telegram-voice/`. Installing Ryan
+leaves `--voice` offline. Each launch selects one engine. Omit the voice
+flag for text only. If speech fails the bot keeps the text and never
+switches engines automatically.
 
-Speech runs locally on the CPU. Telegram still receives the text and voice
-note. Your selected model provider is unchanged. The bot speaks only successful
-answers, skips progress and errors, and keeps audio out of session history.
-A failed render, busy speech worker or failed upload leaves the text available.
-Send prompts as text. The bot does not transcribe incoming voice messages.
+Telegram receives the full answer first, then a voice note. Long answers
+use an excerpt of up to 600 characters followed by a spoken reminder to
+read the rest. The bot skips progress and errors, and keeps audio out of
+session history. Use `/voice off` to mute or `/voice on` to resume the
+selected voice for this process. Send prompts as text. The bot does not
+transcribe incoming voice messages.
 
 ## CLI coverage
 
@@ -247,7 +258,7 @@ an account on the host.
 | `account login`, interactive launch, native `fork` or resume | `POST /host-requests` | Local operator controls the terminal and decision. |
 | `serve --requests`, `--consent ID`, `--deny ID` | Local shell only | A bearer cannot grant its own request. |
 | Other `<cli> mcp …`, arbitrary vendor flags, login options, raw command or credential bindings | Use the corresponding CLI directly on the host | Unrestricted arguments would expose program execution, files or credentials. |
-| `setup PROVIDER`, `setup telegram [NAME]`, `setup voice`, `serve [--port N] [--client telegram[:NAME] [--voice]] [--manage LIST] SESSION`, cwd, account roots, installation and seeding | Host setup | Enter credentials locally. No HTTP bind, install, root or directory switch. |
+| `setup PROVIDER`, `setup telegram [NAME]`, `setup voice [edge]`, `serve [--port N] [--client telegram[:NAME] [--voice\|--voice=edge]] [--manage LIST] SESSION`, cwd, account roots, installation and seeding | Host setup | Enter credentials locally. No HTTP bind, install, root or directory switch. |
 
 ### Switch CLI without losing the conversation
 

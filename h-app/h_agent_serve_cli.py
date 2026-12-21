@@ -3,7 +3,7 @@
 Telegram client, and stop both together.
 
 The launcher execs this file as
-    python3 -I h_agent_serve_cli.py serve [--port N] [--client telegram[:NAME] [--voice]] [--manage GROUPS] SESSION
+    python3 -I h_agent_serve_cli.py serve [--port N] [--client telegram[:NAME] [--voice|--voice=edge]] [--manage GROUPS] SESSION
     python3 -I h_agent_serve_cli.py serve --requests | --consent ID | --deny ID
 """
 
@@ -26,11 +26,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from h_agent_client import load_client, telegram_api_base, validate_name
 
-USAGE = ("usage: h-agent serve [--port N] [--client telegram[:NAME] [--voice]] [--manage GROUPS] SESSION\n"
+USAGE = ("usage: h-agent serve [--port N] [--client telegram[:NAME] [--voice|--voice=edge]] [--manage GROUPS] SESSION\n"
          "       h-agent serve --requests | --consent ID | --deny ID\n\n"
          "Use 'h-agent setup telegram [NAME]' to pair a bot. An explicit name always\n"
          "uses that saved bot. Plain telegram uses the environment pair or the saved default.\n"
-         "Use 'h-agent setup voice' once before adding --voice for spoken replies.\n")
+         "Use 'h-agent setup voice' for offline Bryce (--voice).\n"
+         "Use 'h-agent setup voice edge' for Ryan (--voice=edge). Microsoft receives spoken text.\n")
 CLIENT_MODULE = "h_ui.surfaces.telegram"
 UI_REVISION = "3761eaac6b4bff3ec52c41fb58a79c1b558d1a6a"
 # The client runs isolated (-I) from an explicit checkout, the pinned
@@ -59,7 +60,7 @@ class Usage(Exception):
 
 def parse(argv):
     port, client, manage, names = 0, None, [], []
-    voice = False
+    voice = None
     args = list(argv)
     while args:
         arg = args.pop(0)
@@ -91,8 +92,10 @@ def parse(argv):
                     except ValueError as exc:
                         raise Usage(str(exc)) from None
                 client = value
-        elif arg == "--voice":
-            voice = True
+        elif arg in ("--voice", "--voice=edge"):
+            if voice is not None:
+                raise Usage("choose only one of --voice or --voice=edge")
+            voice = arg
         elif arg.startswith("-"):
             raise Usage(f"unknown option {arg}")
         else:
@@ -282,11 +285,15 @@ def serve(argv):
                         " or set H_AGENT_UI_PATH to an h-ui checkout")
         if voice:
             import h_agent_voice
-            bundle = h_agent_voice.directory()
+            edge = voice == "--voice=edge"
+            bundle = h_agent_voice.directory(edge=edge)
             if not h_agent_voice.ready(bundle):
-                raise Usage("run 'h-agent setup voice' before using --voice")
+                setup = "voice edge" if edge else "voice"
+                raise Usage(f"run 'h-agent setup {setup}' before using {voice}")
             if not client_installed("check-voice"):
-                raise Usage("--voice needs an h-ui client with voice support. Check H_AGENT_UI_PATH.")
+                raise Usage(f"{voice} needs an h-ui client with voice support. Check H_AGENT_UI_PATH.")
+            if edge:
+                print("h-agent serve: Edge sends spoken reply text to Microsoft.", file=sys.stderr)
             cenv["TELEGRAM_VOICE_HELPER"] = str(Path(h_agent_voice.__file__).resolve())
             cenv["TELEGRAM_VOICE_DIR"] = str(bundle)
     except Usage as exc:
