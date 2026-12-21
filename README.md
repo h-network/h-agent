@@ -74,11 +74,13 @@ curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/main/install.sh |
 Set `H_AGENT_VERSION` to install another Git ref, `H_AGENT_REPOSITORY` to use a
 fork, or `H_AGENT_INSTALL_URL` to download `h-agent` itself from a custom URL.
 `seedProfile`, `setupConfigDir`, their shared library,
-`h-agent-launch-profile.sh`, and `h-agent-capture`
+`h-agent-launch-profile.sh`, `h-agent-capture` and `h-agent-provider-token`
 download as siblings of that URL by default (same directory, their own
 filenames). Override them individually with `H_AGENT_SEEDPROFILE_URL`,
-`H_AGENT_SETUPCONFIGDIR_URL`, `H_AGENT_PROFILELIB_URL`, `H_AGENT_LAUNCHPROFILE_URL`, and
-`H_AGENT_CAPTURE_URL` if they live elsewhere.
+`H_AGENT_SETUPCONFIGDIR_URL`, `H_AGENT_PROFILELIB_URL`, `H_AGENT_LAUNCHPROFILE_URL`,
+`H_AGENT_CAPTURE_URL` and `H_AGENT_PROVIDER_TOKEN_URL` if they live elsewhere.
+The last URL selects the download location of Grok's authentication helper.
+Supply the endpoint token at launch through `AGENT_PROVIDER_TOKEN` alone.
 Keep the Python modules `h_agent_run.py`, `h_agent_adapters.py` and
 `h_agent_context.py` alongside `h-agent` at the same download location.
 Both installation methods place those modules beside the launcher.

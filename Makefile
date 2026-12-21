@@ -17,6 +17,7 @@ install:
 	install -m 0755 h-app/h-agent-profile-lib.sh "$(DESTDIR)$(bindir)/h-agent-profile-lib.sh"
 	install -m 0755 h-app/h-agent-launch-profile.sh "$(DESTDIR)$(bindir)/h-agent-launch-profile.sh"
 	install -m 0755 h-app/h-agent-capture "$(DESTDIR)$(bindir)/h-agent-capture"
+	install -m 0755 h-app/h-agent-provider-token "$(DESTDIR)$(bindir)/h-agent-provider-token"
 
 uninstall:
 	rm -f $(foreach module,$(run_modules),"$(DESTDIR)$(bindir)/$(module)")
@@ -26,6 +27,7 @@ uninstall:
 	rm -f "$(DESTDIR)$(bindir)/h-agent-profile-lib.sh"
 	rm -f "$(DESTDIR)$(bindir)/h-agent-launch-profile.sh"
 	rm -f "$(DESTDIR)$(bindir)/h-agent-capture"
+	rm -f "$(DESTDIR)$(bindir)/h-agent-provider-token"
 
 test:
 	./tests/ci/h-agent-test

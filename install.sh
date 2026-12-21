@@ -518,6 +518,7 @@ setupconfigdir_url=${H_AGENT_SETUPCONFIGDIR_URL:-$base_download_url/setupConfigD
 profilelib_url=${H_AGENT_PROFILELIB_URL:-$base_download_url/h-agent-profile-lib.sh}
 launchprofile_url=${H_AGENT_LAUNCHPROFILE_URL:-$base_download_url/h-agent-launch-profile.sh}
 capture_url=${H_AGENT_CAPTURE_URL:-$base_download_url/h-agent-capture}
+provider_token_url=${H_AGENT_PROVIDER_TOKEN_URL:-$base_download_url/h-agent-provider-token}
 
 run_modules=(h_agent_run.py h_agent_adapters.py h_agent_context.py)
 
@@ -536,6 +537,7 @@ download_verified "$setupconfigdir_url" "$tmpdir/setupConfigDir"
 download_verified "$profilelib_url" "$tmpdir/h-agent-profile-lib.sh"
 download_verified "$launchprofile_url" "$tmpdir/h-agent-launch-profile.sh"
 download_verified "$capture_url" "$tmpdir/h-agent-capture"
+download_verified "$provider_token_url" "$tmpdir/h-agent-provider-token"
 
 for module in "${run_modules[@]}"; do
     download_verified "$base_download_url/$module" "$tmpdir/$module" \
@@ -566,6 +568,7 @@ install -m 0755 "$tmpdir/setupConfigDir" "$bindir/setupConfigDir"
 install -m 0755 "$tmpdir/h-agent-profile-lib.sh" "$bindir/h-agent-profile-lib.sh"
 install -m 0755 "$tmpdir/h-agent-launch-profile.sh" "$bindir/h-agent-launch-profile.sh"
 install -m 0755 "$tmpdir/h-agent-capture" "$bindir/h-agent-capture"
+install -m 0755 "$tmpdir/h-agent-provider-token" "$bindir/h-agent-provider-token"
 
 echo "installed h-agent to $bindir/h-agent"
 if [ -z "$destdir" ]; then
