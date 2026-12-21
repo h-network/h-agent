@@ -793,6 +793,7 @@ its sign-in file exists. Logins live under
 ${XDG_CONFIG_HOME:-~/.config}/h-agent/accounts/<cli>/<name>/. NAME "default"
 is the one h-agent launches use when no account and no root variable is
 given; agy has only its own vendor-managed login.
+Codex uses --device-auth unless you supply native login options.
 Select one per launch with AGENT_ACCOUNT=NAME or 'h-agent run --account NAME'.
 EOF
 }
@@ -830,7 +831,11 @@ account_command() {
     fi
     case "$action:$cli" in
         login:claude) exec claude auth login "$@" ;;
-        login:*) exec "$cli" login "$@" ;;
+        login:*)
+            if [ "$cli" = codex ] && [ "$#" -eq 0 ]; then
+                set -- --device-auth
+            fi
+            exec "$cli" login "$@" ;;
         status:claude) exec claude auth status ;;
         status:codex) exec codex login status ;;
         status:agy) exec agy login --status ;;

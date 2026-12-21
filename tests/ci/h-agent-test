@@ -551,7 +551,7 @@ unset OPENAI_API_KEY ANTHROPIC_API_KEY CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_V
     CLAUDE_CODE_OAUTH_TOKEN
 
 # Named accounts: a private directory per CLI, selected per launch, mapped
-# only to that CLI's root variable. "default" is the CLI's own login.
+# only to that CLI's root variable. "default" is h-agent's private default.
 export XDG_CONFIG_HOME="$tmp/xdg"
 expect_status() {
     local want=$1 status=0
@@ -608,6 +608,19 @@ assert_has "$(FAKE_READ_STDIN=1 "$root/h-agent" run claude --account)" 'STDIN=--
 output=$("$root/h-agent" account login claude fresh --console)
 assert_has "$output" "ROOT=$tmp/xdg/h-agent/accounts/claude/fresh"
 assert_has_sub "$(grep '^ARG=' <<<"$output" | tr '\n' ' ')" 'ARG=auth ARG=login ARG=--console '
+# Default to device login only for the account command with no native options.
+for name in default work; do
+    output=$("$root/h-agent" account login codex "$name")
+    assert_has "$output" "ROOT=$tmp/xdg/h-agent/accounts/codex/$name"
+    [ "$(grep '^ARG=' <<<"$output")" = $'ARG=login\nARG=--device-auth' ] || fail "Codex device login for $name"
+done
+for option in --device-auth --with-api-key --with-access-token; do
+    output=$(FAKE_READ_STDIN=1 "$root/h-agent" account login codex work "$option" <<<synthetic)
+    [ "$(grep '^ARG=' <<<"$output")" = "$(printf 'ARG=%s\n' login "$option")" ] || fail "Codex login changed $option"
+    assert_has "$output" 'STDIN=synthetic'
+done
+output=$("$root/h-agent" codex login)
+if grep -Fqx 'ARG=--device-auth' <<<"$output"; then fail 'changed native codex login'; fi
 assert_has_sub "$("$root/h-agent" account status codex work | tr '\n' ' ')" "ROOT=$work ARG=login ARG=status "
 assert_has_sub "$("$root/h-agent" account login agy default | tr '\n' ' ')" 'ROOT= ARG=login '
 assert_has_sub "$("$root/h-agent" account status codex default | tr '\n' ' ')" "ROOT=$private ARG=login ARG=status "

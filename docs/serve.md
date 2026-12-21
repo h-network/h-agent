@@ -511,7 +511,7 @@ Use a separate terminal for the decision.
 
 | Body | Local operation |
 | --- | --- |
-| `{"action":"account.login","provider":"codex","account":"work"}` | `h-agent account login codex work` |
+| `{"action":"account.login","provider":"codex","account":"work"}` | `h-agent account login codex work` uses device authentication in the consenting terminal. |
 | `{"action":"tui","provider":"claude","profile":"lab"}` | Launch an interactive CLI with the selected profile or account. |
 | `{"action":"native.fork","provider":"codex"}` | `h-agent fork codex`. Supply `session_id` for a specific vendor session. |
 | `{"action":"native.resume","provider":"claude","session_id":"ID"}` | Resume the native session in the local terminal. |

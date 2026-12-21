@@ -529,6 +529,14 @@ class HostRequests(Base):
         self.assertEqual(self.cli("--consent", ident, tty_input="y\n").count("no pending request"), 1)
         self.assertEqual(list(self.dir.iterdir()), [])
 
+    def test_codex_login_uses_device_auth_after_consent(self):
+        proc, ident = self.start({"action": "account.login", "provider": "codex", "account": "work"})
+        self.assertFalse((self.home / "calls").exists())
+        self.cli("--consent", ident, tty_input="y\n")
+        self.assertTrue(self.finish(proc)["result"]["handed_off"])
+        self.assertEqual((self.home / "calls").read_text().splitlines(),
+                         [str(self.bin / "codex"), "login", "--device-auth"])
+
     def test_deny_decline_expiry_and_cancel_never_launch(self):
         proc, ident = self.start({"action": "account.login", "provider": "codex", "account": "work"})
         self.assertIn("Not run", self.cli("--consent", ident, tty_input="n\n"))
