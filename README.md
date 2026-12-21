@@ -195,6 +195,28 @@ omitted the TUI tools `list_mcp_resource_templates`, `list_mcp_resources`,
 exercise tool approvals. With `AGENT_SKIP_PERMISSIONS=0`, Codex can reject
 an untrusted working directory outside a Git repository.
 
+#### Which history is saved?
+
+Only `h-agent run --session NAME` saves a conversation in h-agent's local
+JSONL store. That file provides continuity across vendors and accounts,
+even when the vendor saves no transcript. Standalone prompts and
+caller-managed JSON history create no h-agent transcript.
+
+Native history depends on the CLI. These results apply to `h-agent run`,
+including plain, structured and named-session runs. Interactive launches
+and direct commands such as `h-agent claude -p` keep their native defaults.
+
+| CLI | Native history behavior |
+| --- | --- |
+| Claude Code 2.1.311 | h-agent adds `--no-session-persistence`. Tests found no project transcript. Configuration backups and telemetry files were still written. |
+| Codex 0.166.0 | h-agent adds `exec --ephemeral`. Tests found no rollout or thread history. Local databases and lock files were still created. |
+| Grok 1.0.112 | Grok saved the prompt in its chat transcript and prompt history. `--no-memory` does not suppress these files. |
+| agy 1.6.1 | No per-run transcript suppression switch was verified. Native behavior is unchanged. |
+
+These controls leave [command capture](#command-capture), caches,
+diagnostic logs, caller-managed storage and provider retention policies
+unchanged. A run can still leave sensitive data on disk.
+
 #### Output and conversation history
 
 Plain runs use Bash. Adding `--json`, `--stream`, `--input-format`,
