@@ -329,7 +329,7 @@ launchprofile_url=${H_AGENT_LAUNCHPROFILE_URL:-$base_download_url/h-agent-launch
 capture_url=${H_AGENT_CAPTURE_URL:-$base_download_url/h-agent-capture}
 
 python_modules=(h_agent_run.py h_agent_adapters.py h_agent_context.py h_agent_account.py
-    h_agent_serve.py h_agent_serve_cli.py)
+    h_agent_serve.py h_agent_serve_cli.py h_agent_serve_options.py h_agent_manage.py)
 
 download_verified() {
     local from=$1 to=$2 expected=${3:-'#!/usr/bin/env bash'}
