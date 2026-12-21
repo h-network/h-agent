@@ -227,7 +227,8 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     data = json.loads(body.decode(), object_pairs_hook=unique_object)
                     if (len(body) != size or not isinstance(data, dict) or set(data) != {"prompt"}
-                            or not isinstance(data["prompt"], str) or not data["prompt"].strip()):
+                            or not isinstance(data["prompt"], str) or not data["prompt"].strip()
+                            or "\0" in data["prompt"]):
                         raise ValueError
                     prompt = data["prompt"].encode()
                 except (ValueError, RecursionError):

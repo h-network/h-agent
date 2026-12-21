@@ -88,6 +88,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"synthetic 
         for body in ({"prompt": " "}, {"prompt": 4}, {"prompt": "hi", "account": "other"},
                      '{"prompt":"a","prompt":"b"}', '{'):
             self.request(RUNS, body, 400)
+        self.assertEqual(self.request(RUNS, {"prompt": "abc\u0000def"}, 400)["error"]["code"], "invalid_prompt")
         self.request(RUNS, {"prompt": "x" * 65536}, 413)
         self.assertFalse((self.home / "input").exists())
         with self.assertRaises(ValueError):
@@ -144,12 +145,15 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"synthetic 
         self.assertFalse(self.transcript.exists())
 
     def test_locked_session_timeout(self):
-        self.transcript.parent.mkdir(parents=True, mode=0o700)
+        # Each level private, whatever the umask, as the session store requires.
+        self.transcript.parent.parent.mkdir(mode=0o700)
+        self.transcript.parent.mkdir(mode=0o700)
         lock = self.transcript.with_name(".demo.lock")
         lock.touch(mode=0o600)
         with lock.open() as fd, patch.object(service, "START_TIMEOUT", 0.5):
             fcntl.flock(fd, fcntl.LOCK_EX)
-            self.request(RUNS, {"prompt": "blocked"}, 503)
+            data = self.request(RUNS, {"prompt": "blocked"}, 503)
+            self.assertEqual(data["error"]["code"], "startup_timeout")
             with self.server.changed:
                 self.assertTrue(self.server.changed.wait_for(lambda: not self.server.active, 5))
         self.assertFalse((self.home / "input").exists())

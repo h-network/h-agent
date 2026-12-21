@@ -358,6 +358,45 @@ All supplied pairs are included unless you set limits.
 The caller owns persistence. Plain input remains text even if it looks
 like JSON.
 
+### Serve one session (proof of concept)
+
+`h-agent serve` answers prompts for one local session over a small HTTP API
+on `127.0.0.1` only. It runs in the current directory with the usual
+`AGENT_CLI`, `AGENT_ACCOUNT` and `AGENT_LAUNCH_PROFILE`, so it reaches only
+processes on the same host or in the same container namespace; publish no
+port for it. See [docs/serve.md](docs/serve.md) for the API.
+
+```sh
+h-agent serve research                 # ephemeral port, printed on stderr
+h-agent serve --port 8765 research
+```
+
+Requests need a bearer token: `H_AGENT_SERVE_TOKEN` (at least 16 visible
+characters), or else a random one that h-agent writes to a private
+temporary file. Only the file's path is printed, and the file is removed
+on stop. Stop with Ctrl-C or SIGTERM; a running turn is cancelled. The API,
+token and Telegram variables never reach the CLI it runs.
+
+`--client telegram` also starts the h-ui Telegram client for exactly one
+chat once the API is listening, and stops both together. The client gets
+only `BACKEND_URL`, `BACKEND_TOKEN`, `TELEGRAM_BOT_TOKEN`,
+`TELEGRAM_ALLOWED_CHAT_IDS` (one positive chat id), an optional loopback
+`TELEGRAM_API_BASE`, and `PATH`, `HOME`, `LANG` and `XDG_STATE_HOME`. It is
+loaded from the interpreter's own packages or from the h-ui checkout named by
+`H_AGENT_UI_PATH`, never from the working directory or `PYTHONPATH`. If the
+client exits, the service stops too.
+
+An offline demo with synthetic values and a local Telegram stub:
+
+```sh
+H_AGENT_UI_PATH=/opt/h-ui TELEGRAM_BOT_TOKEN=synthetic \
+  TELEGRAM_ALLOWED_CHAT_IDS=42 TELEGRAM_API_BASE=http://127.0.0.1:9000 \
+  h-agent serve --client telegram demo
+```
+
+The pinned snapshot in [Install](#install) predates `serve`; use a checkout
+of this proof of concept to try it.
+
 ### Grok Build
 
 Sign in to the selected Grok directory with `h-agent grok login`.

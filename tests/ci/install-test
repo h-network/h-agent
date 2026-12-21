@@ -22,7 +22,8 @@ check_install() {
         test -x "$1/$file"
         cmp "h-app/$file" "$1/$file"
     done
-    for file in h_agent_run.py h_agent_adapters.py h_agent_context.py h_agent_account.py; do
+    for file in h_agent_run.py h_agent_adapters.py h_agent_context.py h_agent_account.py \
+        h_agent_serve.py h_agent_serve_cli.py; do
         test "$(stat -c %a "$1/$file")" = 644
         cmp "h-app/$file" "$1/$file"
     done
@@ -58,18 +59,39 @@ exec "$REAL_CURL" "$@"
 EOF
 chmod +x "$tmp/pin/curl"
 base=https://raw.githubusercontent.com/h-network/h-agent/$(sed -n '1s/^sha=//p' "$tmp/pin.sh")
+# pin_install FAIL [SOURCE]: run the documented pin with its URLs served from
+# SOURCE (default: this checkout) into a fresh home.
 pin_install() {
+    local source=${2:-$root}
+    rm -rf "$tmp/pin/.local" "$tmp/urls"
     env -i PATH="$tmp/pin:$PATH" HOME="$tmp/pin" CURL_HOME="$tmp" REAL_CURL="$(command -v curl)" \
-        BASE="$base" LOCAL="file://${root// /%20}" LOG="$tmp/urls" FAIL="$1" \
+        BASE="$base" LOCAL="file://${source// /%20}" LOG="$tmp/urls" FAIL="$1" \
         H_AGENT_INSTALL_CLIS=0 H_AGENT_SEED_CONFIG=0 sh "$tmp/pin.sh"
 }
+# URL rule, with this checkout standing in for the pinned commit: the
+# installer and every file it installs come from that one commit's URLs.
 pin_install 0 >/dev/null
 check_install "$tmp/pin/.local/bin"
-test "$(wc -l <"$tmp/urls")" -eq 11
 {
     echo "$base/install.sh"
     for file in "$tmp/pin/.local/bin/"*; do echo "$base/h-app/${file##*/}"; done
 } | sort | diff - <(sort "$tmp/urls")
+# The pinned commit itself predates serve and installs exactly these ten
+# files. Checked only when this clone has that commit; never fetched.
+historical='h-agent seedProfile setupConfigDir h-agent-profile-lib.sh h-agent-launch-profile.sh
+    h-agent-capture h_agent_run.py h_agent_adapters.py h_agent_context.py h_agent_account.py'
+pinned=$(sed -n '1s/^sha=//p' "$tmp/pin.sh")
+if git -C "$root" cat-file -e "$pinned^{commit}" 2>/dev/null; then
+    mkdir "$tmp/snapshot"
+    git -C "$root" archive "$pinned" | tar -x -C "$tmp/snapshot"
+    pin_install 0 "$tmp/snapshot" >/dev/null
+    {
+        echo "$base/install.sh"
+        for file in $historical; do echo "$base/h-app/$file"; done
+    } | sort | diff - <(sort "$tmp/urls")
+else
+    echo "install-test: pinned commit not in this clone; skipped the historical ten-file check" >&2
+fi
 rc=0
 pin_install 1 || rc=$?
 test "$rc" = 18
