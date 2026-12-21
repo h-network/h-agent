@@ -13,7 +13,7 @@ mkdir -p "$HOME" "$tmp/bin" "$tmp/work dir"
 # Keep native Grok behaviour in these checks; h-agent-test covers the
 # interactive launch profile.
 unset XDG_CONFIG_HOME AGENT_LAUNCH_PROFILE GROK_AUTO_COMPACT_THRESHOLD_PERCENT
-mkdir -p "$HOME/.config/h-agent/profiles"
+(umask 077 && mkdir -p "$HOME/.config/h-agent/profiles")
 echo '{"memory":true,"subagents":true,"web_search":true}' >"$HOME/.config/h-agent/profiles/default.json"
 cd "$tmp/work dir"
 fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }

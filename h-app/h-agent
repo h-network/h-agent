@@ -46,7 +46,7 @@ usage: h-agent [claude|agy|codex|grok] [args...]
   fork     fork a session into a new one, leaving the original untouched;
            with a session id forks that one, otherwise the most recent
   mcp      register MCP servers once; every launch injects them into
-           claude, codex, agy and grok (see 'h-agent mcp --help')
+           claude, codex and grok; agy keeps its own (see 'h-agent mcp --help')
   probeProvider
            check a local endpoint's model on the claude, codex and grok API
            routes; --save-profile NAME saves it as a launch profile
@@ -54,7 +54,8 @@ usage: h-agent [claude|agy|codex|grok] [args...]
   account  prepare a named vendor login directory, sign in to it with the
            CLI's own login, or show its native sign-in status. Select one
            per launch with AGENT_ACCOUNT=NAME or 'h-agent run --account NAME'.
-           "default" is the CLI's normal login; agy has only that
+           "default" is h-agent's private login used when none is chosen;
+           agy keeps only its own
   session  list the local conversations kept by 'h-agent run --session NAME'
            (one name per line, or a JSON array), or forget one; native CLI
            sessions are not touched
@@ -66,9 +67,10 @@ Any further arguments are passed straight to the chosen CLI.
 
 Environment:
   AGENT_CLI               default CLI when none is named (default: claude)
-  AGENT_ACCOUNT           named vendor login for this launch (default: the
-                          CLI's own); maps only CLAUDE_CONFIG_DIR, CODEX_HOME
-                          or GROK_HOME for the CLI
+  AGENT_ACCOUNT           vendor login for this launch (default: h-agent's
+                          private "default" login unless CLAUDE_CONFIG_DIR,
+                          CODEX_HOME or GROK_HOME is already set); maps only
+                          that root variable for the CLI. agy keeps its own
   AGENT_SKIP_PERMISSIONS  1 (default) adds unattended flags. 0 defers to the
                           CLI's native tool approval
   AGENT_CLAUDE_TOOLS      claude's tool list (default:
@@ -77,7 +79,7 @@ Environment:
                           empty = CLI default. Supported levels vary by model.
   AGENT_IDLE_COMPACTION   0 (default) turns claude's idle compaction off; 1 on
   AGENT_CAPTURE           1 (default) logs agent hook events; 0 disables
-                          (agy and grok need hooks seeded by install.sh).
+                          (grok needs the hooks install.sh seeds in its root).
                           For codex, 1 also bypasses trust for all enabled
                           hooks, even with AGENT_SKIP_PERMISSIONS=0
   AGENT_CAPTURE_FILE      capture log path
@@ -429,9 +431,10 @@ usage: h-agent mcp add NAME --url URL [--token-file FILE | --token-env VAR]
 
 Registers an MCP server with h-agent (AGENT_MCP_FILE, default
 ~/.config/h-agent/mcp.json). Requires jq. HTTP tokens are read at launch.
-Claude and Codex use per-run settings. agy and Grok persist registrations.
-AGENT_MCP=0 skips registration. Remove persistent entries with the native
-CLI's mcp remove command as well as h-agent mcp remove.
+Claude and Codex use per-run settings. Grok persists registrations in the
+root h-agent launches it with. agy is left alone: use 'h-agent agy mcp ...'
+for its own servers. AGENT_MCP=0 skips registration. Remove persistent Grok
+entries with its mcp remove command as well as h-agent mcp remove.
 USAGE
 }
 
@@ -536,7 +539,8 @@ mcp_registry() {
                 + (if $te != "" then {token_env: $te} else {} end)
                 + (if ($env | length) > 0 then {env: $env} else {} end)
                 ') || return 1
-            mkdir -p "$(dirname -- "$file")" || return 1
+            # Private, like the account roots beside it.
+            (umask 077 && mkdir -p "$(dirname -- "$file")") || return 1
             [ -s "$file" ] || echo '{}' >"$file"
             tmp=$(mktemp "$file.XXXXXXXX") || return 1
             if ! { jq --arg n "$name" --argjson e "$entry" '.[$n] = $e' "$file" >"$tmp" && chmod 600 "$tmp" && mv "$tmp" "$file"; }; then
@@ -576,6 +580,12 @@ apply_mcp() {
     [ "${AGENT_MCP:-1}" != 0 ] && [ -s "$file" ] || return 0
     if ! command -v jq >/dev/null 2>&1; then
         echo "h-agent: jq not found, skipping registered MCP servers" >&2
+        return 0
+    fi
+    if [ "$cli" = agy ]; then
+        # agy would store registrations in its own global settings; only an
+        # explicit 'h-agent agy mcp ...' changes those.
+        echo "h-agent: agy keeps its own MCP servers; registered servers are not added" >&2
         return 0
     fi
     if [ "$cli" = grok ]; then
@@ -702,22 +712,28 @@ account_helper() {
     local dir=${BASH_SOURCE[0]%/*}
     [ "$dir" != "${BASH_SOURCE[0]}" ] || dir=.
     if ! command -v python3 >/dev/null 2>&1; then
-        echo "error: python3 is required for named accounts" >&2
+        echo "error: python3 is required for h-agent's private CLI logins" >&2
         return 127
     fi
     python3 -I "$dir/h_agent_account.py" "$@"
 }
 
 # select_account CLI NAME prepare|resolve: export the CLI's root variable
-# for a named login, or check that "default" leaves the CLI's own.
+# for a login. "default" is h-agent's private default root; agy has only
+# its own vendor-managed login.
 select_account() {
     local cli=$1 name=$2 action=$3 var path status=0
     if [ "$name" = default ]; then
         var=$(account_var "$cli") || return 0
         if [ -n "${!var:-}" ]; then
-            echo "error: $var is set, so the default $cli login cannot be selected" >&2
-            return 3
+            path=$(account_helper path "$cli" default) || return
+            if [ "${!var}" != "$path" ]; then
+                echo "error: $var is set to another directory than the default $cli login" >&2
+                return 3
+            fi
         fi
+        path=$(account_helper "$action" "$cli" default) || return
+        export "$var=$path"
         return 0
     fi
     if [ "$cli" = agy ]; then
@@ -753,13 +769,14 @@ usage: h-agent account prepare <claude|codex|grok> NAME
        h-agent account login <claude|codex|grok|agy> NAME [native login options]
        h-agent account status <claude|codex|grok|agy> NAME
 
-prepare creates the private directory for a named login and prints it.
-login prepares it, then runs the CLI's own sign-in with only CLAUDE_CONFIG_DIR,
+prepare creates the private directory for a login and prints it. login
+prepares it, then runs the CLI's own sign-in with only CLAUDE_CONFIG_DIR,
 CODEX_HOME or GROK_HOME pointing there. status shows the CLI's own sign-in
 status for it; grok has no status command, so h-agent reports only whether
-its sign-in file exists. NAME "default" is the CLI's normal login, the only
-one agy has. Named logins live under
-${XDG_CONFIG_HOME:-~/.config}/h-agent/accounts/<cli>/<name>/.
+its sign-in file exists. Logins live under
+${XDG_CONFIG_HOME:-~/.config}/h-agent/accounts/<cli>/<name>/. NAME "default"
+is the one h-agent launches use when no account and no root variable is
+given; agy has only its own vendor-managed login.
 Select one per launch with AGENT_ACCOUNT=NAME or 'h-agent run --account NAME'.
 EOF
 }
@@ -778,11 +795,11 @@ account_command() {
         *) account_usage >&2; return 2 ;;
     esac
     if [ "$action" = prepare ]; then
-        if [ "$name" = default ]; then
-            echo "default is the CLI's own login; there is nothing to prepare" >&2
-            return 0
+        if [ "$cli" = agy ]; then
+            [ "$name" != default ] || { echo "agy keeps its own login; there is nothing to prepare" >&2; return 0; }
+            echo "error: agy supports only its default account" >&2
+            return 2
         fi
-        [ "$cli" != agy ] || { echo "error: agy supports only its default account" >&2; return 2; }
         account_helper prepare "$cli" "$name"
         return
     fi
@@ -960,10 +977,17 @@ if ! command -v "$cli" >/dev/null 2>&1; then
     exit 127
 fi
 
-# A selected account applies to launches and native management commands
-# alike, so its own login and status work before any sign-in.
+# Launches and native management commands use a private root: the selected
+# account, or the private default when neither an account nor the CLI's
+# root variable is given. A caller's own root variable is kept as is.
 if [ -n "${AGENT_ACCOUNT:-}" ]; then
-    select_account "$cli" "$AGENT_ACCOUNT" resolve || exit $?
+    if [ "$AGENT_ACCOUNT" = default ]; then
+        select_account "$cli" default prepare || exit $?
+    else
+        select_account "$cli" "$AGENT_ACCOUNT" resolve || exit $?
+    fi
+elif root_var=$(account_var "$cli") && [ -z "${!root_var:-}" ]; then
+    select_account "$cli" default prepare || exit $?
 fi
 
 if [ "$run" != 1 ] && [ "${1:-}" = mcp ]; then

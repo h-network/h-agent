@@ -311,7 +311,7 @@ output=$("$root/h-agent" agy -p hello)
 assert_has "$output" 'AGYAC='
 
 profiles="$HOME/.config/h-agent/profiles"
-mkdir -p "$profiles"
+(umask 077 && mkdir -p "$profiles")
 echo '{"context_window":1048576,"model":"lab-model","effort":"low"}' >"$profiles/lab.json"
 output=$(AGENT_LAUNCH_PROFILE=lab "$root/h-agent" grok)
 for arg in --no-memory --no-subagents --disable-web-search lab-model low; do assert_has "$output" "ARG=$arg"; done
@@ -346,6 +346,14 @@ status=0
 PATH="$tmp/spy:$PATH" AGENT_LAUNCH_PROFILE=missing "$root/h-agent" agy >/dev/null 2>&1 || status=$?
 [ "$status" = 2 ] || fail 'missing profile did not stop agy'
 if grep -q mcp "$tmp/agy-calls" 2>/dev/null; then fail 'MCP registered before profile validation'; fi
+# Registered servers are never written into agy's own global settings, but
+# an explicit native mcp command still reaches it.
+AGENT_MCP_FILE="$tmp/agy-mcp.json" "$root/h-agent" mcp add docs --url https://example.invalid/mcp >/dev/null
+: >"$tmp/agy-calls"
+PATH="$tmp/spy:$PATH" AGENT_MCP_FILE="$tmp/agy-mcp.json" "$root/h-agent" agy hi >/dev/null 2>&1
+if grep -q 'mcp add' "$tmp/agy-calls"; then fail 'agy got an implicit MCP registration'; fi
+PATH="$tmp/spy:$PATH" AGENT_MCP_FILE="$tmp/agy-mcp.json" "$root/h-agent" agy mcp list >/dev/null 2>&1
+grep -qx 'mcp list' "$tmp/agy-calls" || fail 'explicit agy mcp command'
 
 # Explicit native permission and effort choices replace the profile's.
 count() { grep -c -- "$2" <<<"$1" || true; }
@@ -501,7 +509,7 @@ done
 if AGENT_PROVIDER_URL=http://localhost AGENT_PROVIDER_MODEL=x "$root/h-agent" agy >/dev/null 2>&1; then
     fail 'agy accepted a local provider'
 fi
-mkdir -p "$HOME/.config/h-agent/profiles"
+(umask 077 && mkdir -p "$HOME/.config/h-agent/profiles")
 echo '{"provider_url":"http://lab:8000","model":"qwen","context_window":1048576}' \
     >"$HOME/.config/h-agent/profiles/local.json"
 output=$(AGENT_LAUNCH_PROFILE=local AGENT_PROVIDER_SMALL_MODEL=env-small "$root/h-agent" claude 2>/dev/null)
@@ -556,8 +564,40 @@ work=$("$root/h-agent" account prepare codex work)
 { [ "$work" = "$tmp/xdg/h-agent/accounts/codex/work" ] && [ -d "$work" ]; } || fail 'account prepare'
 assert_has "$(AGENT_ACCOUNT=work "$root/h-agent" codex hi)" "ROOT=$work"
 assert_has "$(AGENT_ACCOUNT=work "$root/h-agent" codex mcp list)" "ROOT=$work"
-assert_has "$(AGENT_ACCOUNT=default "$root/h-agent" codex hi)" 'ROOT='
-assert_has "$("$root/h-agent" codex hi)" 'ROOT='
+# Without an account or root variable, every launch uses the private default
+# root, created empty on first use; explicit default is the same root.
+private=$tmp/xdg/h-agent/accounts/codex/default
+[ ! -e "$private" ] || fail 'private default root existed before first use'
+assert_has "$("$root/h-agent" codex hi)" "ROOT=$private"
+{ [ -d "$private" ] && [ -z "$(ls -A "$private")" ]; } || fail 'private default root not created empty'
+[ "$(stat -c %a "$private")" = 700 ] || fail 'private default root mode'
+assert_has "$(AGENT_ACCOUNT=default "$root/h-agent" codex hi)" "ROOT=$private"
+assert_has "$("$root/h-agent" codex login status)" "ROOT=$private"
+assert_has "$("$root/h-agent" codex mcp list)" "ROOT=$private"
+assert_has "$("$root/h-agent" fork codex)" "ROOT=$private"
+assert_has "$(FAKE_READ_STDIN=1 "$root/h-agent" run codex hi)" "ROOT=$private"
+assert_has "$("$root/h-agent" run claude hi </dev/null)" "ROOT=$tmp/xdg/h-agent/accounts/claude/default"
+assert_has "$("$root/h-agent" grok)" "ROOT=$tmp/xdg/h-agent/accounts/grok/default"
+# A caller's own root variable is kept; agy keeps its own login.
+assert_has "$(CODEX_HOME=/callers "$root/h-agent" codex hi)" 'ROOT=/callers'
+assert_has "$("$root/h-agent" agy hi)" 'ROOT='
+[ ! -e "$tmp/xdg/h-agent/accounts/agy" ] || fail 'agy got a private root'
+# Local inference with a legacy auth variable still uses the private root.
+assert_has "$(AGENT_PROVIDER_URL=http://lab:1 AGENT_PROVIDER_MODEL=m ANTHROPIC_API_KEY=synthetic \
+    "$root/h-agent" claude 2>/dev/null)" "ROOT=$tmp/xdg/h-agent/accounts/claude/default"
+# Under a permissive umask, h-agent's own registry still creates its config
+# directory privately, so the next launch can use its private root.
+output=$(umask 0002 && export HOME="$tmp/umask-home" && mkdir "$HOME" && unset XDG_CONFIG_HOME AGENT_MCP_FILE &&
+    "$root/h-agent" mcp add docs --url https://example.invalid/mcp >/dev/null &&
+    stat -c 'MODE=%a' "$HOME/.config/h-agent" && "$root/h-agent" codex hi 2>&1) || true
+assert_has "$output" 'MODE=700'
+assert_has "$output" "ROOT=$tmp/umask-home/.config/h-agent/accounts/codex/default"
+
+# Unrelated commands neither need nor create roots.
+rm -rf "$tmp/xdg/h-agent/accounts/grok"
+"$root/h-agent" session list >/dev/null
+"$root/h-agent" --help >/dev/null
+[ ! -e "$tmp/xdg/h-agent/accounts/grok" ] || fail 'an unrelated command created a root'
 # run --account wins over the environment and never takes the prompt.
 "$root/h-agent" account prepare claude work >/dev/null
 output=$(AGENT_ACCOUNT=nobody FAKE_READ_STDIN=1 "$root/h-agent" run claude --account work -- --account)
@@ -570,6 +610,9 @@ assert_has "$output" "ROOT=$tmp/xdg/h-agent/accounts/claude/fresh"
 assert_has_sub "$(grep '^ARG=' <<<"$output" | tr '\n' ' ')" 'ARG=auth ARG=login ARG=--console '
 assert_has_sub "$("$root/h-agent" account status codex work | tr '\n' ' ')" "ROOT=$work ARG=login ARG=status "
 assert_has_sub "$("$root/h-agent" account login agy default | tr '\n' ' ')" 'ROOT= ARG=login '
+assert_has_sub "$("$root/h-agent" account status codex default | tr '\n' ' ')" "ROOT=$private ARG=login ARG=status "
+[ "$("$root/h-agent" account prepare claude default)" = "$tmp/xdg/h-agent/accounts/claude/default" ] ||
+    fail 'account prepare default'
 grok_dir=$("$root/h-agent" account prepare grok solo)
 if "$root/h-agent" account status grok solo >/dev/null 2>&1; then fail 'grok status without a sign-in file'; fi
 for fake in dir link empty; do
@@ -596,7 +639,7 @@ expect_status 3 AGENT_ACCOUNT=work CODEX_HOME=/elsewhere "$root/h-agent" codex h
 expect_status 3 AGENT_ACCOUNT=default CODEX_HOME=/elsewhere "$root/h-agent" codex hi
 expect_status 3 AGENT_ACCOUNT=work OPENAI_API_KEY=synthetic "$root/h-agent" codex hi
 expect_status 3 AGENT_ACCOUNT=work AGENT_PROVIDER_URL=http://lab:1 AGENT_PROVIDER_MODEL=m "$root/h-agent" codex hi
-mkdir -p "$XDG_CONFIG_HOME/h-agent/profiles"
+(umask 077 && mkdir -p "$XDG_CONFIG_HOME/h-agent/profiles")
 echo '{"provider_url":"http://lab:8000","model":"qwen"}' >"$XDG_CONFIG_HOME/h-agent/profiles/local.json"
 expect_status 3 AGENT_ACCOUNT=work AGENT_LAUNCH_PROFILE=local "$root/h-agent" codex hi
 expect_status 3 "$root/h-agent" account status codex missing
