@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+"""Prepare or resolve a named vendor configuration directory."""
+
+from contextlib import suppress
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+
+
+def account_dir(cli, name, *, prepare=False):
+    if (cli not in ("claude", "codex", "grok") or name == "default" or ".." in name
+            or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,254}", name)):
+        raise ValueError("invalid CLI or account name")
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    if not config.is_absolute() or ".." in config.parts or re.search(r"[\x00-\x1f\x7f]", str(config)):
+        raise ValueError("invalid account configuration path")
+
+    target = config / "h-agent" / "accounts" / cli / name
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+    fd = os.open(target.anchor, flags)
+    try:
+        # Open each component relative to its checked parent, even after mkdir.
+        current = Path(target.anchor)
+        for part in target.parts[1:]:
+            current /= part
+            if prepare:
+                with suppress(FileExistsError):
+                    os.mkdir(part, 0o700, dir_fd=fd)
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+            if current in config.parents:
+                continue
+            info = os.fstat(fd)
+            if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+                raise PermissionError("unsafe configuration directory")
+            if current not in (config, config / "h-agent") and stat.S_IMODE(info.st_mode) != 0o700:
+                raise PermissionError("account directories must be private")
+        return target
+    finally:
+        os.close(fd)
+
+
+def main(args):
+    if len(args) != 3 or args[0] not in ("prepare", "resolve"):
+        print("usage: h_agent_account.py prepare|resolve CLI NAME", file=sys.stderr)
+        return 2
+    action, cli, name = args
+    if action == "prepare":
+        os.umask(0o077)
+    try:
+        path = account_dir(cli, name, prepare=action == "prepare")
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except FileNotFoundError:
+        print(f"error: unknown account, run h-agent account prepare {cli} {name}", file=sys.stderr)
+        return 3
+    except OSError:
+        print("error: unsafe or inaccessible account directory", file=sys.stderr)
+        return 1
+    print(path)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
