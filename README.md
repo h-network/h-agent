@@ -706,7 +706,10 @@ Use an absolute configuration path without symlinks or `..` components.
 The configuration root and its `h-agent` directory must belong to you and
 deny writes by other users and groups. From `accounts` down, directories
 must belong to you and have mode `0700`. h-agent refuses unsafe paths and
-leaves existing permissions unchanged.
+leaves existing permissions unchanged. If an existing configuration parent
+has mode `0775` (common with `umask 0002`), review who needs write access
+before using `chmod go-w` on the reported directory. For a shared directory,
+choose a separate private `XDG_CONFIG_HOME` instead.
 
 Keep this directory out of version control and cloud sync. Vendor logins
 can store credentials here. Preparation copies no credentials, settings,

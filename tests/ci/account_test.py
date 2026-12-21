@@ -27,6 +27,7 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(result.returncode, status, result.stderr)
         if status:
             self.assertEqual(result.stdout, "")
+            return result.stderr
         return result.stdout.rstrip("\n")
 
     def test_prepare_is_private_and_idempotent(self):
@@ -57,6 +58,16 @@ class AccountTests(unittest.TestCase):
             self.call("prepare", cli, "default", status=1)
         self.call("prepare", "agy", "default", status=2)
 
+    def test_group_writable_parents_are_identified_and_unchanged(self):
+        for parent in (self.root.parent.parent, self.root.parent):
+            parent.mkdir()
+            parent.chmod(0o775)
+            message = self.call("prepare", name="default", status=1)
+            self.assertIn(f"chmod go-w {parent}", message)
+            self.assertEqual(stat.S_IMODE(parent.stat().st_mode), 0o775)
+            self.assertEqual(list(parent.iterdir()), [])
+            parent.chmod(0o755)
+
     def test_invalid_requests_do_not_create_accounts(self):
         for name in ("", "../work", ".hidden", "-x", "a/b", "a..b"):
             self.call("prepare", name=name, status=2)
@@ -73,11 +84,17 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(config.stat().st_mode), 0o755)
         (root / "grok").symlink_to(self.home)
         for action in ("prepare", "resolve"):
-            self.call(action, "grok", status=1)
+            message = self.call(action, "grok", status=1)
+            self.assertIn("symlink", message)
+            self.assertIn(str(root / "grok"), message)
+            self.assertNotIn("chmod", message)
         self.assertFalse((self.home / "work").exists())
         account = root / "codex/work"
         account.chmod(0o755)
-        self.call("prepare", "codex", status=1)
+        message = self.call("prepare", "codex", status=1)
+        self.assertIn("0700", message)
+        self.assertIn(str(account), message)
+        self.assertNotIn("go-w", message)
         self.assertEqual(stat.S_IMODE(account.stat().st_mode), 0o755)
 
 
