@@ -5,6 +5,7 @@ from collections import deque
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -97,10 +98,14 @@ def _validate_name(name):
 
 
 @contextmanager
-def _directory(create=False):
-    fd = os.open(Path.home(), os.O_DIRECTORY | os.O_RDONLY)
+def _directory(create=False, *, home=None, scope=None):
+    parts = [".h-agent", "sessions"]
+    if scope is not None:
+        _validate_name(scope)
+        parts.extend([".served", scope])
+    fd = os.open(home or Path.home(), os.O_DIRECTORY | os.O_RDONLY)
     try:
-        for part in (".h-agent", "sessions"):
+        for part in parts:
             if create:
                 with suppress(FileExistsError):
                     os.mkdir(part, 0o700, dir_fd=fd)
@@ -116,12 +121,14 @@ def _directory(create=False):
 
 
 @contextmanager
-def _locked(name, *, blocking=True):
+def _locked(name, *, blocking=True, create=None, home=None, scope=None):
     _validate_name(name)
-    with _directory(create=blocking) as fd:
+    if create is None:
+        create = blocking
+    with _directory(create, home=home, scope=scope) as fd:
         # A separate inode keeps the lock stable across replacement and deletion.
         lock_path = "." + name + ".lock"
-        if not blocking:
+        if not create:
             # Do not leave a new lock for a name that has never been used.
             for path in (lock_path, name + ".jsonl", "." + name + ".jsonl.pending"):
                 with suppress(FileNotFoundError):
@@ -150,9 +157,9 @@ def _file(directory, path, flags=os.O_RDONLY):
         os.close(fd)
 
 
-def list_sessions():
+def list_sessions(*, home=None, scope=None):
     names = []
-    with suppress(FileNotFoundError), _directory() as fd:
+    with suppress(FileNotFoundError), _directory(home=home, scope=scope) as fd:
         for path in os.listdir(fd):
             if not path.endswith(".jsonl"):
                 continue
@@ -164,8 +171,8 @@ def list_sessions():
     return sorted(names)
 
 
-def forget_session(name):
-    with _locked(name, blocking=False) as fd:
+def forget_session(name, *, home=None, scope=None):
+    with _locked(name, blocking=False, home=home, scope=scope) as fd:
         path = name + ".jsonl"
         # A writer killed before rename may have left another copy.
         pending = "." + path + ".pending"
@@ -177,10 +184,7 @@ def forget_session(name):
         os.fsync(fd)
 
 
-def _read(directory, path, turns, age):
-    # Timestamps can be out of order. Filter before retaining the last N pairs.
-    pairs, ids = deque(maxlen=turns), set()
-    cutoff = time.time() - age if age else None
+def _rows(directory, path, ids):
     try:
         with _file(directory, path) as fd, os.fdopen(fd, "rb", closefd=False) as src:
             for line in src:
@@ -194,14 +198,116 @@ def _read(directory, path, turns, age):
                 if not run_id or run_id in ids:
                     raise ValueError("invalid or duplicate session run_id")
                 ids.add(run_id)
-                pair = _text(row["prompt"]), _text(row["response"]), _timestamp(row["completed_at"])
-                if cutoff is None or pair[2] >= cutoff:
-                    pairs.append(pair)
-    except FileNotFoundError:
-        pass
+                _text(row["prompt"])
+                _text(row["response"])
+                yield row, _timestamp(row["completed_at"])
     except (ValueError, RecursionError):
         raise OSError("invalid session data") from None
+
+
+def _read(directory, path, turns, age):
+    pairs, ids = deque(maxlen=turns), set()
+    cutoff = time.time() - age if age else None
+    with suppress(FileNotFoundError):
+        for row, completed in _rows(directory, path, ids):
+            if cutoff is None or completed >= cutoff:
+                pairs.append((row["prompt"], row["response"], completed))
     return pairs, ids
+
+
+class ServedSessions:
+    """Only the startup name shares its ordinary CLI transcript."""
+
+    def __init__(self, home, agent):
+        _validate_name(agent)
+        self.home = home
+        self.agent = agent
+
+    def scope(self, name):
+        _validate_name(name)
+        return None if name == self.agent else self.agent
+
+    def names(self):
+        names = set(list_sessions(home=self.home, scope=self.agent))
+        names.discard(self.agent)
+        with suppress(FileNotFoundError), _directory(home=self.home) as fd:
+            info = os.stat(self.agent + ".jsonl", dir_fd=fd, follow_symlinks=False)
+            with suppress(PermissionError):
+                _check_file(info)
+                names.add(self.agent)
+        return sorted(names)
+
+    def lock(self, name, create=False):
+        return _locked(name, home=self.home, scope=self.scope(name), blocking=False, create=create)
+
+    def forget(self, name):
+        forget_session(name, home=self.home, scope=self.scope(name))
+
+    def history(self, name, limit, before):
+        # A cursor binds to the conversation and the rows preceding the page.
+        # Appending later turns leaves it valid.
+        digest = hashlib.sha256(f"{self.agent}\0{name}\0".encode())
+        window = deque()
+        size = 0
+        more = found = False
+        with self.lock(name) as directory:
+            for row, _ in _rows(directory, name + ".jsonl", set()):
+                digest.update(row["run_id"].encode() + b"\0")
+                cursor = digest.hexdigest()
+                if cursor == before:
+                    found = True
+                    break
+                length = len(json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode())
+                window.append((cursor, row, length))
+                size += length
+                while len(window) > 1 and (len(window) > limit or size > 256 * 1024):
+                    size -= window.popleft()[2]
+                    more = True
+        if before is not None and not found:
+            raise ValueError("invalid cursor")
+        if size > 4 * 1024 * 1024:
+            raise OverflowError("exchange too large")
+        return {"conversation_id": name, "exchanges": [row for _, row, _ in window],
+                "has_more": more, "next_cursor": window[0][0] if more else None}
+
+    def transfer(self, source, target, *, copy):
+        self.scope(target)
+        old, new = source + ".jsonl", target + ".jsonl"
+        with self.lock(source) as src:
+            # Check the source before creating a destination lock or directory.
+            _check_file(os.stat(old, dir_fd=src, follow_symlinks=False))
+            if source == target:
+                raise FileExistsError
+            with self.lock(target, create=True) as dst:
+                try:
+                    info = os.stat(new, dir_fd=dst, follow_symlinks=False)
+                except FileNotFoundError:
+                    pass
+                else:
+                    _check_file(info)
+                    raise FileExistsError
+                if copy:
+                    _copy_transcript(src, old, dst, new)
+                else:
+                    os.rename(old, new, src_dir_fd=src, dst_dir_fd=dst)
+                    os.fsync(src)
+                os.fsync(dst)
+
+
+def _copy_transcript(src, old, dst, new):
+    # Publish only a complete copy. Keep both stable lock files in place.
+    scratch = "." + new + ".pending"
+    with _file(dst, scratch, os.O_WRONLY | os.O_CREAT | os.O_EXCL) as target:
+        try:
+            with _file(src, old) as source, os.fdopen(source, "rb", closefd=False) as inp, \
+                    os.fdopen(target, "wb", closefd=False) as out:
+                shutil.copyfileobj(inp, out)
+                out.flush()
+                os.fsync(target)
+            os.replace(scratch, new, src_dir_fd=dst, dst_dir_fd=dst)
+        finally:
+            with suppress(FileNotFoundError):
+                os.unlink(scratch, dir_fd=dst)
 
 
 def _append(directory, path, row):
@@ -284,7 +390,9 @@ def prepare_context(prompt, *, session=None, input_format="text", history_turns=
         ctx.history_turns_included = ctx.history_truncated = None
         yield ctx
     else:
-        with _locked(session) as directory:
+        # Only the service sets the internal namespace. Consume it before
+        # invoking a vendor so nested CLI launches keep their normal store.
+        with _locked(session, scope=os.environ.pop("_H_AGENT_SESSION_SCOPE", None)) as directory:
             path = session + ".jsonl"
             turns = 3 if turns is None else turns
             pairs, ids = _read(directory, path, turns, age)
