@@ -18,6 +18,8 @@ printf 'MCPTOK=%s\n' "${HAGENT_MCP_TOKEN_hb-}"
 printf 'NOMEM=%s\n' "${CLAUDE_CODE_DISABLE_AUTO_MEMORY-}"
 printf 'AGYAC=%s\n' "${AGY_CLI_AUTO_COMPACT_OVERRIDE-}"
 printf 'GROKPCT=%s\n' "${GROK_AUTO_COMPACT_THRESHOLD_PERCENT-}"
+printf 'MAXCTX=%s\n' "${CLAUDE_CODE_MAX_CONTEXT_TOKENS-}"
+printf 'HOSTED=%s\n' "${OPENAI_API_KEY-}${ANTHROPIC_API_KEY-}${XAI_API_KEY-}"
 printf 'ARG=%s\n' "$@"
 if [ "${FAKE_READ_STDIN:-}" = 1 ]; then printf 'STDIN=%s\n' "$(cat)"; fi
 if [ -n "${FAKE_STDIN_FILE:-}" ]; then cat >"$FAKE_STDIN_FILE"; fi
@@ -55,10 +57,6 @@ assert_has "$output" 'BASE=http://localhost:8000'
 assert_has "$output" 'OPUS=large'
 assert_has "$output" 'HAIKU=small'
 
-if AGENT_PROVIDER_URL=http://localhost AGENT_PROVIDER_MODEL=x \
-    "$root/h-agent" codex >/dev/null 2>&1; then
-    fail 'codex accepted a local provider'
-fi
 
 if "$root/h-agent" unknown >/dev/null 2>&1; then
     fail 'unknown CLI was accepted'
@@ -437,6 +435,65 @@ output=$(FAKE_READ_STDIN=1 "$root/h-agent" run 'just this')
 assert_has "$output" 'STDIN=just this'
 assert_has "$output" 'ARG=-p'
 assert_has "$(FAKE_READ_STDIN=1 AGENT_CLI=grok "$root/h-agent" run --model m1 hi)" 'ARG=--prompt-file'
+
+# Local endpoints: the environment pair, else the profile's provider_url and
+# model. Hosted credentials stay away from them and agy refuses.
+export OPENAI_API_KEY=hosted-openai ANTHROPIC_API_KEY=hosted-anthropic
+output=$(AGENT_PROVIDER_URL=http://localhost:8000/v1/ AGENT_PROVIDER_MODEL=lab \
+    "$root/h-agent" codex 2>/dev/null)
+args=$(grep '^ARG=' <<<"$output" | tr '\n' ' ')
+assert_has_sub "$args" 'ARG=--model ARG=lab '
+assert_has_sub "$output" 'base_url="http://localhost:8000/v1",wire_api="responses",requires_openai_auth=false'
+assert_lacks "$output" 'hosted-openai'
+assert_lacks "$output" 'env_key'
+assert_lacks "$output" 'model_context_window'
+output=$(AGENT_PROVIDER_URL=http://localhost:8000 AGENT_PROVIDER_MODEL=lab AGENT_PROVIDER_TOKEN=sentinel-token \
+    "$root/h-agent" codex -m other 2>/dev/null)
+assert_has_sub "$output" ',env_key="AGENT_PROVIDER_TOKEN"}'
+assert_lacks "$output" 'sentinel-token'
+[ "$(count "$output" '^ARG=--model$')" = 0 ] || fail 'local model replaced an explicit codex -m'
+for conflict in --oss '-c model_provider=x' '--profile work' '-c openai_base_url=x'; do
+    # shellcheck disable=SC2086
+    if AGENT_PROVIDER_URL=http://localhost AGENT_PROVIDER_MODEL=x "$root/h-agent" codex $conflict \
+        >/dev/null 2>&1; then fail "codex mixed a local endpoint with $conflict"; fi
+done
+for bad in 'http://user:pw@localhost' 'ftp://localhost' 'http://localhost/v1?key=x'; do
+    if AGENT_PROVIDER_URL=$bad AGENT_PROVIDER_MODEL=x "$root/h-agent" claude >/dev/null 2>&1; then
+        fail "accepted local endpoint $bad"
+    fi
+done
+if AGENT_PROVIDER_URL=http://localhost AGENT_PROVIDER_MODEL=x "$root/h-agent" agy >/dev/null 2>&1; then
+    fail 'agy accepted a local provider'
+fi
+mkdir -p "$HOME/.config/h-agent/profiles"
+echo '{"provider_url":"http://lab:8000","model":"qwen","context_window":1048576}' \
+    >"$HOME/.config/h-agent/profiles/local.json"
+output=$(AGENT_LAUNCH_PROFILE=local "$root/h-agent" claude 2>/dev/null)
+assert_has "$output" 'BASE=http://lab:8000'
+assert_has "$output" 'OPUS=qwen'
+assert_has "$output" 'MAXCTX=1048576'
+assert_lacks "$output" 'hosted-anthropic'
+assert_lacks "$output" 'ARG=--model'
+output=$(AGENT_LAUNCH_PROFILE=local CLAUDE_CODE_MAX_CONTEXT_TOKENS=5 "$root/h-agent" claude 2>/dev/null)
+assert_has "$output" 'MAXCTX=5'
+output=$(AGENT_LAUNCH_PROFILE=local "$root/h-agent" run codex hi </dev/null 2>/dev/null)
+assert_has_sub "$output" 'base_url="http://lab:8000/v1"'
+assert_has "$output" 'ARG=model_context_window=1048576'
+assert_has "$output" 'ARG=qwen'
+output=$(AGENT_LAUNCH_PROFILE=local "$root/h-agent" codex -c model_context_window=5 2>/dev/null)
+[ "$(count "$output" 'model_context_window')" = 1 ] || fail 'profile window replaced a native one'
+# The environment pair wins as a unit; the profile's window is for its own model.
+output=$(AGENT_LAUNCH_PROFILE=local AGENT_PROVIDER_URL=http://env:1 AGENT_PROVIDER_MODEL=envm \
+    "$root/h-agent" claude 2>/dev/null)
+assert_has "$output" 'BASE=http://env:1'
+assert_has "$output" 'OPUS=envm'
+assert_has "$output" 'MAXCTX='
+echo '{"provider_url":"http://lab:8000","model":"qwen"}' >"$HOME/.config/h-agent/profiles/local.json"
+output=$(AGENT_LAUNCH_PROFILE=local "$root/h-agent" codex 2>/dev/null)
+assert_lacks "$output" 'model_context_window'
+assert_has "$(AGENT_LAUNCH_PROFILE=local "$root/h-agent" claude 2>/dev/null)" 'MAXCTX='
+rm "$HOME/.config/h-agent/profiles/local.json"
+unset OPENAI_API_KEY ANTHROPIC_API_KEY
 
 # --help shows the banner.
 assert_has_sub "$("$root/h-agent" --help 2>&1)" 'h-network/h-agent'

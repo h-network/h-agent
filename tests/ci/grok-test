@@ -37,6 +37,10 @@ elif [ "${1:-}" = mcp ]; then
     echo "native mcp"
 else
     printf '%s\n' "$PWD" "${H_AGENT_GROK_CAPTURE:-}" "${HAGENT_MCP_TOKEN_docs:+present}" >"$HOME/session"
+    # The local route: endpoint, token helper output and hosted key.
+    printf '%s\n' "${GROK_MODELS_BASE_URL-}" "${XAI_API_KEY-}${GROK_MODELS_LIST_URL-}" \
+        "${GROK_AUTO_COMPACT_THRESHOLD_PERCENT-}" \
+        "$([ -z "${GROK_AUTH_PROVIDER_COMMAND:-}" ] || "$GROK_AUTH_PROVIDER_COMMAND")" >"$HOME/local"
     if [ "${TEST_STREAM:-}" = 1 ]; then
         cat >"$HOME/stdin"
         printf 'native stdout\n'
@@ -86,8 +90,29 @@ AGENT_CLI=grok agent fork session-1 -p "follow up"
 expect_argv --always-approve --reasoning-effort high --resume session-1 --fork-session -p "follow up"
 status=0
 AGENT_PROVIDER_URL=http://localhost agent grok 2>"$tmp/error" || status=$?
-test "$status" = 3 || fail 'ignored Claude-only provider'
-test ! -s "$HOME/argv" || fail 'launched Grok despite Claude-only provider'
+test "$status" = 3 || fail 'local endpoint without a model'
+test ! -s "$HOME/argv" || fail 'launched Grok without a local model'
+
+# A local endpoint uses Grok's own model catalog route. The token reaches
+# Grok only through the helper; a hosted key and catalog are cleared.
+XAI_API_KEY=hosted GROK_MODELS_LIST_URL=https://hosted.invalid AGENT_PROVIDER_TOKEN=sentinel-token \
+    AGENT_PROVIDER_URL=http://lab:8000/v1 AGENT_PROVIDER_MODEL=qwen agent grok 2>"$tmp/error"
+expect_argv --model qwen --always-approve --reasoning-effort high
+printf '%s\n' http://lab:8000/v1 '' '' sentinel-token | cmp - "$HOME/local" || fail 'local Grok environment'
+! grep -Fq sentinel "$HOME/argv" "$tmp/error" || fail 'token in arguments or diagnostics'
+AGENT_PROVIDER_URL=http://lab:8000 AGENT_PROVIDER_MODEL=qwen agent grok -m other 2>/dev/null
+expect_argv --always-approve --reasoning-effort high -m other
+sed -n 4p "$HOME/local" | grep -Fqx local-endpoint-no-token || fail 'token placeholder'
+AGENT_PROVIDER_URL=http://lab:8000 AGENT_PROVIDER_MODEL=qwen agent grok models
+expect_argv models
+# A window Grok cannot apply leaves its own window and percentage, and says so.
+echo '{"provider_url":"http://lab:8000","model":"qwen","context_window":1048576}' \
+    >"$HOME/.config/h-agent/profiles/local.json"
+AGENT_LAUNCH_PROFILE=local agent run grok hi </dev/null 2>"$tmp/error"
+sed -n 3p "$HOME/local" | grep -Fqx '' || fail 'percentage of a window Grok does not use'
+grep -Fq 'keeping Grok' "$tmp/error" || fail 'missing window diagnostic'
+grep -Fq '"qwen"' "$HOME/argv" || fail 'profile model not used'
+rm "$HOME/.config/h-agent/profiles/local.json"
 
 agent mcp add docs --url https://example.invalid/mcp --token-file "$tmp/token" >/dev/null
 agent mcp add local --env K=a=b -- example --flag "two words" >/dev/null
