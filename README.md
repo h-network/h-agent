@@ -34,6 +34,20 @@ Install for the current user with one command:
 curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/main/install.sh | bash
 ```
 
+To pin the installer and all ten h-agent files to one commit, use the
+default sources with no `H_AGENT_REPOSITORY` or URL overrides. This example
+uses a tested snapshot, not an official release.
+
+```sh
+sha=ad687d6795845616874663d590be2ac4ddae9c8c
+installer=$(curl -fsSL "https://raw.githubusercontent.com/h-network/h-agent/$sha/install.sh") &&
+  H_AGENT_VERSION="$sha" bash -c "$installer"
+```
+
+The shell runs the installer only after the download succeeds.
+`H_AGENT_VERSION` on `bash` selects the same commit for the payload.
+Vendor CLI versions are separate from this pin.
+
 This installs `h-agent` plus Claude Code `2.1.311`, Codex CLI `0.166.0`,
 Grok Build `1.0.112` and the latest agy available from its official installer.
 Claude Code, Codex CLI and Grok Build are
@@ -85,8 +99,9 @@ curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/main/install.sh |
   PREFIX=/opt/h-agent DESTDIR=/tmp/package-root bash
 ```
 
-Set `H_AGENT_VERSION` to install another Git ref, `H_AGENT_REPOSITORY` to use a
-fork, or `H_AGENT_INSTALL_URL` to download `h-agent` itself from a custom URL.
+`H_AGENT_VERSION` and `H_AGENT_REPOSITORY` select the Git ref and repository
+for the payload only. `H_AGENT_INSTALL_URL` overrides the launcher URL and
+sets the base for sibling downloads.
 `seedProfile`, `setupConfigDir`, their shared library,
 `h-agent-launch-profile.sh`, and `h-agent-capture`
 download as siblings of that URL by default (same directory, their own
