@@ -18,7 +18,7 @@ install_local() {
 
 check_install() {
     local file
-    for file in h-agent seedProfile setupConfigDir h-agent-profile-lib.sh h-agent-launch-profile.sh h-agent-capture h-agent-provider-token; do
+    for file in h-agent seedProfile setupConfigDir h-agent-profile-lib.sh h-agent-launch-profile.sh h-agent-capture; do
         test -x "$1/$file"
         cmp "h-app/$file" "$1/$file"
     done
@@ -53,7 +53,6 @@ jq -e '.hooks.PreToolUse[0].matcher == "^run_terminal_command$"
 
 # An upgrade replaces managed executables, but preserves user choices and hooks.
 echo outdated >"$bin/h-agent"
-echo outdated >"$bin/h-agent-provider-token"
 echo '{"skipDangerousModePermissionPrompt":false}' >"$home/.claude/settings.json"
 echo '{"hasCompletedOnboarding":false}' >"$home/.claude.json"
 echo '{"hooks":{}}' >"$hooks"

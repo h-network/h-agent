@@ -75,13 +75,11 @@ curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/main/install.sh |
 Set `H_AGENT_VERSION` to install another Git ref, `H_AGENT_REPOSITORY` to use a
 fork, or `H_AGENT_INSTALL_URL` to download `h-agent` itself from a custom URL.
 `seedProfile`, `setupConfigDir`, their shared library,
-`h-agent-launch-profile.sh`, `h-agent-capture` and `h-agent-provider-token`
+`h-agent-launch-profile.sh`, and `h-agent-capture`
 download as siblings of that URL by default (same directory, their own
 filenames). Override them individually with `H_AGENT_SEEDPROFILE_URL`,
-`H_AGENT_SETUPCONFIGDIR_URL`, `H_AGENT_PROFILELIB_URL`, `H_AGENT_LAUNCHPROFILE_URL`,
-`H_AGENT_CAPTURE_URL` and `H_AGENT_PROVIDER_TOKEN_URL` if they live elsewhere.
-The last URL selects the download location of Grok's authentication helper.
-Supply the endpoint token at launch through `AGENT_PROVIDER_TOKEN` alone.
+`H_AGENT_SETUPCONFIGDIR_URL`, `H_AGENT_PROFILELIB_URL`, `H_AGENT_LAUNCHPROFILE_URL`, and
+`H_AGENT_CAPTURE_URL` if they live elsewhere.
 Keep the Python modules `h_agent_run.py`, `h_agent_adapters.py` and
 `h_agent_context.py` alongside `h-agent` at the same download location.
 Both installation methods place those modules beside the launcher.
@@ -296,8 +294,6 @@ doesn't support effort levels.
 
 `h-agent fork grok` uses `--continue --fork-session`. Supplying an ID
 uses `--resume ID --fork-session`. Grok keeps its own session files.
-For [local inference](#local-inference), Grok uses the installed
-`h-agent-provider-token` helper.
 The named profile helpers cover Claude and Codex. Set `GROK_HOME`
 directly for a separate Grok configuration directory.
 
@@ -488,7 +484,7 @@ Codex rejects conflicting provider, profile or remote options, including
 or base URL settings passed through `-c`.
 
 Supply `AGENT_PROVIDER_TOKEN` through the environment only for the intended
-endpoint. Without it, Claude and Grok use a placeholder and Codex omits
+endpoint. Without it, Claude uses a placeholder and Codex omits
 authorization. The launcher prints the endpoint and model on stderr.
 
 Local routing applies to primary inference. Grok also requested session
