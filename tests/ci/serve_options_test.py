@@ -116,12 +116,86 @@ class Selectors(Base):
         # Grok refuses a token, but this run would carry none.
         self.assertEqual(selectors({"profile": "b", "provider": "grok"}, env)[0], "grok")
         self.raises(409, "provider_unavailable", selectors, {"provider": "grok"}, env)
+        self.assertEqual(capabilities(env)["providers"]["grok"]["reason"], "local_endpoint_token")
         # A later edit of the startup profile does not move the token.
         self.profile("a", {"provider_url": "http://127.0.0.1:7", "model": "m"})
         self.assertNotIn("AGENT_PROVIDER_TOKEN", selectors({}, env)[2])
+        self.assertTrue(capabilities(env)["providers"]["grok"]["available"])
 
 
 class Discovery(Base):
+    def test_effective_profile_settings_and_precedence(self):
+        self.profile("default", {"skip_permissions": False, "model": "m", "provider_url": "http://localhost:9"})
+        self.profile("hosted", {"model": "other"})
+        for overrides, local, skip in (
+                ({}, True, False),
+                ({"AGENT_SKIP_PERMISSIONS": "1"}, True, True),
+                ({"AGENT_SKIP_PERMISSIONS": ""}, True, True),
+                ({"AGENT_LAUNCH_PROFILE": "hosted"}, False, True),
+                ({"AGENT_LAUNCH_PROFILE": "hosted", "AGENT_SKIP_PERMISSIONS": "0",
+                  "AGENT_PROVIDER_URL": "http://localhost:8", "AGENT_PROVIDER_MODEL": "env"}, True, False)):
+            with self.subTest(overrides=overrides):
+                settings = capabilities(dict(self.env, **overrides))["settings"]
+                self.assertEqual((settings["local_endpoint"], settings["skip_permissions"]), (local, skip))
+
+    def test_inherited_and_explicit_accounts_agree(self):
+        for cli, root, credential in (("claude", "CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY"),
+                                      ("codex", "CODEX_HOME", "OPENAI_BASE_URL"),
+                                      ("grok", "GROK_HOME", "GROK_AUTH_PROVIDER_COMMAND")):
+            env = dict(self.env, AGENT_CLI=cli, AGENT_ACCOUNT="work")
+            with self.subTest(cli=cli):
+                self.raises(409, "account_missing", selectors, {}, env)
+                self.assertEqual(capabilities(env)["providers"][cli]["reason"], "account_missing")
+                self.account(cli, "work")
+                expected = str(self.home / ".config/h-agent/accounts" / cli / "work")
+                matching = dict(env, **{root: expected, credential: ""})
+                self.assertTrue(capabilities(matching)["providers"][cli]["available"])
+                self.assertEqual(selectors({}, matching)[2]["AGENT_ACCOUNT"], "work")
+                for conflict in ({credential: "synthetic-override"}, {root: "/another-root"},
+                                 {"AGENT_PROVIDER_URL": "http://localhost:9", "AGENT_PROVIDER_MODEL": "m"}):
+                    selected = dict(env, **conflict)
+                    self.assertEqual(capabilities(selected)["providers"][cli]["reason"], "account_conflict")
+                    self.assertNotIn("synthetic-override", json.dumps(capabilities(selected)))
+                    for data in ({}, {"account": "work"}):
+                        self.raises(409, "account_conflict", selectors, data, selected)
+                inherited = dict(self.env, AGENT_CLI=cli, **{root: "/another-root"})
+                self.assertTrue(capabilities(inherited)["providers"][cli]["available"])
+                self.assertEqual(selectors({}, inherited)[2][root], "/another-root")
+                self.raises(409, "account_conflict", selectors, {"account": "default"}, inherited)
+                self.assertFalse((Path(expected).parent / "default").exists())
+
+    def test_per_turn_selection_overrides_startup_without_mutating_it(self):
+        self.account("claude", "work")
+        self.profile("lab", {"provider_url": "http://localhost:9", "model": "m"})
+        env = dict(self.env, AGENT_LAUNCH_PROFILE="lab", AGENT_ACCOUNT="work")
+        self.raises(409, "account_conflict", selectors, {}, env)
+        self.assertEqual(selectors({"profile": "default"}, env)[2]["AGENT_ACCOUNT"], "work")
+        self.assertEqual(selectors({"account": "default"}, env)[1], ["--account=default"])
+        self.assertEqual(capabilities(env)["providers"]["claude"]["reason"], "account_conflict")
+        self.raises(409, "account_missing", selectors, {"provider": "codex", "profile": "default"}, env)
+
+    def test_invalid_startup_names_and_unsafe_roots(self):
+        env = dict(self.env, AGENT_LAUNCH_PROFILE="../bad")
+        self.assertEqual(capabilities(env)["providers"]["claude"]["reason"], "invalid_profile")
+        self.raises(422, "invalid_profile", selectors, {}, env)
+        self.assertEqual(selectors({"profile": "default"}, env)[0], "claude")
+        self.account("claude", "work")
+        parent = self.home / ".config/h-agent/accounts/claude"
+        (parent / "default").symlink_to(parent / "work")
+        for account in ("", "default", "../work", "missing"):
+            env = dict(self.env, AGENT_ACCOUNT=account)
+            self.assertEqual(capabilities(env)["providers"]["claude"]["reason"], "account_missing")
+            self.raises(409, "account_missing", selectors, {}, env)
+        self.assertEqual(selectors({"account": "work"}, env)[0], "claude")
+
+    def test_agy_only_supports_default(self):
+        (self.bin / "agy").write_text(FAKE)
+        (self.bin / "agy").chmod(0o700)
+        env = dict(self.env, AGENT_CLI="agy", AGENT_ACCOUNT="work")
+        self.assertEqual(capabilities(env)["providers"]["agy"]["reason"], "account_missing")
+        self.raises(409, "account_missing", selectors, {}, env)
+        self.assertEqual(selectors({"account": "default"}, env)[0], "agy")
+
     def test_providers_and_management(self):
         self.profile("lab", {"provider_url": "http://127.0.0.1:9", "model": "m"})
         self.profile("hosted", {"model": "big"})

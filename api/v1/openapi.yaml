@@ -44,6 +44,7 @@
       "post": {
         "operationId": "submit",
         "summary": "Start one turn in the default or selected conversation",
+        "description": "Checks the effective profile and account before admission. Omitted selectors inherit host defaults. A missing profile returns 404 profile_not_found and a malformed profile returns 422 invalid_profile. Missing or conflicting accounts return 409 account_missing or account_conflict. These refusals create no job.",
         "responses": {
           "202": {
             "description": "Accepted. Read the job for the final outcome.",
@@ -641,8 +642,8 @@
         "required": ["installed","available","streaming","model","profiles","efforts","accounts"],
         "properties": {
           "installed": {"type":"boolean"},
-          "available": {"type":"boolean"},
-          "reason": {"type":"string"},
+          "available": {"type":"boolean","description":"Whether this provider passes the current startup checks, including the inherited profile and account. A turn can override those defaults. This does not verify sign-in."},
+          "reason": {"type":"string","description":"Reported when unavailable. Includes profile_not_found, invalid_profile, account_missing and account_conflict."},
           "streaming": {"type":"string","enum":["delta","message","delta+message"]},
           "model": {
             "oneOf": [
@@ -728,10 +729,10 @@
             "type": "object",
             "properties": {
               "capture": {"type":"boolean"},
-              "skip_permissions": {"type":"boolean"},
+              "skip_permissions": {"type":"boolean","description":"Effective startup preference for unattended launcher flags, including any AGENT_SKIP_PERMISSIONS override."},
               "mcp_injection": {"type":"boolean"},
               "idle_compaction": {"type":"boolean"},
-              "local_endpoint": {"type":"boolean"},
+              "local_endpoint": {"type":"boolean","description":"True when a local endpoint is selected by the environment or startup profile."},
               "claude_tools": {"type":["array","null"],"items":{"type":"string"}},
               "startup_profile": {"type":"string"}
             }

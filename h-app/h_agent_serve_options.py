@@ -20,6 +20,8 @@ import stat
 import subprocess
 import sys
 
+from h_agent_account import account_dir
+
 HERE = Path(__file__).resolve().parent
 LAUNCHER = str(HERE / "h-agent")
 PROVIDERS = ("claude", "codex", "grok", "agy")
@@ -43,6 +45,16 @@ URL_RE = re.compile(r"https?://([a-zA-Z0-9_][a-zA-Z0-9._-]*|\[[a-fA-F0-9:]*:[a-f
 PROFILE_BOOLS = ("skip_permissions", "memory", "subagents", "web_search")
 PROFILE_DETAIL = ("model", "effort", "auto_compact", "context_window") + PROFILE_BOOLS
 SELECTORS = ("provider", "model", "effort", "account", "profile")
+# Match the launcher's account_var and account_conflicts. Only the selected
+# provider's nonempty overrides matter. Default logins can use hosted keys.
+ACCOUNT_ENV = {
+    "claude": ("CLAUDE_CONFIG_DIR", ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY",
+                                    "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
+                                    "CLAUDE_CODE_USE_FOUNDRY")),
+    "codex": ("CODEX_HOME", ("CODEX_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL")),
+    "grok": ("GROK_HOME", ("XAI_API_KEY", "GROK_API_KEY", "GROK_AUTH_PATH", "GROK_AUTH_PROVIDER_COMMAND",
+                          "GROK_MODELS_BASE_URL", "GROK_MODELS_LIST_URL")),
+}
 
 
 class RequestError(Exception):
@@ -130,6 +142,8 @@ def _valid_profile(data):
 
 def load_profile(name, env):
     """The parsed profile, or None for an absent default profile."""
+    if not PROFILE_RE.fullmatch(name) or ".." in name:
+        raise RequestError(422, "invalid_profile")
     path = _profile_dir(env) / f"{name}.json"
     try:
         data = json.loads(read_regular(path))
@@ -137,7 +151,7 @@ def load_profile(name, env):
         if name == "default":
             return None
         raise RequestError(404, "profile_not_found") from None
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         raise RequestError(422, "invalid_profile") from None
     if not _valid_profile(data):
         raise RequestError(422, "invalid_profile")
@@ -170,41 +184,54 @@ def _local(env, profile):
     return None
 
 
-def _unavailable(cli, env, profile):
+def _run_env(env, local):
+    """Apply the same endpoint credential scope for discovery and launch."""
+    child_env = clean_env(env)
+    if not local or _normal(local[0]) != env.get("H_AGENT_SERVE_TOKEN_ENDPOINT"):
+        child_env.pop("AGENT_PROVIDER_TOKEN", None)
+    return child_env
+
+
+def _unavailable(cli, env, local, account=None):
     if not installed(cli, env):
         return "not_installed"
-    local = _local(env, profile)
     if local and not local[1]:
         return "local_endpoint_incomplete"
     if local and cli == "agy":
         return "local_endpoint_unsupported"
     if local and cli == "grok" and env.get("AGENT_PROVIDER_TOKEN"):
         return "local_endpoint_token"
+    if account is None:
+        account = env.get("AGENT_ACCOUNT")
+    if cli == "agy":
+        return "account_missing" if account and account != "default" else None
+    root_var, conflicts = ACCOUNT_ENV[cli]
+    root = env.get(root_var)
+    if not account and root:
+        # With no selection the launcher honors the operator's inherited root.
+        return None
+    name = account or "default"
+    if not _account_exists(cli, name, env):
+        return "account_missing"
+    if root and root != str(_config(env) / "h-agent" / "accounts" / cli / name):
+        return "account_conflict"
+    if name != "default" and (local or any(env.get(key) for key in conflicts)):
+        return "account_conflict"
     return None
 
 
 def _account_exists(cli, name, env):
-    """A prepared account root, checked like h_agent_account.check_directory
-    against this service's configuration root, without following links."""
-    if name == "default" or cli == "agy":
+    """Use the launcher's directory checks without creating a login directory."""
+    if cli == "agy":
         return name == "default"
-    config = _config(env)
-    if not config.is_absolute() or ".." in config.parts:
+    try:
+        with account_dir(cli, name, "resolve", config=_config(env)):
+            return True
+    except FileNotFoundError:
+        # A first launch prepares the private default, never a named account.
+        return name == "default"
+    except (OSError, ValueError):
         return False
-    path = config
-    for part in ("", "h-agent", "accounts", cli, name):
-        path = path / part if part else path
-        try:
-            info = os.lstat(path)
-        except OSError:
-            return False
-        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
-            return False
-        if part in ("", "h-agent") and info.st_mode & 0o022:
-            return False
-        if part not in ("", "h-agent") and stat.S_IMODE(info.st_mode) != 0o700:
-            return False
-    return True
 
 
 def list_accounts(cli, env):
@@ -232,31 +259,28 @@ def selectors(data, env):
     provider = data["provider"] if "provider" in data else env.get("AGENT_CLI") or "claude"
     if provider not in PROVIDERS:
         raise RequestError(400, "invalid_request")
-    # Service controls never reach the run or the vendor CLI.
-    child_env = clean_env(env)
     name = data.get("profile")
     if name is not None:
         _name(name, PROFILE_RE)
-        child_env["AGENT_LAUNCH_PROFILE"] = name
-    profile = load_profile(child_env.get("AGENT_LAUNCH_PROFILE") or "default", env)
+    profile = load_profile(name or env.get("AGENT_LAUNCH_PROFILE") or "default", env)
     local = _local(env, profile)
-    if not local or _normal(local[0]) != env.get("H_AGENT_SERVE_TOKEN_ENDPOINT"):
-        # The endpoint token belongs to the endpoint serve found at startup.
-        child_env.pop("AGENT_PROVIDER_TOKEN", None)
-    if _unavailable(provider, child_env, profile):
+    child_env = _run_env(env, local)
+    if name is not None:
+        child_env["AGENT_LAUNCH_PROFILE"] = name
+    account = data.get("account")
+    if account is not None:
+        _name(account, ACCOUNT_RE)
+    reason = _unavailable(provider, child_env, local, account)
+    if reason in ("account_missing", "account_conflict"):
+        raise RequestError(409, reason)
+    if reason:
         raise RequestError(409, "provider_unavailable")
     argv = []
     if "effort" in data:
         if data["effort"] and data["effort"] not in EFFORTS[provider]:
             raise RequestError(400, "invalid_effort")
         argv.append("--effort=" + data["effort"])
-    account = data.get("account")
     if account is not None:
-        _name(account, ACCOUNT_RE)
-        if not _account_exists(provider, account, env):
-            raise RequestError(409, "account_missing")
-        if account != "default" and local:
-            raise RequestError(409, "account_conflict")
         argv.append("--account=" + account)
     model = data.get("model")
     if model is not None:
@@ -270,15 +294,19 @@ def selectors(data, env):
 
 # Discovery.
 
-def _settings(env):
+def _settings(env, profile, local):
     def flag(name, default):
         return env.get(name, default) != "0"
     tools = env.get("AGENT_CLAUDE_TOOLS", "Bash Read Write Edit Glob Grep")
-    return {"skip_permissions": flag("AGENT_SKIP_PERMISSIONS", "1"),
+    # An explicitly empty override resets the launcher to its built-in default.
+    skip = (profile or {}).get("skip_permissions", True)
+    if "AGENT_SKIP_PERMISSIONS" in env:
+        skip = (env["AGENT_SKIP_PERMISSIONS"] or "1") == "1"
+    return {"skip_permissions": skip,
             "mcp_injection": flag("AGENT_MCP", "1"), "capture": flag("AGENT_CAPTURE", "1"),
             "idle_compaction": env.get("AGENT_IDLE_COMPACTION", "0") == "1",
             "claude_tools": tools.split() if tools else None,
-            "local_endpoint": bool(env.get("AGENT_PROVIDER_URL")),
+            "local_endpoint": bool(local),
             "startup_profile": env.get("AGENT_LAUNCH_PROFILE") or "default"}
 
 
@@ -312,16 +340,18 @@ HOST_ONLY = (
 
 def capabilities(env):
     startup = None
+    profile_error = None
     try:
         startup = load_profile(env.get("AGENT_LAUNCH_PROFILE") or "default", env)
-    except RequestError:
-        pass
+    except RequestError as exc:
+        profile_error = exc.code
+    local = _local(env, startup)
+    child_env = _run_env(env, local)
     profiles = [{"name": n, "local": bool(p.get("provider_url")), "history": {"turns": HISTORY_TURNS}}
                 for n, p in list_profiles(env)]
     providers = {}
     for cli in PROVIDERS:
-        reason = _unavailable(cli, env, startup)
-        local = _local(env, startup)
+        reason = profile_error or _unavailable(cli, child_env, local)
         entry = {"installed": installed(cli, env), "available": reason is None,
                  "streaming": STREAMING[cli], "efforts": [""] + EFFORTS[cli],
                  "accounts": list_accounts(cli, env),
@@ -335,7 +365,7 @@ def capabilities(env):
             entry["model"] = {"allowed": None, "preferences": [{"model": preferred}] if preferred else []}
         providers[cli] = entry
     enabled = groups(env)
-    return {"mode": "standalone", "providers": providers, "settings": _settings(env),
+    return {"mode": "standalone", "providers": providers, "settings": _settings(env, startup, local),
             "management": {
                 "enabled": sorted(enabled),
                 "operations": [{"id": i, "method": m, "path": p, "group": g,

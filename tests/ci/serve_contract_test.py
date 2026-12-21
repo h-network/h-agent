@@ -29,6 +29,10 @@ from pathlib import Path
 cli = Path(sys.argv[0]).name
 assert not any(k.startswith("H_AGENT_SERVE_") for k in os.environ)
 assert not {"BACKEND_TOKEN", "TELEGRAM_BOT_TOKEN", "_H_AGENT_SESSION_SCOPE"} & os.environ.keys()
+if os.environ.get("CHECK_LOCAL_CLAUDE"):
+    assert os.environ["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:9"
+    assert os.environ["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "lab-local"
+    assert "--dangerously-skip-permissions" not in sys.argv
 prompt = sys.stdin.read()
 if cli == "agy":
     prompt = json.loads(prompt)["message"]["content"]
@@ -66,15 +70,20 @@ class Contract(unittest.TestCase):
     def setUp(self):
         self.home = Path(tempfile.mkdtemp(dir=self.root))
         self.token = secrets.token_urlsafe(24)
+        self.start(AGENT_SKIP_PERMISSIONS="0")
+        self.addCleanup(self.stop)
+
+    def start(self, **settings):
+        if hasattr(self, "process"):
+            self.stop()
         env = dict(HOME=str(self.home), TMPDIR=str(self.home), LANG="C.UTF-8",
                    PATH=str(self.bin) + os.pathsep + os.defpath, AGENT_MCP="0",
-                   AGENT_CAPTURE="0", AGENT_SKIP_PERMISSIONS="0",
+                   AGENT_CAPTURE="0", **settings,
                    BACKEND_TOKEN=self.token, TELEGRAM_BOT_TOKEN=self.token,
                    H_AGENT_SERVE_TOKEN=self.token)
         self.process = subprocess.Popen(
             [self.bin / "h-agent", "serve", "research"], cwd=self.home, env=env,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        self.addCleanup(self.stop)
         self.assertTrue(select.select([self.process.stderr], [], [], 10)[0], "no startup line")
         line = self.process.stderr.readline()
         self.assertFalse(self.token.encode() in line)
@@ -234,6 +243,55 @@ class Contract(unittest.TestCase):
             self.assertEqual(self.request("POST", "/api/v1" + path, body, 403)["error"]["code"],
                              "management_disabled")
         self.assertFalse((self.home / "calls").exists())
+
+    def test_profile_settings_match_the_launched_child(self):
+        config = self.home / ".config"
+        for folder in (config, config / "h-agent", config / "h-agent/profiles"):
+            folder.mkdir(mode=0o700)
+        (config / "h-agent/profiles/lab.json").write_text(json.dumps({
+            "provider_url": "http://127.0.0.1:9/v1", "model": "lab-local", "skip_permissions": False}))
+        self.start(AGENT_LAUNCH_PROFILE="lab", CHECK_LOCAL_CLAUDE="1")
+        caps = self.request("GET", "/api/v1/capabilities")
+        self.assertTrue(caps["settings"]["local_endpoint"])
+        self.assertFalse(caps["settings"]["skip_permissions"])
+        self.assertNotIn("127.0.0.1", json.dumps(caps))
+        self.turn({"prompt": "profile only"}, "claude")
+
+    def test_startup_refusals_precede_admission_and_allow_recovery(self):
+        def rejected(status, code):
+            caps = self.request("GET", "/api/v1/capabilities")
+            info = caps["providers"]["claude"]
+            self.assertTrue(info["installed"])
+            self.assertFalse(info["available"])
+            self.assertEqual(info["reason"], code)
+            for options in ({}, {"account": "work"}):
+                reply = self.request("POST", "/api/v1/runs", {"prompt": "x", **options}, status)
+                self.assertEqual(reply, {"error": {"code": code}})
+            self.assertFalse((self.home / "calls").exists())
+            self.assertFalse((self.home / ".h-agent/sessions").exists())
+
+        self.start(AGENT_ACCOUNT="work", AGENT_LAUNCH_PROFILE="lab")
+        rejected(404, "profile_not_found")
+        path = self.home / ".config"
+        for folder in (path, path / "h-agent", path / "h-agent/profiles"):
+            folder.mkdir(mode=0o700)
+        lab = path / "h-agent/profiles/lab.json"
+        lab.write_text('{"skip_permissions": 0}')
+        rejected(422, "invalid_profile")
+        lab.write_text('{}')
+        rejected(409, "account_missing")
+        root = path / "h-agent/accounts"
+        for folder in (root, root / "claude", root / "claude/work"):
+            folder.mkdir(mode=0o700)
+        self.assertTrue(self.request("GET", "/api/v1/capabilities")["providers"]["claude"]["available"])
+        lab.write_text('{"provider_url":"http://127.0.0.1:9","model":"lab-local"}')
+        rejected(409, "account_conflict")
+        self.start(AGENT_ACCOUNT="work", ANTHROPIC_API_KEY=self.token)
+        rejected(409, "account_conflict")
+        self.turn({"prompt": "valid override", "account": "default"}, "claude")
+        self.assertEqual(len((self.home / "calls").read_text().splitlines()), 1)
+        self.assertEqual(self.request("GET", "/api/v1/capabilities")["providers"]["claude"]["reason"],
+                         "account_conflict")
 
 
 if __name__ == "__main__":

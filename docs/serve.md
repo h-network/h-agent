@@ -172,7 +172,23 @@ preview.
 Paths in this table are relative to `/api/v1`. Inspect `GET /capabilities`
 before offering a control. It returns the default `session` and `provider`,
 a `providers` map, `limits`, startup `settings` and `management`. Check
-`installed` and `available` separately. Neither proves successful sign-in.
+`installed` and `available` separately. The first means the executable is
+on PATH. The second checks whether a turn can use the current launch
+defaults for that provider. Neither proves successful sign-in.
+
+`settings.local_endpoint` includes a local URL supplied by the startup
+profile. The environment URL and model pair takes precedence.
+`settings.skip_permissions` reflects the profile's `skip_permissions`
+preference unless `AGENT_SKIP_PERMISSIONS` overrides it. An empty override
+restores the built-in default of enabled. This flag describes the launcher's
+unattended option. The vendor's own permission settings still apply.
+
+Discovery and submission both check the selected profile and account.
+When a provider is unavailable, inspect its `reason`. For example, an
+inherited named account and a local profile produce `account_conflict`.
+A valid per-turn selector can resolve a conflict without changing the
+server's defaults. Refresh discovery after changing a profile or preparing
+an account on the host.
 
 | CLI or intent | HTTP equivalent | Scope and limits |
 | --- | --- | --- |
@@ -554,6 +570,18 @@ distinguish `busy` and `finished` from `session_exists`, `model_fixed`,
 the selection before submitting again. For HTTP 403, check
 `management_disabled` and `url_not_allowed`. Requesting a missing profile
 returns 404 `profile_not_found`. A malformed one gives 422 `invalid_profile`.
+These checks include the startup profile when the request omits `profile`.
+An absent `default.json` uses built-in defaults.
+
+When `account` is omitted, the server checks `AGENT_ACCOUNT` for the
+selected provider. A missing or unsafe account directory gives 409
+`account_missing`. A private default directory can be created on first
+launch. A named account conflicts with a local endpoint or inherited
+vendor credentials or endpoint overrides. A selected account also conflicts
+with a different inherited vendor configuration directory. These return
+409 `account_conflict`. With no account selection the launcher honors
+inherited vendor directories. The server rejects these errors before
+creating a job, so there is no run ID or event stream to follow.
 
 Only one job runs per server. There is no queue or submission
 deduplication. Never automatically repeat a lost POST. After eight seconds

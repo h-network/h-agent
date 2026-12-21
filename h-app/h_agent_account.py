@@ -27,21 +27,22 @@ def check_directory(path, config, info, kind="account"):
         raise PermissionError(f"{kind} directory {label} requires mode 0700")
 
 
-def account_dir(cli, name, action):
+def account_dir(cli, name, action, *, config=None):
     """Keep the checked directory open for installer writes."""
     if (cli not in ("claude", "codex", "grok") or ".." in name
             or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,254}", name)):
         raise ValueError("invalid CLI or account name")
-    return private_config_dir(action, "accounts", cli, name)
+    return private_config_dir(action, "accounts", cli, name, config=config)
 
 
 @contextmanager
-def private_config_dir(action, *parts):
+def private_config_dir(action, *parts, config=None):
     """Open a private directory below h-agent, keeping each lookup relative to its checked parent."""
     if not parts or any(part in ("", ".", "..") or "/" in part for part in parts):
         raise ValueError("invalid configuration directory")
     kind = "account" if parts[0] == "accounts" else "client"
-    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    if config is None:
+        config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     if not config.is_absolute() or ".." in config.parts or re.search(r"[\x00-\x1f\x7f]", str(config)):
         raise ValueError(f"invalid {kind} configuration path")
 
