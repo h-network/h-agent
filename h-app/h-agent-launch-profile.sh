@@ -11,15 +11,61 @@ hap_valid_provider() {
     [[ -z $port ]] || (( 10#$port > 0 && 10#$port <= 65535 ))
 }
 
-# shellcheck disable=SC2034
-hap_resolve_launch_profile() {
-    local name=${AGENT_LAUNCH_PROFILE:-default} file values line
-    case "$name" in
-        .*|*..*|*[!a-zA-Z0-9._-]*)
+hap_profile_path() {
+    case "$1" in
+        ''|.*|*..*|*[!a-zA-Z0-9._-]*)
             echo 'error: invalid AGENT_LAUNCH_PROFILE name' >&2
             return 2 ;;
     esac
-    file=${XDG_CONFIG_HOME:-$HOME/.config}/h-agent/profiles/$name.json
+    printf '%s/h-agent/profiles/%s.json\n' "${XDG_CONFIG_HOME:-$HOME/.config}" "$1"
+}
+
+# Called only after probing. Keep the umask and cleanup trap local to this save.
+hap_save_provider_profile() (
+    local file staged answer window=${4:-} replace=0
+    file=$(hap_profile_path "$1") || return 2
+    if ! hap_valid_provider "$2" "$3" || [[ -n $window && ! $window =~ ^[1-9][0-9]{0,8}$ ]]; then
+        echo 'error: invalid provider URL, model or context window' >&2
+        return 2
+    fi
+    if [[ -L $file || ( -e $file && ! -f $file ) ]]; then
+        echo 'error: refusing a symlink or nonregular profile' >&2
+        return 1
+    fi
+    if [[ -f $file ]]; then
+        if [[ ! -t 0 ]]; then
+            echo 'error: replacing a profile requires interactive confirmation' >&2
+            return 1
+        fi
+        printf 'Replace the entire profile %s and discard all existing preferences? [y/N] ' "$file" >&2
+        IFS= read -r answer || return 1
+        case "$answer" in
+            [yY]|[yY][eE][sS]) replace=1 ;;
+            *) echo 'Profile unchanged.' >&2; return 1 ;;
+        esac
+    fi
+
+    umask 077
+    mkdir -p -- "${file%/*}" || return 1
+    staged=$(mktemp "${file%/*}/.profile.XXXXXXXX") || return 1
+    trap 'rm -f -- "$staged"' EXIT
+    jq -n --arg url "$2" --arg model "$3" --argjson window "${window:-null}" '
+        {provider_url: $url, model: $model}
+        + (if $window then {context_window: $window} else {} end)
+    ' >"$staged" || return 1
+    if (( replace )); then
+        [[ -f $file && ! -L $file ]] && mv -f -- "$staged" "$file" || return 1
+    else
+        # A concurrent creator must not be overwritten without confirmation.
+        ln -- "$staged" "$file" || return 1
+    fi
+    printf 'Saved profile %s\n' "$file" >&2
+)
+
+# shellcheck disable=SC2034
+hap_resolve_launch_profile() {
+    local name=${AGENT_LAUNCH_PROFILE:-default} file values line
+    file=$(hap_profile_path "$name") || return 2
     hap_provider_url='' hap_model='' hap_effort=high hap_skip_permissions=1
     hap_memory=0 hap_subagents=0 hap_web_search=0
     hap_auto_compact=600000 hap_context_window=''

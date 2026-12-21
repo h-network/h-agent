@@ -125,4 +125,22 @@ for invalid in '{' '{} {}' '{"unknown":1}' '{"memory":0}' '{"auto_compact":0}' \
     expect_status 2 hap_resolve_launch_profile
 done
 
+# A probe saves only verified provider fields and never replaces by pipe.
+AGENT_PROVIDER_TOKEN=fixture hap_save_provider_profile lab https://lab org/model 128000 2>"$tmp/out"
+saved=$profiles/lab.json
+test "$(stat -c %a "$saved")" = 600
+jq -e '. == {provider_url:"https://lab", model:"org/model", context_window:128000}' "$saved" >/dev/null
+expect_status 1 hap_save_provider_profile lab https://other other <<<yes
+AGENT_LAUNCH_PROFILE=lab hap_resolve_launch_profile
+test "$hap_provider_url:$hap_model:$hap_context_window" = https://lab:org/model:128000
+ln -s "$tmp/absent" "$profiles/link.json"
+mkfifo "$profiles/pipe.json"
+for name in link pipe; do
+    expect_status 1 hap_save_provider_profile "$name" https://lab model
+done
+test -L "$profiles/link.json"
+test -p "$profiles/pipe.json"
+expect_status 2 hap_save_provider_profile ../escape https://lab model
+expect_status 2 hap_save_provider_profile bad https://lab model 0
+
 echo 'ok - profile management behavior'
