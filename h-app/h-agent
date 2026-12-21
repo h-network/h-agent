@@ -97,7 +97,9 @@ Environment:
                           ${XDG_CONFIG_HOME:-~/.config}/h-agent/profiles/<name>.json;
                           sets model, effort, memory, subagents, web search and the
                           auto-compact target (600000) unless given natively, and
-                          optionally a local provider_url for its model
+                          optionally a local provider_url for its model. Unless
+                          cloud_mcp is true, it also asks claude, codex and grok
+                          not to load account-managed MCP connectors
   AGENT_NAME              instance label recorded as "name" in each log entry
                           (for distinguishing agents spun up by a framework)
 
@@ -1086,26 +1088,34 @@ has_option() {
 # below it, or when --enable/--disable names the feature. Codex accepts an
 # attached short value (-ckey=value) and whitespace around the key.
 codex_sets() {
-    local key=$1 feature=${2:-} arg next=0 value name
+    local key=$1 feature=${2:-} arg next='' value name
     shift 2
     for arg in "$@"; do
-        if [ "$next" = 1 ]; then
-            next=0
+        if [ -n "$next" ]; then
             value=$arg
         else
             case "$arg" in
                 --) return 1 ;;
-                -c|--config|--enable|--disable) next=1; continue ;;
-                --config=*|--enable=*|--disable=*|-c=*) value=${arg#*=} ;;
-                -c?*) value=${arg#-c} ;;
+                -c|--config) next=config; continue ;;
+                --enable|--disable) next=feature; continue ;;
+                --enable=*|--disable=*) next=feature value=${arg#*=} ;;
+                --config=*|-c=*) next=config value=${arg#*=} ;;
+                -c?*) next=config value=${arg#-c} ;;
                 *) continue ;;
             esac
         fi
+        # A bare feature name counts only after --enable or --disable; a
+        # config assignment of that name (apps={}) is another setting.
+        if [ "$next" = feature ]; then
+            next=''
+            [ -n "$feature" ] && [ "$value" = "$feature" ] && return 0
+            continue
+        fi
+        next=''
         name=${value%%=*}
         name=${name#"${name%%[![:space:]]*}"}
         name=${name%"${name##*[![:space:]]}"}
         case "$name" in "$key"|"$key".*) [ "$name" = "$value" ] || return 0 ;; esac
-        if [ -n "$feature" ] && [ "$name" = "$feature" ]; then return 0; fi
     done
     return 1
 }
@@ -1362,6 +1372,10 @@ case "$cli" in
             if [ "$hap_memory" = 0 ] && [ -z "${CLAUDE_CODE_DISABLE_AUTO_MEMORY+x}" ]; then
                 export CLAUDE_CODE_DISABLE_AUTO_MEMORY=1
             fi
+            # Provider-managed connectors from the claude.ai account.
+            if [ "$hap_cloud_mcp" = 0 ] && [ -z "${ENABLE_CLAUDEAI_MCP_SERVERS+x}" ]; then
+                export ENABLE_CLAUDEAI_MCP_SERVERS=false
+            fi
             denied=()
             [ "$hap_subagents" = 0 ] && [[ " $tools " != *" Agent "* ]] && denied+=(Agent)
             [ "$hap_web_search" = 0 ] && [[ " $tools " != *" WebSearch "* ]] && denied+=(WebSearch)
@@ -1419,6 +1433,12 @@ case "$cli" in
             if [ "$hap_web_search" = 0 ] && ! has_option --disable-web-search "$@"; then
                 flags+=(--disable-web-search)
             fi
+            # Provider-managed MCP: the startup fetch and the gateway tools.
+            if [ "$hap_cloud_mcp" = 0 ]; then
+                [ -n "${GROK_MANAGED_MCPS_ENABLED+x}" ] || export GROK_MANAGED_MCPS_ENABLED=false
+                [ -n "${GROK_MANAGED_MCP_GATEWAY_TOOLS_ENABLED+x}" ] ||
+                    export GROK_MANAGED_MCP_GATEWAY_TOOLS_ENABLED=false
+            fi
             # Grok takes a whole percentage of the context window. Without a
             # known window, or when the target does not fit, keep Grok's own.
             # A local model's window is Grok's own, so the percentage is too.
@@ -1442,6 +1462,10 @@ case "$cli" in
             fi
             if [ "$hap_memory" = 0 ] && ! codex_sets features.memories memories "$@"; then
                 flags+=(-c features.memories=false)
+            fi
+            # Provider-managed apps (connectors) from the ChatGPT account.
+            if [ "$hap_cloud_mcp" = 0 ] && ! codex_sets features.apps apps "$@"; then
+                flags+=(-c features.apps=false)
             fi
             if [ "$hap_subagents" = 0 ]; then
                 # Both collaboration generations have their own switch.
