@@ -14,13 +14,14 @@
 # h-agent
 
 `h-agent` launches Claude Code, Codex, agy or [Grok Build](https://github.com/xai-org/grok-build) with consistent unattended-mode
-flags. It captures each agent's commands to a local log, forks sessions, tunes
+flags. It supports local command logging, forks sessions, tunes
 reasoning effort, and can point Claude Code, Codex or Grok at a
 [local inference endpoint](#local-inference).
 
 The wrapper is standalone: it does not create a user, change identity, or
 assume a particular username or home path. The selected CLI runs as the caller
-and inherits that caller's `HOME` and configuration files.
+and keeps the caller's `HOME`. Claude Code, Codex and Grok use
+[private configuration directories](#vendor-accounts) by default.
 
 > **New here?** The [**Quickstart**](https://github.com/h-network/h-agent/wiki)
 > walks through install → first run → reading the command log.
@@ -54,15 +55,25 @@ itself, `seedProfile`/`setupConfigDir`, and config seeding all still run. The
 script only exits nonzero, with a final ok/failed summary, after everything
 else has been attempted.
 
-The installer also seeds unattended defaults in the invoking identity's
-`$HOME`: Claude's completed-onboarding state and settings (including a status
-line and a 500k-token auto-compact window for the default Sonnet/Opus models),
-Codex's update/approval/sandbox defaults, agy's command-capture hooks
-(`~/.gemini/config/hooks.json`) and Grok's capture file
-(`~/.grok/hooks/h-agent-capture.json`). Missing values are added, but existing user
-values are never replaced. Project trust is granted only to the directory from
-which the installer is run. The installer does not create or switch users and
-works the same for root or any provisioned user/UID.
+**Upgrading?** Sign in separately for the private default, for example with
+`h-agent account login codex default`. Running `codex` directly still uses
+its native configuration. h-agent leaves earlier settings and hooks in place,
+including any global agy hooks. It never migrates credentials or history.
+
+`install.sh` uses Python 3.8+ to create missing files under
+`${XDG_CONFIG_HOME:-$HOME/.config}/h-agent/accounts/<cli>/default/` only.
+
+- Claude gets `.claude.json` with onboarding complete and trust for the
+  installer's working directory, `settings.json` with a 500k auto-compact
+  window for the default Sonnet/Opus models, and `statusline.pl` (Perl with
+  `JSON::PP`).
+- Codex gets `config.toml` with update checks off and the unattended
+  [permission settings](#use).
+- Grok gets `hooks/h-agent-capture.json`. agy gets no global hooks.
+
+Reinstalling preserves existing configuration files in full. Seeding ignores inherited
+vendor directories and named accounts. Vendor binary installers and the
+CLIs themselves can still create their own files or run first-time setup.
 
 Choose a different h-agent prefix or stage a package by setting the same
 variables supported by the Makefile:
@@ -87,14 +98,9 @@ Both installation methods place those modules beside the launcher.
 Set `H_AGENT_INSTALL_CLIS=0` to install only the h-agent scripts, without any
 CLI. When `DESTDIR` is set, the installer stages only those scripts and never
 changes the invoking user's CLI installations or configuration. Set
-`H_AGENT_SEED_CONFIG=0` to leave CLI configuration untouched. Merging defaults
-into an existing Claude JSON file uses `jq` when present, otherwise `perl`
-(its `JSON::PP` is a core module, and `perl` ships by default on Ubuntu,
-Debian, and macOS where `jq` does not) — so a full merge needs no extra
-package on a typical base image. If neither is available, only the
-first-run-critical flags (`hasCompletedOnboarding`, `skipDangerousModePermissionPrompt`)
-are injected and other defaults are skipped; existing values are never
-replaced in any case.
+`H_AGENT_SEED_CONFIG=0` to skip seeding independently of CLI installation.
+With that option or `make install`, the first private default launch creates
+the directory if needed and leaves initial configuration to the CLI.
 
 System-wide (typically requires elevated permissions):
 
@@ -143,9 +149,12 @@ h-agent --log claude            # only claude's entries
 h-agent --help
 ```
 
-Approval prompts are skipped by default. This is intended for externally
-sandboxed environments. Set `AGENT_SKIP_PERMISSIONS=0` when that is not
-appropriate.
+**Use an external sandbox for unattended runs.** `AGENT_SKIP_PERMISSIONS=0`
+omits the launcher's unattended flags. Codex can still read
+`approval_policy = "never"` and `sandbox_mode = "danger-full-access"` from
+the seeded private `config.toml`. Check both settings before relying on
+approvals or sandboxing. With capture enabled, the launcher still bypasses
+Codex hook trust.
 
 All configuration is supplied at runtime, so the same installation works for
 any account and home directory:
@@ -334,7 +343,7 @@ like JSON.
 
 ### Grok Build
 
-Sign in once with `h-agent grok login` or use your existing Grok authentication.
+Sign in to the selected Grok directory with `h-agent grok login`.
 Run `h-agent grok --version` to check the selected binary.
 
 ```sh
@@ -386,27 +395,21 @@ remain registered until removed with its native command.
 
 ### Command capture
 
-For all four CLIs, `h-agent` records what the agent does to a local
-JSON Lines log, one record per hook event. It logs session boundaries and shell
-commands only — `SessionStart`, session end (`SessionEnd`, or `Stop` on agy),
-and the before-tool event scoped to the shell command (`Bash` on claude/codex,
-`run_command` on agy and `run_terminal_command` on Grok). It is **on by default**. Set `AGENT_CAPTURE=0` to turn it
-off.
+When the hooks are configured, h-agent logs session boundaries and shell
+commands to a local JSON Lines file. Capture is enabled by default for
+supported launches. Use `AGENT_CAPTURE=0` to disable launcher wiring.
 
-How the hooks are wired differs per CLI, and none of it clobbers your own
-config:
 - **Claude** — inline per launch via `--settings` (merged with your settings).
 - **Codex** — inline per launch via a `-c` TOML override plus
   `--dangerously-bypass-hook-trust` (Codex requires hooks to be trusted, and
   that can't be set through `-c` — consistent with h-agent already running Codex
   in bypass mode).
-- **agy** — a global `~/.gemini/config/hooks.json` seeded at install (merged
-  into any existing file). Because it's global, it captures **every** agy run on
-  the machine, not only those launched through h-agent.
-- **Grok** uses `$GROK_HOME/hooks/h-agent-capture.json`, seeded by `install.sh`
-  under `~/.grok` by default. The hook runs the capture script only when
-  h-agent supplies its path. An existing hook file is preserved. If you
-  use a custom `GROK_HOME`, set it when running the installer too.
+- **agy** uses native configuration. h-agent installs no global hook and
+  skips automatic MCP registration. A previously installed hook in
+  `~/.gemini/config/hooks.json` may still capture direct agy runs.
+- **Grok** uses `$GROK_HOME/hooks/h-agent-capture.json`. The installer
+  creates it only in the private default. Other roots need their own hook.
+  It runs the capture script when h-agent supplies its path.
 
 One capture script serves all four. It converts each CLI's payload into a
 record containing **commands and metadata
@@ -646,9 +649,9 @@ tokens. Codex uses `model_auto_compact_token_limit` for this setting.
 
 ### Vendor accounts
 
-Claude Code, Codex and Grok can each use a private configuration directory
-per named login. For example, sign in once and select that account for
-an interactive session or a single headless run.
+Claude Code, Codex and Grok use a private `default` account for interactive
+launches, native subcommands and `h-agent run`. For a separate login,
+choose another name.
 
 ```sh
 h-agent account prepare codex work
@@ -662,7 +665,8 @@ h-agent run codex --account work --json "Summarize this repository"
 safe to repeat and optional before `login`. To sign in directly, run
 `h-agent account login <cli> NAME [native login options]`. After checking
 for conflicts, h-agent prepares the directory and starts the vendor's
-sign-in command. Status and ordinary launches require an existing directory.
+sign-in command. For accounts other than `default`, status and ordinary
+launches require an existing directory.
 Preparation alone does not sign you in. The vendor handles a missing login
 at launch without a separate status check.
 
@@ -682,19 +686,22 @@ regular file. It rejects symlinks. Only Grok can verify the login at launch.
 and `HOME` stay unchanged. `run --account NAME` overrides `AGENT_ACCOUNT`
 for that run. An explicit empty name is invalid. If `AGENT_ACCOUNT` is
 empty or unset and you omit the flag, h-agent preserves any inherited
-directory, including one supplied by h-mesh. Explicit `default` selects
-the native login and refuses a nonempty directory override. For agy, use
-`default` for login and status.
+vendor directory, including one supplied by h-mesh. With neither an
+account selection nor an inherited directory, h-agent prepares the
+private default. Explicit `default` selects that same private directory
+and refuses a conflicting root. agy supports only its native `default`
+and continues to use `~/.gemini/antigravity-cli`.
 
-Named logins and launches refuse a conflicting directory, hosted credential
-or endpoint override in the environment. A launch profile with a local
+Logins and launches for other names refuse a conflicting directory,
+hosted credential or endpoint override in the environment. A launch profile with a local
 `provider_url` also conflicts with a named launch. Omit the account for
 local inference.
 
-Named accounts require Python 3.8+ and live under
+Private accounts, including ordinary default launches, require Python 3.8+
+and live under
 `${XDG_CONFIG_HOME:-$HOME/.config}/h-agent/accounts/<cli>/<name>/`.
 Use 1–255 ASCII letters, digits, underscores, dots or hyphens. Names cannot
-start with a dot or hyphen or contain `..`. The name `default` is reserved.
+start with a dot or hyphen or contain `..`. The name `default` selects the private default for these three CLIs.
 Use an absolute configuration path without symlinks or `..` components.
 The configuration root and its `h-agent` directory must belong to you and
 deny writes by other users and groups. From `accounts` down, directories
@@ -710,7 +717,7 @@ Existing `seedProfile` and `setupConfigDir` directories stay separate.
 
 ### Named profiles
 
-Claude and Codex use their default profiles at `$HOME/.claude` and `$HOME/.codex`.
+These older tools use the native Claude and Codex profiles at `$HOME/.claude` and `$HOME/.codex`.
 Two commands, installed alongside `h-agent`, create isolated, named copies of
 that default profile — for running multiple concurrent agents on one host
 without them sharing config, skills, or (unless asked) logins. Neither ever
@@ -723,7 +730,7 @@ either is always safe.
 ```sh
 eval "$(setupConfigDir work)"     # ~/.claude-work + ~/.codex-work, no login
 eval "$(setupConfigDir work --same)"  # ...and copy today's logins across
-eval "$(setupConfigDir default)"  # back to the shared ~/.claude + ~/.codex
+eval "$(setupConfigDir default)"  # unset overrides and restore h-agent defaults
 setupConfigDir                    # show what this shell is currently on
 ```
 

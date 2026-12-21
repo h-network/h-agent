@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Prepare or resolve a private vendor configuration directory."""
 
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 import os
 from pathlib import Path
 import re
@@ -9,7 +9,9 @@ import stat
 import sys
 
 
+@contextmanager
 def account_dir(cli, name, action):
+    """Keep the checked directory open for installer writes."""
     if (cli not in ("claude", "codex", "grok") or ".." in name
             or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,254}", name)):
         raise ValueError("invalid CLI or account name")
@@ -18,9 +20,9 @@ def account_dir(cli, name, action):
         raise ValueError("invalid account configuration path")
 
     target = config / "h-agent" / "accounts" / cli / name
-    # Compare inherited roots before login creates any directories.
     if action == "path":
-        return target
+        yield target, None
+        return
     flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
     fd = os.open(target.anchor, flags)
     try:
@@ -41,7 +43,7 @@ def account_dir(cli, name, action):
                 raise PermissionError("unsafe configuration directory")
             if current not in (config, config / "h-agent") and stat.S_IMODE(info.st_mode) != 0o700:
                 raise PermissionError("account directories must be private")
-        return target
+        yield target, fd
     finally:
         os.close(fd)
 
@@ -54,7 +56,8 @@ def main(args):
     if action == "prepare":
         os.umask(0o077)
     try:
-        path = account_dir(cli, name, action)
+        with account_dir(cli, name, action) as (path, _):
+            print(path)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -64,7 +67,6 @@ def main(args):
     except OSError:
         print("error: unsafe or inaccessible account directory", file=sys.stderr)
         return 1
-    print(path)
     return 0
 
 

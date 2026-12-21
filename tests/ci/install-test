@@ -36,66 +36,78 @@ rmdir "$tmp/package/opt/h-agent/bin"
 
 home=$tmp/home
 bin=$home/.local/bin
-install_local "$home" >/dev/null
+config="$tmp/config with 'quotes' and spaces"
+accounts=$config/h-agent/accounts
+claude=$accounts/claude/default
+codex=$accounts/codex/default/config.toml
+hooks=$accounts/grok/default/hooks/h-agent-capture.json
+private_install() {
+    install_local "$home" XDG_CONFIG_HOME="$config" CLAUDE_CONFIG_DIR="$tmp/external/claude" \
+        CODEX_HOME="$tmp/external/codex" GROK_HOME="$tmp/external/grok" >/dev/null
+}
+
+private_install
 check_install "$bin"
+test ! -e "$tmp/external"
+test "$(ls -A "$home")" = .local
 jq -e --arg cwd "$root" '.hasCompletedOnboarding and .projects[$cwd].hasTrustDialogAccepted' \
-    "$home/.claude.json" >/dev/null
+    "$claude/.claude.json" >/dev/null
 jq -e '.skipDangerousModePermissionPrompt and .env.DISABLE_TELEMETRY == "1"
-       and .statusLine.command == "~/.claude/statusline.pl"' "$home/.claude/settings.json" >/dev/null
-test -x "$home/.claude/statusline.pl"
-grep -Fxq 'approval_policy = "never"' "$home/.codex/config.toml"
-grep -Fxq 'sandbox_mode = "danger-full-access"' "$home/.codex/config.toml"
-jq -e '.["h-agent-capture"].PreToolUse[0].matcher == "run_command"' \
-    "$home/.gemini/config/hooks.json" >/dev/null
-hooks=$home/.grok/hooks/h-agent-capture.json
+       and .copyOnSelect == false' "$claude/settings.json" >/dev/null
+mkdir "$claude/sessions"
+echo '{"sessionId":"abc","name":"private session"}' >"$claude/sessions/test.json"
+command_line=$(jq -er .statusLine.command "$claude/settings.json")
+echo '{"session_id":"abc"}' | HOME="$home" sh -c "$command_line" | grep -q 'private session'
+grep -Fxq 'approval_policy = "never"' "$codex"
+grep -Fxq 'sandbox_mode = "danger-full-access"' "$codex"
 jq -e '.hooks.PreToolUse[0].matcher == "^run_terminal_command$"
        and all(.hooks[][]; .hooks[0].command | contains("H_AGENT_GROK_CAPTURE"))' "$hooks" >/dev/null
-
-# An upgrade replaces managed executables, but preserves user choices and hooks.
-echo outdated >"$bin/h-agent"
-echo '{"skipDangerousModePermissionPrompt":false}' >"$home/.claude/settings.json"
-echo '{"hasCompletedOnboarding":false}' >"$home/.claude.json"
-echo '{"hooks":{}}' >"$hooks"
-cat >"$home/.codex/config.toml" <<'EOF'
-approval_policy = "on-request"
-[model_providers.custom]
-sandbox_mode = "read-only"
-EOF
-install_local "$home" >/dev/null
-check_install "$bin"
-jq -e '.skipDangerousModePermissionPrompt == false' "$home/.claude/settings.json" >/dev/null
-jq -e '.hasCompletedOnboarding == false' "$home/.claude.json" >/dev/null
-grep -Fxq '{"hooks":{}}' "$hooks"
-test "$(grep -c '^approval_policy =' "$home/.codex/config.toml")" -eq 1
-grep -Fxq 'approval_policy = "on-request"' "$home/.codex/config.toml"
-grep -Fxq 'sandbox_mode = "read-only"' "$home/.codex/config.toml"
-grep -Fxq 'sandbox_mode = "danger-full-access"' "$home/.codex/config.toml"
-
-# Exercise the real jq, Perl and minimal merges on the same user settings.
-for tier in jq perl minimal; do
-    dest=$tmp/$tier
-    mkdir -p "$dest/.claude"
-    echo '{"projects":{"/custom":{"keep":true}},"oauthAccount":{"keep":true}}' >"$dest/.claude.json"
-    echo '{"theme":"keep","env":{"DISABLE_TELEMETRY":"0"}}' >"$dest/.claude/settings.json"
-    options=()
-    if [ "$tier" != jq ]; then options+=(H_AGENT_JQ=missing-jq); fi
-    if [ "$tier" = minimal ]; then options+=(H_AGENT_PERL=missing-perl); fi
-    install_local "$dest" "${options[@]}" >/dev/null
-    jq -e '.hasCompletedOnboarding and .projects["/custom"].keep and .oauthAccount.keep' \
-        "$dest/.claude.json" >/dev/null
-    jq -e '.skipDangerousModePermissionPrompt and .theme == "keep" and .env.DISABLE_TELEMETRY == "0"' \
-        "$dest/.claude/settings.json" >/dev/null
-    if [ "$tier" = minimal ]; then
-        jq -e 'has("statusLine") | not' "$dest/.claude/settings.json" >/dev/null
-    else
-        jq -e '.env.DISABLE_ERROR_REPORTING == "1" and .copyOnSelect == false' \
-            "$dest/.claude/settings.json" >/dev/null
-    fi
+for file in "$claude/.claude.json" "$claude/settings.json" "$codex" "$hooks"; do
+    test "$(stat -c %a "$file")" = 600
 done
+test "$(stat -c %a "$claude/statusline.pl")" = 700
 
-install_local "$tmp/custom-home" GROK_HOME="$tmp/custom-grok" >/dev/null
-test -s "$tmp/custom-grok/hooks/h-agent-capture.json"
-test ! -e "$tmp/custom-home/.grok"
+# Reinstall with private edits, a named account and old vendor state present.
+echo outdated >"$bin/h-agent"
+echo '{"skipDangerousModePermissionPrompt":false}' >"$claude/settings.json"
+echo '{"hasCompletedOnboarding":false}' >"$claude/.claude.json"
+echo custom >"$claude/statusline.pl"
+echo '{"hooks":{}}' >"$hooks"
+echo 'approval_policy = "on-request"' >"$codex"
+mkdir -m 700 "$accounts/codex/work"
+mkdir -p "$home"/{.claude,.codex,.gemini/config,.grok/hooks}
+for file in .claude.json .claude/settings.json .claude/statusline.pl .codex/config.toml \
+    .codex/auth.json .gemini/config/hooks.json .grok/hooks/h-agent-capture.json; do
+    echo '{"legacy":true}' >"$home/$file"
+done
+cp -a "$accounts" "$tmp/before"
+cp -a "$home" "$tmp/legacy"
+private_install
+check_install "$bin"
+diff -r "$tmp/before" "$accounts"
+diff -r --exclude=.local "$tmp/legacy" "$home"
+test ! -e "$tmp/external"
+
+# Reject links and special files without touching their targets or filling
+# in earlier missing files before the unsafe entry is detected.
+rm "$claude/settings.json" "$codex"
+for kind in symlink hardlink fifo; do
+    case $kind in
+        symlink) ln -s "$home/.codex/config.toml" "$codex" ;;
+        hardlink) ln "$home/.codex/config.toml" "$codex" ;;
+        fifo) mkfifo "$codex" ;;
+    esac
+    if private_install 2>"$tmp/error"; then exit 1; fi
+    grep -q 'unsafe seed file' "$tmp/error"
+    test ! -e "$claude/settings.json"
+    cmp "$home/.codex/config.toml" "$tmp/legacy/.codex/config.toml"
+    rm "$codex"
+done
+mv "$accounts/grok/default/hooks" "$tmp/saved-hooks"
+ln -s "$home/.grok/hooks" "$accounts/grok/default/hooks"
+if private_install 2>"$tmp/error"; then exit 1; fi
+grep -q 'cannot seed private' "$tmp/error"
+diff -r --exclude=.local "$tmp/legacy" "$home"
 
 # Neither staging nor opting out of seeding may write anywhere in HOME.
 mkdir "$tmp/no-seed" "$tmp/stage-home"
@@ -123,7 +135,8 @@ fi
 grep -Fq 'could not download the Codex CLI installer' "$tmp/log"
 grep -Fq 'leaving it untouched' "$tmp/log"
 test "$("$failed/.local/bin/grok" --version)" = unrelated
-test -s "$failed/.claude.json"
+test -s "$failed/.config/h-agent/accounts/claude/default/.claude.json"
+test ! -e "$failed/.claude.json"
 check_install "$failed/.local/bin"
 
 # Real download failures cannot expose a wrong pin, interactive prompt or
