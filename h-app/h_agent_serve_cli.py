@@ -31,7 +31,8 @@ USAGE = ("usage: h-agent serve [--port N] [--client telegram[:NAME] [--voice|--v
          "Use 'h-agent setup telegram [NAME]' to pair a bot. An explicit name always\n"
          "uses that saved bot. Plain telegram uses the environment pair or the saved default.\n"
          "Use 'h-agent setup voice' for offline Bryce (--voice).\n"
-         "Use 'h-agent setup voice edge' for Ryan (--voice=edge). Microsoft receives spoken text.\n")
+         "Use 'h-agent setup voice edge' for Ryan (--voice=edge or --voice edge SESSION).\n"
+         "Microsoft receives spoken text with Ryan. '--voice edge' alone uses Bryce for session edge.\n")
 CLIENT_MODULE = "h_ui.surfaces.telegram"
 UI_REVISION = "3761eaac6b4bff3ec52c41fb58a79c1b558d1a6a"
 # The client runs isolated (-I) from an explicit checkout, the pinned
@@ -61,6 +62,7 @@ class Usage(Exception):
 def parse(argv):
     port, client, manage, names = 0, None, [], []
     voice = None
+    edge_index = None
     args = list(argv)
     while args:
         arg = args.pop(0)
@@ -96,10 +98,17 @@ def parse(argv):
             if voice is not None:
                 raise Usage("choose only one of --voice or --voice=edge")
             voice = arg
+            if arg == "--voice" and args[:1] == ["edge"]:
+                edge_index = len(names)
         elif arg.startswith("-"):
             raise Usage(f"unknown option {arg}")
         else:
             names.append(arg)
+    # A lone "edge" is an existing offline session name. Count positionals
+    # after parsing so an option value cannot accidentally enable online voice.
+    if edge_index is not None and len(names) == 2:
+        names.pop(edge_index)
+        voice = "--voice=edge"
     if len(names) != 1:
         raise Usage("give exactly one SESSION")
     if voice and not client:

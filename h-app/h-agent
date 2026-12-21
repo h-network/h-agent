@@ -71,8 +71,8 @@ usage: h-agent [claude|agy|codex|grok] [args...]
            file whose path is printed). --client telegram:NAME starts h-ui
            with a saved bot. --client telegram uses TELEGRAM_BOT_TOKEN and
            TELEGRAM_ALLOWED_CHAT_IDS if supplied, else the saved default.
-           --voice adds a spoken note using offline Bryce. --voice=edge
-           sends the spoken text to Microsoft for Ryan speech.
+           --voice adds a spoken note using offline Bryce. --voice=edge or
+           --voice edge SESSION sends spoken text to Microsoft for Ryan speech.
            The server and client stop together. --manage enables
            operator-approved API actions: read, log, accounts, probe, mcp,
            host (comma-separated; none by default). With host, a client can

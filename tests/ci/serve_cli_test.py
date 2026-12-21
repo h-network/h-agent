@@ -116,6 +116,20 @@ class Serve(unittest.TestCase):
         proc.terminate()
         self.assertEqual(proc.wait(10), 0)
 
+    def test_spaced_edge_preserves_a_session_named_edge(self):
+        creds = dict(TELEGRAM_BOT_TOKEN="synthetic-bot", TELEGRAM_ALLOWED_CHAT_IDS="42")
+
+        def launch(*args):
+            return self.run_serve("--client", "telegram", *args, **creds).stderr
+
+        self.assertIn("setup voice'", launch("--voice", "edge", "--port", "0"))
+        self.assertIn("setup voice edge'", launch("--voice", "edge", "bot"))
+        self.assertIn("setup voice edge'", launch("bot", "--voice", "edge"))
+        self.assertIn("setup voice edge'", launch("--voice", "edge", "--port", "0", "edge"))
+        self.assertIn("exactly one SESSION", launch("--voice", "other", "bot"))
+        self.assertIn("exactly one SESSION", launch("--voice", "edge", "bot", "extra"))
+        self.assertIn("exactly one SESSION", launch("--voice=edge"))
+
     def test_edge_requires_explicit_selection_and_separate_setup(self):
         creds = dict(TELEGRAM_BOT_TOKEN="synthetic-bot", TELEGRAM_ALLOWED_CHAT_IDS="42")
         args = ("demo", "--client", "telegram")
@@ -132,16 +146,19 @@ class Serve(unittest.TestCase):
         (Path(self.home) / "ui/h_ui/surfaces/telegram/voice.py").touch()
         # An Edge installation cannot turn an ordinary --voice launch into an online call.
         self.assertIn("setup voice'", self.run_serve(*args, "--voice", **creds).stderr)
-        proc, _, lines = self.start(*args, "--voice=edge", **creds)
-        self.assertIn("Microsoft", "".join(lines))
         record = Path(self.home) / "client.json"
-        for _ in range(100):
-            if record.exists() and record.stat().st_size:
-                break
-            time.sleep(0.05)
-        self.assertEqual(json.loads(record.read_text())["env"]["TELEGRAM_VOICE_DIR"], str(bundle))
-        proc.terminate()
-        self.assertEqual(proc.wait(10), 0)
+        for flags in [("--voice=edge",), ("--voice", "edge")]:
+            proc, _, lines = self.start("--client", "telegram", *flags, "bot", **creds)
+            self.assertIn("Microsoft", "".join(lines))
+            self.assertIn("session bot on ", "".join(lines))
+            for _ in range(100):
+                if record.exists() and record.stat().st_size:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(json.loads(record.read_text())["env"]["TELEGRAM_VOICE_DIR"], str(bundle))
+            proc.terminate()
+            self.assertEqual(proc.wait(10), 0)
+            record.unlink()
 
     def test_temporary_token_and_clean_stop(self):
         proc, url, lines = self.start("demo", "--port", "0")
