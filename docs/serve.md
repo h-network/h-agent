@@ -202,6 +202,10 @@ h-agent setup voice edge
 h-agent serve --client telegram:work --voice=edge ospf
 ```
 
+You can also write `--voice edge ospf` for Ryan in session `ospf`.
+With no other session name, `--voice edge` keeps using offline Bryce for
+the session named `edge`. Use `--voice=edge edge` for Ryan in that session.
+
 Install either or both with Python 3.10+, pip and compatible binary wheels.
 Each engine has its own directory under
 `${XDG_DATA_HOME:-~/.local/share}/h-agent/telegram-voice/`. Installing Ryan
