@@ -1,0 +1,1368 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "h-agent loopback API",
+    "version": "1.0.0",
+    "description": "One server per agent. One active job across all conversations. Never automatically resubmit an uncertain POST. See docs/serve.md."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:{port}",
+      "variables": {"port":{"default":"8765","description":"Use the port printed at startup."}}
+    }
+  ],
+  "security": [{"bearer":[]}],
+  "paths": {
+    "/healthz": {
+      "get": {
+        "operationId": "health",
+        "summary": "Check process liveness",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Health"}}}
+          }
+        },
+        "security": []
+      }
+    },
+    "/api/v1/capabilities": {
+      "get": {
+        "operationId": "capabilities",
+        "summary": "Discover startup defaults, limits and enabled operations",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Capabilities"}}}
+          },
+          "400": {"$ref":"#/components/responses/Error400"},
+          "401": {"$ref":"#/components/responses/Error401"}
+        }
+      }
+    },
+    "/api/v1/runs": {
+      "post": {
+        "operationId": "submit",
+        "summary": "Start one turn in the default or selected conversation",
+        "responses": {
+          "202": {
+            "description": "Accepted. Read the job for the final outcome.",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Accepted"}}}
+          },
+          "400": {"$ref":"#/components/responses/Error400"},
+          "401": {"$ref":"#/components/responses/Error401"},
+          "403": {"$ref":"#/components/responses/Error403"},
+          "404": {"$ref":"#/components/responses/Error404"},
+          "409": {"$ref":"#/components/responses/Error409"},
+          "413": {"$ref":"#/components/responses/Error413"},
+          "415": {"$ref":"#/components/responses/Error415"},
+          "422": {"$ref":"#/components/responses/Error422"},
+          "503": {"$ref":"#/components/responses/Error503"}
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {"schema":{"$ref":"#/components/schemas/RunRequest"},"example":{"prompt":"What is OSPF?"}}
+          }
+        }
+      }
+    },
+    "/api/v1/runs/{run_id}": {
+      "get": {
+        "operationId": "status",
+        "summary": "Read the job and its terminal event if available",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Snapshot"}}}
+          },
+          "400": {"$ref":"#/components/responses/Error400"},
+          "401": {"$ref":"#/components/responses/Error401"},
+          "404": {"$ref":"#/components/responses/Error404"}
+        },
+        "parameters": [{"name":"run_id","in":"path","required":true,"schema":{"$ref":"#/components/schemas/RunId"}}]
+      }
+    },
+    "/api/v1/runs/{run_id}/events": {
+      "get": {
+        "operationId": "events",
+        "summary": "Replay newer events and follow until the terminal event",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string",
+                  "description": "UTF-8 SSE. Each data line is one Event JSON object. id equals sequence. Ignore comment heartbeats."
+                },
+                "x-event-schema": {"$ref":"#/components/schemas/Event"}
+              }
+            }
+          },
+          "400": {"$ref":"#/components/responses/Error400"},
+          "401": {"$ref":"#/components/responses/Error401"},
+          "404": {"$ref":"#/components/responses/Error404"},
+          "410": {"$ref":"#/components/responses/Error410"}
+        },
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {"type":"integer","minimum":0},
+            "description": "Last processed sequence. Takes precedence over Last-Event-ID. Use 1 to 18 decimal digits."
+          },
+          {"name":"Last-Event-ID","in":"header","schema":{"type":"string","pattern":"^[0-9]{1,18}$"}},
+          {"name":"run_id","in":"path","required":true,"schema":{"$ref":"#/components/schemas/RunId"}}
+        ]
+      }
+    },
+    "/api/v1/runs/{run_id}/cancel": {
+      "post": {
+        "operationId": "cancel",
+        "summary": "Request cancellation with an empty body",
+        "responses": {
+          "202": {
+            "description": "Accepted. Read the job for the final outcome.",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Accepted"}}}
+          },
+          "400": {"$ref":"#/components/responses/Error400"},
+          "401": {"$ref":"#/components/responses/Error401"},
+          "404": {"$ref":"#/components/responses/Error404"},
+          "409": {"$ref":"#/components/responses/Error409"},
+          "413": {"$ref":"#/components/responses/Error413"}
+        },
+        "parameters": [{"name":"run_id","in":"path","required":true,"schema":{"$ref":"#/components/schemas/RunId"}}]
+      }
+    },
+    "/api/v1/sessions": {
+      "get": {
+        "operationId": "sessions",
+        "summary": "List committed conversations in this scope",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Sessions"}}}
+          },
+          "400": {"$ref":"#/components/responses/Error400"},
+          "401": {"$ref":"#/components/responses/Error401"},
+          "503": {"$ref":"#/components/responses/Error503"}
+        }
+      }
+    },
+    "/api/v1/sessions/{id}/history": {
+      "get": {
+        "operationId": "history",
+        "summary": "Read a page of exchanges in chronological order",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/History"}}}
+          },
+          "400": {"$ref":"#/components/responses/Error400"},
+          "401": {"$ref":"#/components/responses/Error401"},
+          "404": {"$ref":"#/components/responses/Error404"},
+          "409": {"$ref":"#/components/responses/Error409"},
+          "413": {"$ref":"#/components/responses/Error413"},
+          "503": {"$ref":"#/components/responses/Error503"}
+        },
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {"type":"integer","minimum":1,"maximum":100,"default":20},
+            "description": "Maximum number of exchanges."
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "schema": {"type":"string"},
+            "description": "Opaque next_cursor from a later page."
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {"$ref":"#/components/schemas/ConversationId"}
+          }
+        ]
+      }
+    },
+    "/api/v1/sessions/{id}": {
+      "delete": {
+        "operationId": "forget",
+        "summary": "Forget the transcript only",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Forgotten"}}}
+          },
+          "400": {"$ref":"#/components/responses/Error400"},
+          "401": {"$ref":"#/components/responses/Error401"},
+          "404": {"$ref":"#/components/responses/Error404"},
+          "409": {"$ref":"#/components/responses/Error409"},
+          "503": {"$ref":"#/components/responses/Error503"}
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {"$ref":"#/components/schemas/ConversationId"}
+          }
+        ]
+      }
+    },
+    "/api/v1/sessions/{id}/fork": {
+      "post": {
+        "operationId": "fork",
+        "summary": "Copy the transcript to an unused ID",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Destination"}}}
+          },
+          "400": {"$ref":"#/components/responses/Error400"},
+          "401": {"$ref":"#/components/responses/Error401"},
+          "404": {"$ref":"#/components/responses/Error404"},
+          "409": {"$ref":"#/components/responses/Error409"},
+          "413": {"$ref":"#/components/responses/Error413"},
+          "415": {"$ref":"#/components/responses/Error415"},
+          "503": {"$ref":"#/components/responses/Error503"}
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {"$ref":"#/components/schemas/ConversationId"}
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {"schema":{"$ref":"#/components/schemas/Destination"},"example":{"conversation_id":"draft"}}
+          }
+        }
+      }
+    },
+    "/api/v1/sessions/{id}/rename": {
+      "post": {
+        "operationId": "rename",
+        "summary": "Move the transcript to an unused ID",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Destination"}}}
+          },
+          "400": {"$ref":"#/components/responses/Error400"},
+          "401": {"$ref":"#/components/responses/Error401"},
+          "404": {"$ref":"#/components/responses/Error404"},
+          "409": {"$ref":"#/components/responses/Error409"},
+          "413": {"$ref":"#/components/responses/Error413"},
+          "415": {"$ref":"#/components/responses/Error415"},
+          "503": {"$ref":"#/components/responses/Error503"}
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {"$ref":"#/components/schemas/ConversationId"}
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {"schema":{"$ref":"#/components/schemas/Destination"},"example":{"conversation_id":"draft"}}
+          }
+        }
+      }
+    },
+    "/api/v1/accounts": {
+      "get": {
+        "operationId": "accounts",
+        "summary": "List account roots without authenticating",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Accounts"}}}
+          },
+          "400": {"$ref":"#/components/responses/Error400"},
+          "401": {"$ref":"#/components/responses/Error401"}
+        }
+      }
+    },
+    "/api/v1/profiles": {
+      "get": {
+        "operationId": "profiles",
+        "summary": "List profiles with extra details when read is enabled",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Profiles"}}}
+          },
+          "400": {"$ref":"#/components/responses/Error400"},
+          "401": {"$ref":"#/components/responses/Error401"}
+        }
+      }
+    },
+    "/api/v1/accounts/{provider}/{name}/prepare": {
+      "post": {
+        "operationId": "prepare",
+        "summary": "Prepare an account directory (accounts)",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Account"}}}
+          },
+          "400": {"$ref":"#/components/responses/Error400"},
+          "401": {"$ref":"#/components/responses/Error401"},
+          "403": {"$ref":"#/components/responses/Error403"},
+          "409": {"$ref":"#/components/responses/Error409"},
+          "413": {"$ref":"#/components/responses/Error413"},
+          "415": {"$ref":"#/components/responses/Error415"},
+          "503": {"$ref":"#/components/responses/Error503"}
+        },
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {"$ref":"#/components/schemas/Provider"}
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^(?!.*\\.\\.)[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,254}$",
+              "description": "Prepared account name. Use default for agy."
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Empty"},"example":{}}}
+        }
+      }
+    },
+    "/api/v1/accounts/{provider}/{name}/status": {
+      "get": {
+        "operationId": "accountStatus",
+        "summary": "Check bounded native login status (accounts)",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/AccountStatus"}}}
+          },
+          "400": {"$ref":"#/components/responses/Error400"},
+          "401": {"$ref":"#/components/responses/Error401"},
+          "403": {"$ref":"#/components/responses/Error403"},
+          "404": {"$ref":"#/components/responses/Error404"},
+          "409": {"$ref":"#/components/responses/Error409"},
+          "503": {"$ref":"#/components/responses/Error503"}
+        },
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {"$ref":"#/components/schemas/Provider"}
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^(?!.*\\.\\.)[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,254}$",
+              "description": "Prepared account name. Use default for agy."
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/probe": {
+      "post": {
+        "operationId": "probe",
+        "summary": "Check an approved endpoint asynchronously (probe)",
+        "responses": {
+          "202": {
+            "description": "Accepted. Read the job for the final outcome.",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Accepted"}}}
+          },
+          "400": {"$ref":"#/components/responses/Error400"},
+          "401": {"$ref":"#/components/responses/Error401"},
+          "403": {"$ref":"#/components/responses/Error403"},
+          "404": {"$ref":"#/components/responses/Error404"},
+          "409": {"$ref":"#/components/responses/Error409"},
+          "413": {"$ref":"#/components/responses/Error413"},
+          "415": {"$ref":"#/components/responses/Error415"},
+          "422": {"$ref":"#/components/responses/Error422"},
+          "503": {"$ref":"#/components/responses/Error503"}
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {"schema":{"$ref":"#/components/schemas/ProbeRequest"},"example":{"profile":"lab"}}
+          }
+        }
+      }
+    },
+    "/api/v1/host-requests": {
+      "post": {
+        "operationId": "hostRequest",
+        "summary": "Ask a local operator for a single interactive action (host)",
+        "responses": {
+          "202": {
+            "description": "Accepted. Read the job for the final outcome.",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Accepted"}}}
+          },
+          "400": {"$ref":"#/components/responses/Error400"},
+          "401": {"$ref":"#/components/responses/Error401"},
+          "403": {"$ref":"#/components/responses/Error403"},
+          "404": {"$ref":"#/components/responses/Error404"},
+          "409": {"$ref":"#/components/responses/Error409"},
+          "413": {"$ref":"#/components/responses/Error413"},
+          "415": {"$ref":"#/components/responses/Error415"},
+          "422": {"$ref":"#/components/responses/Error422"},
+          "503": {"$ref":"#/components/responses/Error503"}
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref":"#/components/schemas/HostRequest"},
+              "example": {"action":"account.login","provider":"codex","account":"work"}
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mcp": {
+      "get": {
+        "operationId": "registry",
+        "summary": "List redacted registrations (read)",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Servers"}}}
+          },
+          "400": {"$ref":"#/components/responses/Error400"},
+          "401": {"$ref":"#/components/responses/Error401"},
+          "403": {"$ref":"#/components/responses/Error403"},
+          "503": {"$ref":"#/components/responses/Error503"}
+        }
+      },
+      "post": {
+        "operationId": "register",
+        "summary": "Register a complete template (mcp)",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Registered"}}}
+          },
+          "400": {"$ref":"#/components/responses/Error400"},
+          "401": {"$ref":"#/components/responses/Error401"},
+          "403": {"$ref":"#/components/responses/Error403"},
+          "404": {"$ref":"#/components/responses/Error404"},
+          "409": {"$ref":"#/components/responses/Error409"},
+          "413": {"$ref":"#/components/responses/Error413"},
+          "415": {"$ref":"#/components/responses/Error415"},
+          "500": {"$ref":"#/components/responses/Error500"},
+          "503": {"$ref":"#/components/responses/Error503"}
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {"schema":{"$ref":"#/components/schemas/Register"},"example":{"template":"docs"}}
+          }
+        }
+      }
+    },
+    "/api/v1/mcp/templates": {
+      "get": {
+        "operationId": "templates",
+        "summary": "List approved MCP templates (read)",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Templates"}}}
+          },
+          "400": {"$ref":"#/components/responses/Error400"},
+          "401": {"$ref":"#/components/responses/Error401"},
+          "403": {"$ref":"#/components/responses/Error403"},
+          "503": {"$ref":"#/components/responses/Error503"}
+        }
+      }
+    },
+    "/api/v1/mcp/native/grok": {
+      "get": {
+        "operationId": "nativeServers",
+        "summary": "List Grok native servers (read)",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Servers"}}}
+          },
+          "400": {"$ref":"#/components/responses/Error400"},
+          "401": {"$ref":"#/components/responses/Error401"},
+          "403": {"$ref":"#/components/responses/Error403"},
+          "409": {"$ref":"#/components/responses/Error409"},
+          "503": {"$ref":"#/components/responses/Error503"}
+        }
+      }
+    },
+    "/api/v1/mcp/{name}": {
+      "delete": {
+        "operationId": "remove",
+        "summary": "Remove the registry entry (mcp)",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Removed"}}}
+          },
+          "400": {"$ref":"#/components/responses/Error400"},
+          "401": {"$ref":"#/components/responses/Error401"},
+          "403": {"$ref":"#/components/responses/Error403"},
+          "404": {"$ref":"#/components/responses/Error404"},
+          "409": {"$ref":"#/components/responses/Error409"},
+          "500": {"$ref":"#/components/responses/Error500"},
+          "503": {"$ref":"#/components/responses/Error503"}
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {"type":"string","pattern":"^[a-zA-Z0-9_-]{1,64}$"}
+          }
+        ]
+      }
+    },
+    "/api/v1/mcp/native/grok/{name}": {
+      "delete": {
+        "operationId": "nativeRemove",
+        "summary": "Remove a native Grok server (mcp)",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Removed"}}}
+          },
+          "400": {"$ref":"#/components/responses/Error400"},
+          "401": {"$ref":"#/components/responses/Error401"},
+          "403": {"$ref":"#/components/responses/Error403"},
+          "404": {"$ref":"#/components/responses/Error404"},
+          "409": {"$ref":"#/components/responses/Error409"},
+          "503": {"$ref":"#/components/responses/Error503"}
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {"type":"string","pattern":"^[a-zA-Z0-9_-]{1,64}$"}
+          }
+        ]
+      }
+    },
+    "/api/v1/log": {
+      "get": {
+        "operationId": "log",
+        "summary": "Read scoped capture metadata (read) and optional commands (log)",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Log"}}}
+          },
+          "400": {"$ref":"#/components/responses/Error400"},
+          "401": {"$ref":"#/components/responses/Error401"},
+          "403": {"$ref":"#/components/responses/Error403"},
+          "503": {"$ref":"#/components/responses/Error503"}
+        },
+        "parameters": [
+          {
+            "name": "cli",
+            "in": "query",
+            "schema": {"type":"string","enum":["claude","codex","grok","agy"]},
+            "description": "Provider."
+          },
+          {"name":"name","in":"query","schema":{"type":"string"},"description":"Served agent label."},
+          {
+            "name": "session",
+            "in": "query",
+            "schema": {"type":"string"},
+            "description": "Session ID or prefix."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {"type":"integer","minimum":1,"maximum":200},
+            "description": "Maximum entries."
+          },
+          {"name":"before","in":"query","schema":{"type":"string"},"description":"Opaque cursor."}
+        ]
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {"bearer":{"type":"http","scheme":"bearer"}},
+    "schemas": {
+      "Provider": {"type":"string","enum":["claude","codex","grok","agy"]},
+      "ConversationId": {"type":"string","pattern":"^(?!.*\\.\\.)[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,199}$"},
+      "RunId": {"type":"string","pattern":"^[0-9a-f]{32}$"},
+      "ApiError": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {"error":{"type":"object","required":["code"],"properties":{"code":{"type":"string"}}}}
+      },
+      "Health": {"type":"object","required":["ok"],"properties":{"ok":{"const":true}}},
+      "Profile": {
+        "type": "object",
+        "required": ["name","local","history"],
+        "properties": {
+          "name": {"type":"string"},
+          "local": {"type":"boolean"},
+          "history": {"type":"object","required":["turns"],"properties":{"turns":{"type":"integer","minimum":0}}},
+          "model": {"type":"string"},
+          "effort": {"type":"string"},
+          "memory": {"type":"boolean"},
+          "subagents": {"type":"boolean"},
+          "web_search": {"type":"boolean"},
+          "skip_permissions": {"type":"boolean"},
+          "context_window": {"type":"integer","minimum":0},
+          "auto_compact": {"type":"integer","minimum":0}
+        }
+      },
+      "ProviderInfo": {
+        "type": "object",
+        "required": ["installed","available","streaming","model","profiles","efforts","accounts"],
+        "properties": {
+          "installed": {"type":"boolean"},
+          "available": {"type":"boolean"},
+          "reason": {"type":"string"},
+          "streaming": {"type":"string","enum":["delta","message","delta+message"]},
+          "model": {
+            "oneOf": [
+              {"type":"object","required":["fixed"],"properties":{"fixed":{"type":"string"}}},
+              {
+                "type": "object",
+                "required": ["allowed","preferences"],
+                "properties": {
+                  "allowed": {"anyOf":[{"type":"array","items":{"type":"string"}},{"type":"null"}]},
+                  "preferences": {
+                    "type": "array",
+                    "items": {"type":"object","required":["model"],"properties":{"model":{"type":"string"}}}
+                  }
+                }
+              }
+            ]
+          },
+          "efforts": {
+            "type": "array",
+            "items": {"type":"string"},
+            "minItems": 1,
+            "prefixItems": [{"const":""}],
+            "description": "First entry requests the native CLI default. Omit effort to inherit the launch preference."
+          },
+          "profiles": {"type":"array","items":{"$ref":"#/components/schemas/Profile"}},
+          "accounts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name","state"],
+              "properties": {"name":{"type":"string"},"state":{"type":"string","enum":["prepared","missing"]}}
+            }
+          }
+        }
+      },
+      "Capabilities": {
+        "type": "object",
+        "required": ["session","provider","mode","providers","limits","settings","management"],
+        "properties": {
+          "session": {"$ref":"#/components/schemas/ConversationId"},
+          "provider": {"$ref":"#/components/schemas/Provider"},
+          "mode": {"const":"standalone"},
+          "providers": {"type":"object","additionalProperties":{"$ref":"#/components/schemas/ProviderInfo"}},
+          "limits": {
+            "type": "object",
+            "required": ["prompt_bytes","body_bytes","history"],
+            "properties": {
+              "prompt_bytes": {"type":"integer","minimum":0},
+              "body_bytes": {"type":"integer","minimum":0},
+              "history": {
+                "type": "object",
+                "required": ["turns","budget_bytes","age_seconds"],
+                "properties": {
+                  "turns": {
+                    "type": "object",
+                    "required": ["default","max"],
+                    "properties": {
+                      "default": {"anyOf":[{"type":"integer","minimum":0},{"type":"null"}]},
+                      "max": {"type":"integer","minimum":0}
+                    }
+                  },
+                  "budget_bytes": {
+                    "type": "object",
+                    "required": ["default","max"],
+                    "properties": {
+                      "default": {"anyOf":[{"type":"integer","minimum":0},{"type":"null"}]},
+                      "max": {"type":"integer","minimum":0}
+                    }
+                  },
+                  "age_seconds": {
+                    "type": "object",
+                    "required": ["default","max"],
+                    "properties": {
+                      "default": {"anyOf":[{"type":"integer","minimum":0},{"type":"null"}]},
+                      "max": {"type":"integer","minimum":0}
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "settings": {
+            "type": "object",
+            "properties": {
+              "capture": {"type":"boolean"},
+              "skip_permissions": {"type":"boolean"},
+              "mcp_injection": {"type":"boolean"},
+              "idle_compaction": {"type":"boolean"},
+              "local_endpoint": {"type":"boolean"},
+              "claude_tools": {"type":["array","null"],"items":{"type":"string"}},
+              "startup_profile": {"type":"string"}
+            }
+          },
+          "management": {
+            "type": "object",
+            "required": ["enabled","operations","host_only"],
+            "properties": {
+              "enabled": {"type":"array","items":{"type":"string"}},
+              "operations": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["id","method","path","group","state"],
+                  "properties": {
+                    "id": {"type":"string"},
+                    "method": {"type":"string"},
+                    "path": {"type":"string"},
+                    "group": {"type":["string","null"]},
+                    "state": {"type":"string","enum":["enabled","disabled"]}
+                  }
+                }
+              },
+              "host_only": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["id","reason","host_command"],
+                  "properties": {"id":{"type":"string"},"reason":{"type":"string"},"host_command":{"type":"string"}}
+                }
+              }
+            }
+          }
+        }
+      },
+      "Message": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["role","content"],
+            "properties": {"role":{"const":"user"},"content":{"type":"string","not":{"pattern":"\\u0000"}}},
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["role","content"],
+            "properties": {
+              "role": {"const":"assistant"},
+              "content": {"type":"string","not":{"pattern":"\\u0000"}},
+              "completed_at": {
+                "type": "string",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z$"
+              }
+            },
+            "additionalProperties": false
+          }
+        ]
+      },
+      "RunRequest": {
+        "type": "object",
+        "required": ["prompt"],
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "not": {"pattern":"\\u0000"},
+            "pattern": "\\S",
+            "maxLength": 65536,
+            "description": "At most 65536 UTF-8 bytes. Total encoded body at most 131072 bytes."
+          },
+          "provider": {"$ref":"#/components/schemas/Provider"},
+          "conversation_id": {"$ref":"#/components/schemas/ConversationId"},
+          "model": {"type":"string","pattern":"^(?!.*\\.\\.)[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$"},
+          "effort": {
+            "type": "string",
+            "description": "Consult the selected provider efforts. Empty requests its native default.",
+            "enum": ["","minimal","low","medium","high","xhigh","max"]
+          },
+          "profile": {"type":"string","pattern":"^(?!.*\\.\\.)[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,199}$"},
+          "account": {
+            "type": "string",
+            "pattern": "^(?!.*\\.\\.)[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,254}$",
+            "description": "Prepared account name. Use default for agy."
+          },
+          "store": {"type":"boolean"},
+          "history": {
+            "type": "array",
+            "items": {"$ref":"#/components/schemas/Message"},
+            "description": "Oldest first, alternating user and assistant in complete pairs. Positive age requires assistant completed_at. No implicit recall limits."
+          },
+          "history_turns": {"type":"integer","minimum":0,"maximum":64},
+          "history_budget_bytes": {"type":"integer","minimum":0,"maximum":1048576},
+          "history_age": {"oneOf":[{"const":0},{"type":"string","pattern":"^(0|[1-9][0-9]{0,8}[smhd])$"}]}
+        },
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {"required":["history"]},
+            "then": {"not":{"required":["conversation_id"]},"properties":{"store":{"const":false}}}
+          },
+          {
+            "if": {"required":["store"],"properties":{"store":{"const":false}}},
+            "then": {"not":{"required":["conversation_id"]}}
+          },
+          {
+            "if": {"required":["store"],"properties":{"store":{"const":false}},"not":{"required":["history"]}},
+            "then": {
+              "not": {
+                "anyOf": [
+                  {"required":["history_turns"]},
+                  {"required":["history_age"]},
+                  {"required":["history_budget_bytes"]}
+                ]
+              }
+            }
+          },
+          {
+            "if": {"required":["provider"],"properties":{"provider":{"const":"claude"}}},
+            "then": {"properties":{"effort":{"enum":["","low","medium","high","xhigh","max"]}}}
+          },
+          {
+            "if": {"required":["provider"],"properties":{"provider":{"const":"codex"}}},
+            "then": {"properties":{"effort":{"enum":["","minimal","low","medium","high","xhigh"]}}}
+          },
+          {
+            "if": {"required":["provider"],"properties":{"provider":{"const":"grok"}}},
+            "then": {"properties":{"effort":{"enum":["","low","medium","high"]}}}
+          },
+          {
+            "if": {"required":["provider"],"properties":{"provider":{"const":"agy"}}},
+            "then": {"properties":{"effort":{"enum":["","low","medium","high"]}}}
+          }
+        ]
+      },
+      "Accepted": {
+        "type": "object",
+        "required": ["run_id","status"],
+        "properties": {"run_id":{"$ref":"#/components/schemas/RunId"},"status":{"const":"running"}}
+      },
+      "RunError": {
+        "type": "object",
+        "required": ["code","message"],
+        "properties": {
+          "code": {"type":"string"},
+          "message": {"type":"string"},
+          "exit_code": {"type":"integer"}
+        }
+      },
+      "Started": {
+        "type": "object",
+        "required": ["run_id","provider","sequence","type"],
+        "properties": {
+          "run_id": {"$ref":"#/components/schemas/RunId"},
+          "provider": {"type":"string","enum":["claude","agy","codex","grok","h-agent"]},
+          "sequence": {"type":"integer","minimum":1},
+          "action": {"type":"string"},
+          "type": {"const":"run.started"}
+        }
+      },
+      "Text": {
+        "type": "object",
+        "required": ["run_id","provider","sequence","type","text"],
+        "properties": {
+          "run_id": {"$ref":"#/components/schemas/RunId"},
+          "provider": {"type":"string","enum":["claude","agy","codex","grok","h-agent"]},
+          "sequence": {"type":"integer","minimum":1},
+          "action": {"type":"string"},
+          "type": {"type":"string","enum":["assistant.delta","assistant.message"]},
+          "text": {"type":"string"}
+        }
+      },
+      "Tool": {
+        "type": "object",
+        "required": ["run_id","provider","sequence","type"],
+        "properties": {
+          "run_id": {"$ref":"#/components/schemas/RunId"},
+          "provider": {"type":"string","enum":["claude","agy","codex","grok","h-agent"]},
+          "sequence": {"type":"integer","minimum":1},
+          "action": {"type":"string"},
+          "type": {"type":"string","enum":["tool.started","tool.completed"]},
+          "tool": {"type":"string"},
+          "call_id": {"type":"string"},
+          "outcome": {"type":"string","enum":["success","failed","denied","unknown"]}
+        },
+        "allOf": [{"if":{"properties":{"type":{"const":"tool.completed"}}},"then":{"required":["outcome"]}}]
+      },
+      "ActionProgress": {
+        "type": "object",
+        "required": ["run_id","provider","sequence","type","action"],
+        "properties": {
+          "run_id": {"$ref":"#/components/schemas/RunId"},
+          "provider": {"const":"h-agent"},
+          "sequence": {"type":"integer","minimum":1},
+          "action": {"enum":["host","probe"]},
+          "type": {"const":"action.progress"},
+          "step": {"enum":["models","route"]},
+          "state": {"const":"pending_consent"},
+          "request_id": {"type":"string","pattern":"^[0-9a-f]{16}$"},
+          "summary": {"type":"string"},
+          "expires_in": {"type":"integer","minimum":0},
+          "models": {"type":"array","items":{"type":"string"}},
+          "source": {"type":"string"},
+          "cli": {"$ref":"#/components/schemas/Provider"},
+          "outcome": {"type":"string","enum":["OK","FAILED","SKIPPED"]},
+          "detail": {"type":"string"}
+        },
+        "oneOf": [
+          {
+            "properties": {"action":{"const":"probe"},"step":{"const":"models"}},
+            "required": ["step","models","source"]
+          },
+          {
+            "properties": {"action":{"const":"probe"},"step":{"const":"route"}},
+            "required": ["step","cli","outcome","detail"]
+          },
+          {
+            "properties": {"action":{"const":"host"}},
+            "required": ["state","request_id","summary","expires_in"]
+          }
+        ]
+      },
+      "ProbeResult": {
+        "type": "object",
+        "required": ["model","routes","saved"],
+        "properties": {
+          "model": {"type":"string"},
+          "routes": {"type":"object","additionalProperties":{"type":"string","enum":["OK","FAILED","SKIPPED"]}},
+          "saved": {
+            "anyOf": [
+              {
+                "type": "object",
+                "required": ["profile","context_window"],
+                "properties": {
+                  "profile": {"type":"string"},
+                  "context_window": {"anyOf":[{"type":"integer","minimum":0},{"type":"null"}]}
+                }
+              },
+              {"type":"null"}
+            ]
+          }
+        }
+      },
+      "HostResult": {
+        "type": "object",
+        "properties": {"request_id":{"type":"string","pattern":"^[0-9a-f]{16}$"},"handed_off":{"const":true}},
+        "required": ["request_id","handed_off"]
+      },
+      "Completed": {
+        "type": "object",
+        "required": ["run_id","provider","sequence","type","status"],
+        "properties": {
+          "run_id": {"$ref":"#/components/schemas/RunId"},
+          "provider": {"type":"string","enum":["claude","agy","codex","grok","h-agent"]},
+          "sequence": {"type":"integer","minimum":1},
+          "action": {"type":"string"},
+          "type": {"const":"run.completed"},
+          "duration_ms": {"type":"integer","minimum":0},
+          "model": {"type":"string"},
+          "vendor_session_id": {"type":"string"},
+          "usage": {"type":"object"},
+          "usage_is_incomplete": {"type":"boolean"},
+          "history_turns_included": {"type":"integer","minimum":0},
+          "history_truncated": {"type":"boolean"},
+          "status": {"const":"completed"},
+          "response": {"type":"string"},
+          "result": {
+            "oneOf": [{"$ref":"#/components/schemas/ProbeResult"},{"$ref":"#/components/schemas/HostResult"}]
+          }
+        },
+        "oneOf": [{"required":["response"]},{"required":["result"]}],
+        "not": {"anyOf":[{"required":["error"]}]},
+        "description": "For a prompt, response contains the authoritative answer. For a management job, result contains action data. Host success means local handoff only.",
+        "allOf": [
+          {
+            "if": {"properties":{"provider":{"const":"h-agent"}}},
+            "then": {"required":["action","result"]},
+            "else": {"required":["response","duration_ms"]}
+          }
+        ]
+      },
+      "Failed": {
+        "type": "object",
+        "required": ["run_id","provider","sequence","type","status","error"],
+        "properties": {
+          "run_id": {"$ref":"#/components/schemas/RunId"},
+          "provider": {"type":"string","enum":["claude","agy","codex","grok","h-agent"]},
+          "sequence": {"type":"integer","minimum":1},
+          "action": {"type":"string"},
+          "type": {"const":"run.failed"},
+          "duration_ms": {"type":"integer","minimum":0},
+          "model": {"type":"string"},
+          "vendor_session_id": {"type":"string"},
+          "usage": {"type":"object"},
+          "usage_is_incomplete": {"type":"boolean"},
+          "history_turns_included": {"type":"integer","minimum":0},
+          "history_truncated": {"type":"boolean"},
+          "status": {"const":"failed"},
+          "result": {"$ref":"#/components/schemas/ProbeResult"},
+          "error": {"$ref":"#/components/schemas/RunError"}
+        },
+        "not": {"required":["response"]},
+        "if": {"required":["result"]},
+        "then": {"required":["action"],"properties":{"action":{"const":"probe"},"provider":{"const":"h-agent"}}}
+      },
+      "Cancelled": {
+        "type": "object",
+        "required": ["run_id","provider","sequence","type","status"],
+        "properties": {
+          "run_id": {"$ref":"#/components/schemas/RunId"},
+          "provider": {"type":"string","enum":["claude","agy","codex","grok","h-agent"]},
+          "sequence": {"type":"integer","minimum":1},
+          "action": {"type":"string"},
+          "type": {"const":"run.cancelled"},
+          "duration_ms": {"type":"integer","minimum":0},
+          "model": {"type":"string"},
+          "vendor_session_id": {"type":"string"},
+          "usage": {"type":"object"},
+          "usage_is_incomplete": {"type":"boolean"},
+          "history_turns_included": {"type":"integer","minimum":0},
+          "history_truncated": {"type":"boolean"},
+          "status": {"const":"cancelled"},
+          "detail": {"type":"string"}
+        },
+        "not": {"anyOf":[{"required":["error"]},{"required":["response"]},{"required":["result"]}]}
+      },
+      "Terminal": {
+        "oneOf": [
+          {"$ref":"#/components/schemas/Completed"},
+          {"$ref":"#/components/schemas/Failed"},
+          {"$ref":"#/components/schemas/Cancelled"}
+        ]
+      },
+      "Event": {
+        "oneOf": [
+          {"$ref":"#/components/schemas/Started"},
+          {"$ref":"#/components/schemas/Text"},
+          {"$ref":"#/components/schemas/Tool"},
+          {"$ref":"#/components/schemas/ActionProgress"},
+          {"$ref":"#/components/schemas/Terminal"}
+        ],
+        "description": "One JSON object per SSE data line, starting at sequence 1. End with exactly one terminal event."
+      },
+      "Snapshot": {
+        "oneOf": [
+          {"$ref":"#/components/schemas/Accepted"},
+          {
+            "type": "object",
+            "required": ["run_id","status","result"],
+            "properties": {
+              "run_id": {"$ref":"#/components/schemas/RunId"},
+              "status": {"const":"completed"},
+              "result": {"$ref":"#/components/schemas/Completed"}
+            }
+          },
+          {
+            "type": "object",
+            "required": ["run_id","status","result"],
+            "properties": {
+              "run_id": {"$ref":"#/components/schemas/RunId"},
+              "status": {"const":"failed"},
+              "result": {"$ref":"#/components/schemas/Failed"}
+            }
+          },
+          {
+            "type": "object",
+            "required": ["run_id","status","result"],
+            "properties": {
+              "run_id": {"$ref":"#/components/schemas/RunId"},
+              "status": {"const":"cancelled"},
+              "result": {"$ref":"#/components/schemas/Cancelled"}
+            }
+          }
+        ]
+      },
+      "Sessions": {
+        "type": "object",
+        "required": ["sessions"],
+        "properties": {"sessions":{"type":"array","items":{"$ref":"#/components/schemas/ConversationId"}}}
+      },
+      "Destination": {
+        "type": "object",
+        "required": ["conversation_id"],
+        "properties": {"conversation_id":{"$ref":"#/components/schemas/ConversationId"}},
+        "additionalProperties": false
+      },
+      "History": {
+        "type": "object",
+        "required": ["conversation_id","exchanges","has_more","next_cursor"],
+        "properties": {
+          "conversation_id": {"$ref":"#/components/schemas/ConversationId"},
+          "exchanges": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["run_id","prompt","response","completed_at"],
+              "properties": {
+                "run_id": {"$ref":"#/components/schemas/RunId"},
+                "prompt": {"type":"string"},
+                "response": {"type":"string"},
+                "completed_at": {
+                  "type": "string",
+                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z$"
+                }
+              }
+            }
+          },
+          "has_more": {"type":"boolean"},
+          "next_cursor": {"anyOf":[{"type":"string"},{"type":"null"}]}
+        }
+      },
+      "Forgotten": {
+        "type": "object",
+        "required": ["forgotten"],
+        "properties": {"forgotten":{"$ref":"#/components/schemas/ConversationId"}}
+      },
+      "Account": {
+        "type": "object",
+        "required": ["provider","name","state"],
+        "properties": {
+          "provider": {"$ref":"#/components/schemas/Provider"},
+          "name": {"type":"string"},
+          "state": {"type":"string","enum":["prepared","missing","native"]}
+        }
+      },
+      "Accounts": {
+        "type": "object",
+        "required": ["accounts"],
+        "properties": {"accounts":{"type":"array","items":{"$ref":"#/components/schemas/Account"}}}
+      },
+      "AccountStatus": {
+        "type": "object",
+        "required": ["provider","name","status"],
+        "properties": {
+          "provider": {"$ref":"#/components/schemas/Provider"},
+          "name": {"type":"string"},
+          "status": {"type":"string","enum":["signed_in","signed_out","unknown"]},
+          "reason": {"type":"string"}
+        }
+      },
+      "Profiles": {
+        "type": "object",
+        "required": ["profiles"],
+        "properties": {"profiles":{"type":"array","items":{"$ref":"#/components/schemas/Profile"}}}
+      },
+      "Empty": {"type":"object","properties":{},"additionalProperties":false},
+      "ProbeRequest": {
+        "type": "object",
+        "properties": {
+          "cli": {"type":"string","enum":["claude","codex","grok"]},
+          "url": {"type":"string","format":"uri"},
+          "model": {"type":"string","pattern":"^(?!.*\\.\\.)[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$"},
+          "profile": {"type":"string","pattern":"^(?!.*\\.\\.)[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,199}$"},
+          "save_profile": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+              "name": {"type":"string","pattern":"^(?!.*\\.\\.)[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,199}$"},
+              "replace": {"type":"boolean"},
+              "accept_window": {"type":"boolean"}
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false,
+        "oneOf": [{"required":["url"]},{"required":["profile"]}],
+        "allOf": [
+          {
+            "if": {"required":["profile"]},
+            "then": {"not":{"anyOf":[{"required":["model"]},{"required":["save_profile"]}]}}
+          },
+          {"if":{"required":["save_profile"]},"then":{"required":["model"]}}
+        ],
+        "description": "Use a saved local profile or approved URL. Saving requires an explicit model. The service never accepts a token here."
+      },
+      "HostRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["action","provider","account"],
+            "properties": {
+              "action": {"const":"account.login"},
+              "provider": {"$ref":"#/components/schemas/Provider"},
+              "account": {"type":"string","pattern":"^(?!.*\\.\\.)[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,254}$"}
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["action","provider"],
+            "properties": {
+              "action": {"const":"tui"},
+              "provider": {"$ref":"#/components/schemas/Provider"},
+              "profile": {"type":"string","pattern":"^(?!.*\\.\\.)[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,199}$"},
+              "account": {"type":"string","pattern":"^(?!.*\\.\\.)[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,254}$"}
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["action","provider"],
+            "properties": {
+              "action": {"const":"native.fork"},
+              "provider": {"type":"string","enum":["claude","codex","grok"]},
+              "session_id": {"type":"string","pattern":"^(?!.*\\.\\.)[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"}
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["action","provider","session_id"],
+            "properties": {
+              "action": {"const":"native.resume"},
+              "provider": {"type":"string","enum":["claude","codex","grok"]},
+              "session_id": {"type":"string","pattern":"^(?!.*\\.\\.)[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"}
+            },
+            "additionalProperties": false
+          }
+        ],
+        "description": "One sealed request. Requires local consent within the advertised deadline. Approval is single use."
+      },
+      "McpSummary": {
+        "type": "object",
+        "required": ["name","transport"],
+        "properties": {
+          "name": {"type":"string"},
+          "transport": {"type":"string","enum":["stdio","http","unknown"]},
+          "origin": {"type":"string"},
+          "auth": {"type":"string","enum":["token","none"]},
+          "env_keys": {"type":"integer","minimum":0},
+          "template": {"anyOf":[{"type":"string"},{"type":"null"}]},
+          "scope": {"type":"string"}
+        }
+      },
+      "Servers": {
+        "type": "object",
+        "required": ["servers"],
+        "properties": {"servers":{"type":"array","items":{"$ref":"#/components/schemas/McpSummary"}}}
+      },
+      "Templates": {
+        "type": "object",
+        "required": ["templates"],
+        "properties": {"templates":{"type":"array","items":{"$ref":"#/components/schemas/McpSummary"}}}
+      },
+      "Register": {
+        "type": "object",
+        "required": ["template"],
+        "properties": {"template":{"type":"string","pattern":"^[a-zA-Z0-9_-]{1,64}$"}},
+        "additionalProperties": false,
+        "description": "Select the complete operator template. No custom command, URL or secret is accepted."
+      },
+      "Registered": {
+        "type": "object",
+        "required": ["name","registered"],
+        "properties": {"name":{"type":"string"},"registered":{"const":true}}
+      },
+      "Removed": {
+        "type": "object",
+        "required": ["name","removed"],
+        "properties": {"name":{"type":"string"},"removed":{"const":true},"grok_native":{"type":"string"}}
+      },
+      "Log": {
+        "type": "object",
+        "required": ["entries","has_more","next_cursor"],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ts": {"type":"string"},
+                "agent": {"type":"string"},
+                "event": {"type":"string"},
+                "tool": {"type":"string"},
+                "session": {"type":"string"},
+                "command": {"type":"string"}
+              }
+            }
+          },
+          "has_more": {"type":"boolean"},
+          "next_cursor": {"anyOf":[{"type":"string"},{"type":"null"}]}
+        }
+      }
+    },
+    "responses": {
+      "Error400": {
+        "description": "Invalid request, body, prompt, query or cursor.",
+        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}
+      },
+      "Error401": {
+        "description": "Expected exactly one valid bearer.",
+        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}
+      },
+      "Error403": {
+        "description": "Management disabled or denied by policy.",
+        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}
+      },
+      "Error404": {
+        "description": "Route, job or resource unavailable.",
+        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}
+      },
+      "Error405": {
+        "description": "Method not allowed.",
+        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}
+      },
+      "Error409": {
+        "description": "Busy, finished, conflicting selector or existing destination.",
+        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}
+      },
+      "Error410": {
+        "description": "Replay expired. Read the job snapshot.",
+        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}
+      },
+      "Error413": {
+        "description": "Request, prompt or exchange exceeds the byte limit.",
+        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}
+      },
+      "Error415": {
+        "description": "Expected application/json.",
+        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}
+      },
+      "Error422": {
+        "description": "Invalid profile.",
+        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}
+      },
+      "Error503": {
+        "description": "Unavailable or startup timeout. Do not retry blindly.",
+        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}
+      },
+      "Error500": {
+        "description": "Registry write failed.",
+        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}
+      }
+    }
+  }
+}

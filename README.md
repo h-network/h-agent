@@ -358,76 +358,24 @@ All supplied pairs are included unless you set limits.
 The caller owns persistence. Plain input remains text even if it looks
 like JSON.
 
-### Serve one session (proof of concept)
+### Serve one agent over HTTP
 
-`h-agent serve` answers prompts for one local session over a small HTTP API
-on `127.0.0.1` only. It runs in the current directory with the usual
-`AGENT_CLI`, `AGENT_ACCOUNT` and `AGENT_LAUNCH_PROFILE`, so it reaches only
-processes on the same host or in the same container namespace; publish no
-port for it. See [docs/serve.md](docs/serve.md) for the API.
+Run `h-agent serve --port 8765 research` in the working directory you want
+the agent to use. It binds to `127.0.0.1`. Omit `--port` for a free port.
+The server prints its address and a temporary bearer file path on stderr.
+Keep the bearer private. Anyone who has it can run the agent with the
+server's tools and access its conversations.
 
-```sh
-h-agent serve research                 # ephemeral port, printed on stderr
-h-agent serve --port 8765 research
-```
+Send `{"prompt":"Say hello."}` to `POST /api/v1/runs` for the default
+session. Select another CLI with `provider` or start another conversation
+with `conversation_id`. Follow the returned run ID over SSE or read its
+final result with GET. Only one turn can run at a time.
 
-Requests need a bearer token: `H_AGENT_SERVE_TOKEN` (at least 16 visible
-characters), or else a random one that h-agent writes to a private
-temporary file. Only the file's path is printed, and the file is removed
-on stop. Stop with Ctrl-C or SIGTERM; a running turn is cancelled. The API,
-token and Telegram variables never reach the CLI it runs.
-
-`--client telegram` also starts the h-ui Telegram client for exactly one
-chat once the API is listening, and stops both together. The client gets
-only `BACKEND_URL`, `BACKEND_TOKEN`, `TELEGRAM_BOT_TOKEN`,
-`TELEGRAM_ALLOWED_CHAT_IDS` (one positive chat id), an optional loopback
-`TELEGRAM_API_BASE`, and `PATH`, `HOME`, `LANG` and `XDG_STATE_HOME`. It is
-loaded from the interpreter's own packages or from the h-ui checkout named by
-`H_AGENT_UI_PATH`, never from the working directory or `PYTHONPATH`. If the
-client exits, the service stops too.
-
-The client is h-ui's `h_ui.surfaces.telegram_fixed` and needs Python 3.10
-or newer; see h-ui's `docs/TELEGRAM-FIXED.md`. It polls Telegram outbound,
-so a real bot needs its real token and network access:
-
-```sh
-H_AGENT_UI_PATH=/path/to/h-ui TELEGRAM_BOT_TOKEN=<bot_id>:<secret> \
-  TELEGRAM_ALLOWED_CHAT_IDS=<your chat id> h-agent serve --client telegram ospf
-```
-
-To try it with no Telegram traffic, first start a local Bot API stub of
-your own on a loopback port, then point the client at it with a dummy token
-of the same shape:
-
-```sh
-H_AGENT_UI_PATH=/path/to/h-ui TELEGRAM_BOT_TOKEN=424242:OFFLINE_DEMO_TOKEN_NOT_REAL \
-  TELEGRAM_ALLOWED_CHAT_IDS=1001 TELEGRAM_API_BASE=http://127.0.0.1:<stub port> \
-  h-agent serve --client telegram ospf
-```
-
-h-ui also ships a self-contained offline rendering preview. It runs its own
-Bot API recorder and a scripted backend, not `h-agent serve` or any agent:
-
-```sh
-cd /path/to/h-ui && python3 -s tools/demo_telegram_fixed.py
-```
-
-Without a client, any loopback HTTP client can use the API. With the
-temporary token, this submits a prompt and follows its events while the
-token stays out of every process's arguments:
-
-```sh
-token_file=/tmp/h-agent-serve-....token   # path printed by h-agent serve
-url=http://127.0.0.1:<port>                # also printed
-auth() { printf 'header = "Authorization: Bearer %s"\n' "$(cat "$token_file")"; }
-run=$(auth | curl -fsS -K - -H 'Content-Type: application/json' \
-    --data '{"prompt":"Say hello."}' "$url/api/v1/runs" |
-    python3 -c 'import json, sys; print(json.load(sys.stdin)["run_id"])')
-auth | curl -fsS -N -K - "$url/api/v1/runs/$run/events"
-```
-
-The pinned snapshot in [Install](#install) predates `serve`; use a checkout
-of this proof of concept to try it.
+See the [REST and SSE guide](docs/serve.md) for a token-safe curl walkthrough,
+session history, management commands, containers and h-ui setup. The
+[OpenAPI 3.1 contract](api/v1/openapi.yaml) describes the wire format.
+Use a checkout containing these routes. The pinned install example above
+predates `serve`.
 
 ### Grok Build
 

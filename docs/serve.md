@@ -1,52 +1,500 @@
-# Single-session server
+# Run h-agent over REST and server-sent events
 
-Run `h-agent serve [--port N] SESSION` in the working directory for one
-conversation. The server binds only to `127.0.0.1`. Port 0 (the default)
-selects an available port. Set `AGENT_CLI` (default `claude`), `AGENT_ACCOUNT`
-and `AGENT_LAUNCH_PROFILE` at startup. Each turn invokes
-`h-agent run <cli> --session SESSION --stream -` with the prompt on stdin.
+One `h-agent serve` process runs in one working directory. It can switch
+CLIs between turns and keep several conversations. **One bearer grants
+access to the entire served agent.** It can submit prompts, read and delete
+conversations and use any enabled management operations. Use a separate
+OS account and workspace for each trust boundary.
 
-**Treat the bearer as permission to run the agent in this directory.**
-The usual tool and approval settings apply. Keep the token private and
-the service on loopback. The launcher prints the address and, if it
-generated a token, the path to its private token file. Alternatively set
-`H_AGENT_SERVE_TOKEN` to at least 16 visible ASCII characters. The runner
-receives neither the server bearer nor the optional Telegram bot settings.
+[First turn](#first-turn) · [CLI coverage](#cli-coverage) · [Events](#read-the-stream) ·
+[History](#control-history) · [Management](#management) ·
+[Recovery](#errors-and-recovery) · [OpenAPI 3.1](../api/v1/openapi.yaml)
 
-## HTTP API
+## First turn
 
-`GET /healthz` returns `{"ok":true}` for liveness only. All routes below
-start with `/api/v1` and require `Authorization: Bearer TOKEN`. There is no
-CORS support. Send UTF-8 JSON with `Content-Type: application/json` to
-create a run.
+Use a build containing the expanded API. From the repository root,
+`make install PREFIX="$HOME/.local"` installs the launcher and its helpers.
+Put `$HOME/.local/bin` on PATH and prepare at least one supported CLI.
+The default is Claude. Check the directory, account, profile, MCP servers,
+hooks and permission settings before starting. The launcher normally adds
+unattended flags. `AGENT_SKIP_PERMISSIONS=0` defers to the CLI's settings,
+which may themselves allow unattended actions.
 
-| Method and path | Response |
+In the first terminal, change into the intended workspace and start the service.
+
+```sh
+AGENT_SKIP_PERMISSIONS=0 AGENT_CAPTURE=0 h-agent serve --port 8765 research
+```
+
+Omit `--port` or pass 0 for an ephemeral port. Read the address and temporary
+token file path from stderr. In a second terminal in the same network
+namespace, use Bash, curl and jq. Enter the file path at the prompt.
+These examples use the generated token. Keep shell tracing off.
+
+```sh
+base=http://127.0.0.1:8765
+read -r -p 'Token file path: ' token_file
+agent_api() {
+  local path=$1
+  shift
+  curl -q --noproxy '*' -fsS -H "@-" "$@" "$base/api/v1$path" <<EOF
+Authorization: Bearer $(cat "$token_file")
+EOF
+}
+curl -q --noproxy '*' -fsS "$base/healthz"
+agent_api /capabilities | jq .
+job=$(agent_api /runs -H 'Content-Type: application/json' \
+  --data '{"prompt":"What is OSPF?"}') &&
+  id=$(jq -er '.run_id' <<<"$job") &&
+  agent_api "/runs/$id/events" -N
+agent_api "/runs/$id" | jq .result
+```
+
+`GET /healthz` returns `{"ok":true}` without authentication. It says
+nothing about provider availability. Other paths below start at `/api/v1`.
+Send exactly one `Authorization: Bearer TOKEN` header. The function reads
+it through stdin and disables curl's config and proxies. Use `--data-binary
+@request.json` for a larger body. Stdin is already in use for the header.
+For an error body, replace `-fsS` with `-sS -i` and check the status before
+parsing JSON. Never follow redirects with credentials.
+
+The generated file is mode 0600 and removed on orderly shutdown. To supply
+a token instead, inject `H_AGENT_SERVE_TOKEN` through a private environment
+at startup (at least 16 visible ASCII characters). Do not put credentials
+in a URL, command argument, prompt, screenshot or debug trace. Stop with
+Ctrl-C or SIGTERM. A running job receives cancellation. Restarting clears
+the job cache. Committed conversations persist.
+
+### Containers and h-ui
+
+The listener is IPv4 loopback only. In a container, run the client in the
+same container or shared network namespace, for example with
+`docker exec -it CONTAINER bash`. A second container's own `127.0.0.1`
+normally points elsewhere. Share only the credentials the client needs.
+Do not publish a port. There is no built-in TLS, browser CORS support or
+per-chat authorization. Loopback restricts incoming connections. Vendors,
+probes, MCP servers and chat clients may still make outbound requests.
+
+`h-agent serve --client telegram research` starts
+`h_ui.surfaces.telegram_fixed` after binding. Use Python 3.10+ and an
+installed h-ui or set `H_AGENT_UI_PATH` to a trusted absolute checkout.
+Provide `TELEGRAM_BOT_TOKEN` privately and one positive private chat ID in
+`TELEGRAM_ALLOWED_CHAT_IDS`. The client polls Telegram unless you supply
+a loopback `TELEGRAM_API_BASE`. To test offline, start your own Bot API
+stub first and use a fake token with that stub. h-ui's separate
+`python3 -s tools/demo_telegram_fixed.py` preview uses its own scripted backend.
+The client and server stop together. The server withholds its bearer and
+Telegram settings from agent runs. Agent processes still inherit operator
+environment and filesystem access. Do not rely on environment filtering
+to isolate untrusted tools.
+
+## CLI coverage
+
+Paths in this table are relative to `/api/v1`. Inspect `GET /capabilities`
+before offering a control. It returns the default `session` and `provider`,
+a `providers` map, `limits`, startup `settings` and `management`. Check
+`installed` and `available` separately. Neither proves successful sign-in.
+
+| CLI or intent | HTTP equivalent | Scope and limits |
+| --- | --- | --- |
+| `run [cli] <prompt\|->` | `POST /runs` with `provider` and `prompt` | UTF-8 text. Omit provider for startup default. No shell or native argv. |
+| `run --json` or `--stream` | `GET /runs/ID` or `GET /runs/ID/events` | Read `result` or SSE. Raw native output formats stay on the host. |
+| Stop a run | `POST /runs/ID/cancel` | Empty body. Read the terminal event. |
+| `--model`, `--effort`, `--account`, `AGENT_LAUNCH_PROFILE` | `model`, `effort`, `account`, `profile` | Per turn. Discover choices with capabilities, `GET /accounts` and `GET /profiles`. |
+| `--session`, new conversation | `conversation_id` | First successful commit creates the transcript. Omit for startup session. |
+| `--input-format json -` | `history` with `prompt` | Caller owns history. `store:false` alone is a one-shot. |
+| `--history-turns`, `--history-bytes`, `--history-age` | `history_turns`, `history_budget_bytes`, `history_age` | HTTP uses integer bytes and bounded limits. |
+| `session list [--json]`, `session forget [--] NAME` | `GET /sessions`, `DELETE /sessions/ID` | Only served transcripts. |
+| Read, rename or copy a transcript | `GET /sessions/ID/history`, `POST /sessions/ID/rename` or `/fork` | Independent of native CLI session IDs. |
+| `account prepare`, `account status` | `POST /accounts/PROVIDER/NAME/prepare`, `GET /accounts/PROVIDER/NAME/status` | Requires `accounts`. Output is limited to state. |
+| `probeProvider` or `probe-provider`, `--cli`, URL, model, `--save-profile` | `POST /probe` | Requires `probe`. A job checks selected API routes. |
+| `mcp list`, `add`, `remove` | `GET /mcp`, `GET /mcp/templates`, `POST /mcp`, `DELETE /mcp/NAME` | Read summaries or select an approved template. |
+| `grok mcp list`, `grok mcp remove NAME` | `GET /mcp/native/grok`, `DELETE /mcp/native/grok/NAME` | Native Grok state is separate from the registry. |
+| `--log [agent-name]` | `GET /log` | Only the served label. See filters below. |
+| `account login`, interactive launch, native `fork` or resume | `POST /host-requests` | Local operator controls the terminal and decision. |
+| `serve --requests`, `--consent ID`, `--deny ID` | Local shell only | A bearer cannot grant its own request. |
+| Other `<cli> mcp …`, arbitrary vendor flags, login options, raw command or credential bindings | Use the corresponding CLI directly on the host | Unrestricted arguments would expose program execution, files or credentials. |
+| `serve [--port N] [--client telegram] [--manage LIST] SESSION`, cwd, account roots, installation and seeding | Host setup | Start or restart the process locally. No HTTP bind, install, root or directory switch. |
+
+### Switch CLI without losing the conversation
+
+Use one `conversation_id` and wait for each terminal result before the next
+submission. These two example bodies go to `POST /runs` in order. Choose
+installed providers and supported effort levels from capabilities.
+
+```json
+{"conversation_id":"routing","provider":"claude","prompt":"Define a link-state protocol."}
+```
+
+```json
+{"conversation_id":"routing","provider":"codex","effort":"low","history_turns":1,"prompt":"Give an example of that protocol."}
+```
+
+For example, use the function from the quickstart for the
+first turn. Replace the JSON with the second body for the follow-up.
+
+```sh
+job=$(agent_api /runs -H 'Content-Type: application/json' \
+  --data '{"conversation_id":"routing","provider":"claude","prompt":"Define a link-state protocol."}') &&
+  id=$(jq -er '.run_id' <<<"$job") &&
+  agent_api "/runs/$id/events" -N
+```
+
+The second CLI receives quoted prior text. It does not resume a native vendor
+session. Switching provider, model or account can disclose recalled text to
+another service. Choose a new ID when the trust boundary changes. A later
+prompt-only request still uses the original provider and startup session.
+
+Use a nonblank prompt without NUL. The decoded prompt and encoded JSON
+have separate size limits. Use UTF-8 JSON with a known Content-Length.
+Do not send duplicate fields or use chunked request bodies.
+
+Omit a selector to inherit its default. The first entry in every
+`efforts` array is `""`. Sending `{"effort":""}` alongside a prompt asks
+the CLI to use its own default. The table below lists the nonempty levels.
+`model` is a string such as `"model-1"`. Respect `model.fixed` when present,
+or consult `model.allowed` (null means unrestricted) and `preferences`.
+`account` selects a prepared root. `profile` selects a launch profile for
+this turn. Profile names follow the conversation name syntax. Account names
+use up to 255 characters and cannot start with a dot or hyphen. Neither
+accepts `..`. The runner reports `model` only if known. The submission does
+not prove which model ultimately ran.
+
+For [local inference](../README.md#local-inference), use the startup
+`AGENT_PROVIDER_URL` and `AGENT_PROVIDER_MODEL` pair or an approved local
+profile. The pair takes precedence. Configure `AGENT_PROVIDER_SMALL_MODEL`
+and `AGENT_PROVIDER_TOKEN` on the host. Claude uses Messages, Codex uses
+Responses and Grok requires a token-free Chat Completions endpoint. agy
+does not support this route. Requests cannot supply credentials, endpoints
+for inference, arbitrary environment variables or permission flags. Keep
+the host's `AGENT_CLI`, `AGENT_ACCOUNT`, `AGENT_LAUNCH_PROFILE`,
+`AGENT_EFFORT`, `AGENT_CLAUDE_TOOLS`, `AGENT_IDLE_COMPACTION`,
+`AGENT_SKIP_PERMISSIONS`, `AGENT_CAPTURE`, `AGENT_CAPTURE_FILE`,
+`AGENT_MCP`, `AGENT_MCP_FILE` and `AGENT_NAME` under operator control.
+
+| Provider | Nonempty effort values | Streaming advertised |
+| --- | --- | --- |
+| Claude | low, medium, high, xhigh, max | `delta+message` |
+| Codex | minimal, low, medium, high, xhigh | `message` |
+| Grok | low, medium, high | `delta+message` |
+| agy | low, medium, high | `delta` |
+
+These are launcher choices. A particular model may support fewer levels.
+Use the running server's capabilities when versions differ.
+
+## Control history
+
+| Input | Read | Write after success |
+| --- | --- | --- |
+| Prompt, with optional `conversation_id` | Latest 3 pairs within 30,720 rendered UTF-8 bytes by default, no age cutoff | Original prompt and final response |
+| `store:false` without history | None. Omit all recall limits. | None |
+| `history`, including `[]` | All supplied pairs by default, subject to the body limit | None |
+
+Do not combine `conversation_id` with `history` or `store:false`. Do not
+combine `history` with `store:true`. File-free here refers to h-agent
+transcripts. Vendors and capture hooks may retain their own state.
+
+```json
+{"prompt":"Which city did I name?","history":[{"role":"user","content":"Kyoto"},{"role":"assistant","content":"Noted.","completed_at":"2026-12-01T10:00:00Z"}],"history_turns":1,"history_budget_bytes":4096}
+```
+
+Use complete user/assistant pairs, oldest first. A positive age filter
+requires a UTC `completed_at` on each assistant message. Fractional seconds
+up to six places are accepted. Set `history_turns` (0–64),
+`history_budget_bytes` (0–1048576) or `history_age` (positive integer
+string with `s`, `m`, `h` or `d`, up to nine digits). Zero disables recall,
+including age `0` or `"0"`. A stored turn still commits. Recall selects
+whole recent pairs. The budget counts headings, role labels, quoted
+continuations and text, excluding the current prompt. Inspect
+`history_turns_included` and `history_truncated` when present.
+
+### Manage transcripts
+
+Names use 1–200 ASCII letters, digits, underscores, hyphens or dots. No
+initial dot or `..`. Startup names must also parse as CLI positionals.
+The default transcript is `~/.h-agent/sessions/SESSION.jsonl`, shared with
+`h-agent run --session SESSION`. Other IDs live in the startup session's
+own scope. Neither another startup session nor unrelated CLI files appear
+in the list. Reusing the same startup name and HOME reopens that scope.
+
+```sh
+agent_api /sessions
+agent_api '/sessions/routing/history?limit=20'
+agent_api /sessions/routing/fork -H 'Content-Type: application/json' \
+  --data '{"conversation_id":"draft"}'
+agent_api /sessions/draft/rename -H 'Content-Type: application/json' \
+  --data '{"conversation_id":"review"}'
+agent_api /sessions/review -X DELETE
+```
+
+List returns `{"sessions":["routing"]}` for one committed ID. History
+returns `conversation_id`, `exchanges`, `has_more` and `next_cursor`.
+Each exchange contains `run_id`, `prompt`, `response` and `completed_at`.
+A page starts with the oldest exchange in that page. Start with the newest
+page, then URL-encode `next_cursor` as `before` to walk backwards.
+The default page size is 20 (1–100). A page holds up to 256 KiB of compact
+exchanges or one larger exchange up to 4 MiB.
+
+Fork copies the transcript. Rename moves it. Both return the destination
+`conversation_id` and refuse to overwrite an existing destination.
+A subsequent turn at the old name after rename starts fresh. DELETE
+returns `{"forgotten":"review"}`. It cannot revoke retained job results,
+vendor sessions or client indexes. Coordinate renames with other clients.
+
+## Read the stream
+
+Admission returns HTTP 202 and a handle such as
+`{"run_id":"0123456789abcdef0123456789abcdef","status":"running"}`.
+Use `GET /runs/ID/events` with `Accept: text/event-stream`. Parse UTF-8
+records separated by a blank line. Ignore `: keepalive` comments. The
+decimal `id` equals the integer `sequence` in JSON `data`. Dispatch on
+`type` inside the JSON. No SSE `event` field is required.
+
+```text
+id: 1
+data: {"run_id":"0123456789abcdef0123456789abcdef","provider":"claude","sequence":1,"type":"run.started"}
+
+id: 2
+data: {"run_id":"0123456789abcdef0123456789abcdef","provider":"claude","sequence":2,"type":"tool.started","tool":"Read","call_id":"c1"}
+
+id: 3
+data: {"run_id":"0123456789abcdef0123456789abcdef","provider":"claude","sequence":3,"type":"tool.completed","tool":"Read","call_id":"c1","outcome":"success"}
+
+id: 4
+data: {"run_id":"0123456789abcdef0123456789abcdef","provider":"claude","sequence":4,"type":"assistant.delta","text":"Hello"}
+
+id: 5
+data: {"run_id":"0123456789abcdef0123456789abcdef","provider":"claude","sequence":5,"type":"run.completed","status":"completed","duration_ms":208,"response":"Hello","usage":{"input_tokens":10,"output_tokens":2}}
+
+```
+
+| Event | Client behavior |
 | --- | --- |
-| `GET /capabilities` | 200 `{"session":"demo","provider":"claude"}` |
-| `POST /runs` | Send only `{"prompt":"Hello"}`. Returns 202 `{"run_id":"…","status":"running"}` after the runner starts. |
-| `GET /runs/ID` | 200 with `run_id` and `status`. Once finished, `result` contains the exact terminal event. |
-| `GET /runs/ID/events?after=N` | 200 SSE replay of sequence numbers greater than N (default 0), followed by live events until the terminal event. |
-| `POST /runs/ID/cancel` | Empty body. 202 requests cancellation. A finished run returns 409. Read the terminal event for the outcome. |
+| `run.started` | Record the job ID and provider. Sequences start at 1. |
+| `assistant.delta` | Append `text` to the current draft. |
+| `assistant.message` | Render a complete text segment. Avoid duplicating already streamed text. |
+| `tool.started`, `tool.completed` | Match by `call_id` when available. `tool` may be absent. Completion has `outcome` of `success`, `failed`, `denied` or `unknown`. No arguments or tool output. |
+| `action.progress` | Display the management step or state. See management below. |
+| `run.completed` | Replace the draft with `response` for a prompt. Management actions return a structured `result`. |
+| `run.failed` | Show a safe message from `error.code` and `error.message`. Optional `exit_code` describes the child. Discard drafts. |
+| `run.cancelled` | Stop rendering. A cancelled turn adds no exchange. |
 
-Each SSE frame has an `id` equal to the event's `sequence` and a JSON
-`data` line in the [run stream format](../README.md#output-and-conversation-history). Ignore comment
-lines. Terminal statuses are `completed` (with `response`), `failed` (with
-`error`) and `cancelled`. A successful local commit uses the same `run_id`
-in `~/.h-agent/sessions/SESSION.jsonl`. A late cancellation can arrive
-after the commit starts.
+`GET /runs/ID` returns the running handle until it has a terminal
+`status` and `result`. That result is the **same terminal event** as SSE.
+For example, after the above stream, `.result.response` is `"Hello"`.
+Management data is at `.result.result`. Never infer success from a
+progress event or tool outcome. Use terminal `duration_ms` and optional
+`vendor_session_id`, `model` and `usage`. Usage keys follow the vendor.
+A missing counter is unknown. `usage_is_incomplete:true` signals partial
+accounting. A failure may retain metadata. See [runner error codes](../README.md#output-and-conversation-history).
 
-HTTP errors have the form `{"error":{"code":"busy"}}`. Expect 400 for a
-blank prompt, extra fields or malformed JSON, 401 for missing or invalid
-auth, 413 above 64 KiB, 415 for the wrong content type and 409 while
-another turn is active. If startup takes over 10 seconds, for example
-while another process holds the session lock, the server signals the
-runner to stop and returns 503.
+### Reconnect or stop
 
-Disconnecting does not cancel a turn. Reconnect with `after` set to the
-last sequence received. The server keeps the latest four runs in memory,
-up to 512 events or 4 MiB per run, always retaining the newest event.
-If replay has expired (410) or a slow stream closes early, poll the run
-for its result. Unknown or evicted IDs return 404. Restarting loses run
-lookups and replay but preserves committed conversation history. There is
-no deduplication or run listing. If a submission response is lost, its
-outcome is uncertain. Avoid automatic resubmission.
+1. Save the last fully processed sequence per job. After a disconnect,
+   request `GET /runs/ID/events?after=N`. The server sends sequences
+   greater than N, then follows live output. `Last-Event-ID` also works
+   when `after` is absent. Ignore duplicates. Check run ID and provider.
+2. On a gap, HTTP 410 or an early EOF, read `GET /runs/ID`. If still running,
+   wait between status checks. HTTP 404 after eviction or restart means
+   the outcome may be unknown. Inspect saved history where applicable.
+3. To stop, send `agent_api "/runs/$id/cancel" -X POST` with an empty body.
+   HTTP 202 acknowledges the request. HTTP 409 `finished` means completion
+   won. Fetch the terminal result either way. Closing the stream does not
+   stop a job. A commit already in progress can finish.
+
+The last four jobs share one in-memory cache across conversations. Each
+retains up to 512 events or 4 MiB, always keeping the newest event. A slow
+reader can lose the connection. Plan for recovery even on loopback.
+
+## Management
+
+| Group | Additional access |
+| --- | --- |
+| No groups | Run jobs, manage served conversations and discover account and profile names. |
+| `read` | Read profile preferences, registry and template summaries, Grok servers and scoped log metadata. |
+| `log` | Include command text with `read`. |
+| `accounts` | Prepare a vendor root and check sign-in status. |
+| `probe` | Check an approved provider and optionally save a profile. |
+| `mcp` | Change the registry through templates or remove a native Grok entry. |
+| `host` | Request a decision from a local operator. |
+
+Start with only the groups you need, for example
+`h-agent serve --manage read,accounts --port 8765 research`. Every
+bearer holder gains those rights. `GET /capabilities` lists enabled groups,
+operations and host-only guidance. Disabled actions return HTTP 403.
+An operation with a null group is always enabled. A host-only item
+has no HTTP route. The following examples show HTTP request bodies. Substitute approved
+names and addresses from your own setup.
+
+### Accounts and profiles
+
+`GET /accounts` returns `accounts` with provider, name and state.
+`GET /profiles` returns `profiles` with name, local flag and history defaults.
+The `read` group exposes additional non-secret preferences. Account roots
+indicate preparation only. For the `accounts` group, send `{}` to
+`POST /accounts/codex/work/prepare`, then use
+`GET /accounts/codex/work/status`. Status is `signed_in`, `signed_out` or
+`unknown`. Claude, Codex and agy checks wait up to 20 seconds. An inconclusive
+check can return `unknown`. Native output is withheld. Grok has no reliable native
+status command. agy uses its native default only.
+
+### Probe a local provider
+
+Enable `probe`. Submit `POST /probe` with a configured endpoint or recheck
+a profile with `{"profile":"lab"}`. Only use endpoints the operator has
+approved. A saved endpoint or the startup URL can be probed directly.
+The operator can also supply whitespace-separated trusted origins in
+`H_AGENT_SERVE_PROBE_ORIGINS`. For example, to authorize two local servers,
+start the service from the chosen workspace with the following command.
+
+```sh
+H_AGENT_SERVE_PROBE_ORIGINS='http://127.0.0.1:8000 http://127.0.0.1:8080' \
+  h-agent serve --manage probe research
+```
+
+An origin covers paths on that origin.
+Do not grant it for a shared host with untrusted paths. The provider token is
+reserved for the authorized startup endpoint. Without a model, a URL probe
+checks the first listed model. Supply an explicit model to save a profile.
+Use `cli` to check only Claude, Codex or Grok. Omit it for all three.
+Grok requires a token-free endpoint with a `/v1/models` catalog.
+
+```json
+{"url":"http://127.0.0.1:8000","model":"lab-model","cli":"codex","save_profile":{"name":"lab","replace":false,"accept_window":false}}
+```
+
+Follow the 202 handle via the same job routes. `action.progress` reports
+model discovery and per-CLI routes (`OK`, `FAILED` or `SKIPPED`).
+A completed action reports the model, routes and save outcome. A passing
+API probe does not establish that tools work. Saving requires a passing
+route. Set `accept_window:true` only to accept the advertised model limit.
+`replace:true` authorizes replacement of the named profile. Avoid replacing
+a profile in use. Rechecking by profile accepts no replacement model or
+save request. Probe jobs use `provider:"h-agent"` and `action:"probe"`.
+Look for progress with `step:"models"` and then `step:"route"`. An
+example terminal nested inside the GET response follows.
+
+```json
+{"run_id":"0123456789abcdef0123456789abcdef","provider":"h-agent","action":"probe","sequence":4,"type":"run.completed","status":"completed","result":{"model":"lab-model","routes":{"codex":"OK"},"saved":{"profile":"lab","context_window":null}}}
+```
+
+If the endpoint answered but saving failed, the `run.failed` event can
+still include the route checks in `result`, alongside `error`. Read
+`error.code` for `profile_exists` or `save_failed`. Neither confirms a save.
+
+### MCP and logs
+
+With `read`, inspect `GET /mcp`, `GET /mcp/templates` and
+`GET /mcp/native/grok`. With `mcp`, send `{"template":"docs"}` to
+`POST /mcp`. The operator defines complete server entries in
+`${XDG_CONFIG_HOME:-~/.config}/h-agent/serve-mcp-templates.json`
+(mode 0600). Example host file with no credentials embedded.
+
+```json
+{"docs":{"url":"https://docs.example.invalid/mcp","token_env":"DOCS_MCP_TOKEN"}}
+```
+
+The template binds the endpoint and token source, or a stdio command,
+arguments and environment. Use the host CLI for custom `--url`,
+`--token-env`, `--token-file`, `--env` or `-- CMD ARGS`. Clients cannot
+combine credentials with another destination. `DELETE /mcp/docs` removes
+the registry entry. Grok can keep a native copy. Remove that separately
+with `DELETE /mcp/native/grok/docs` if intended. `AGENT_MCP=0` skips
+registry injection. agy keeps its own MCP configuration.
+
+`GET /log?cli=codex&limit=20` needs `read`. Filter by `name` or `session`
+(ID or prefix). The label is `AGENT_NAME` or `serve-SESSION`. Use a unique
+label. Pages default to 50 entries (1–200), oldest first within the newest page. A shared label can mix entries. Follow `next_cursor` with `before`.
+Only enable `log` for trusted readers. Captured command text may contain
+credentials and other private data.
+
+### Host consent
+
+With `host` enabled, `POST /host-requests` accepts typed requests. The
+operator still needs a local terminal and, for login, possibly a browser.
+Use a separate terminal for the decision.
+
+| Body | Local operation |
+| --- | --- |
+| `{"action":"account.login","provider":"codex","account":"work"}` | `h-agent account login codex work` |
+| `{"action":"tui","provider":"claude","profile":"lab"}` | Launch an interactive CLI with the selected profile or account. |
+| `{"action":"native.fork","provider":"codex"}` | `h-agent fork codex`. Supply `session_id` for a specific vendor session. |
+| `{"action":"native.resume","provider":"claude","session_id":"ID"}` | Resume the native session in the local terminal. |
+
+Only Claude, Codex and Grok accept native fork and resume requests.
+Use the vendor session ID, never an h-agent run ID. agy uses its default
+login. A TUI request can select `account` and `profile`. The consenting
+shell supplies its own directory and environment. Review both before
+agreeing.
+
+A pending job occupies the server. `action.progress` carries a
+`request_id` distinct from the job ID. Use `h-agent serve --requests`
+locally, review the action, account and directory, then run
+`h-agent serve --consent ID` or `h-agent serve --deny ID`. Consent is
+single-use. Pending consent expires after 120 seconds. Answering no
+at the prompt leaves the request pending. Use `--deny` to reject it. Never paste
+a displayed command into a shell. The API does not relay terminal input,
+passwords or browser sessions. After launch, stop the interactive program
+in its own terminal. A server cancellation alone cannot prove it stopped.
+
+The job uses `provider:"h-agent"` and `action:"host"`. A
+`pending_consent` progress record carries the summary, 16-character
+hex request ID and `expires_in` seconds. Success reports
+`{"request_id":"0123456789abcdef","handed_off":true}` inside the terminal
+`result`. This confirms handoff only. The API cannot report the vendor
+exit code or whether login succeeded. Cancellation racing handoff can
+include a `detail` warning. Denial and expiry produce failed jobs.
+
+## Errors and recovery
+
+API errors look like `{"error":{"code":"busy"}}`. A job that fails
+after admission still has a successful HTTP lookup. Read its terminal
+status and error separately.
+
+| HTTP | Meaning and next step |
+| --- | --- |
+| 200 | Read the JSON response or SSE stream. |
+| 202 | Job admitted or cancellation requested. Follow the handle. |
+| 400 | Invalid JSON, duplicate keys, unknown fields, invalid name, prompt, selector, query or cursor. Correct the request. |
+| 401 | Missing, duplicate or wrong bearer. Check the current server's token. |
+| 403 | Management disabled, unsafe destination or origin outside policy. Ask the operator. |
+| 404 | Unknown route, missing scoped object or expired job lookup. Check the identifier. |
+| 405 | Unsupported HTTP method. |
+| 409 | Server busy, job finished, name collision or selector conflict. Read the error code. |
+| 410 | Replay expired. Fetch the job. |
+| 413 | Prompt exceeds 65,536 UTF-8 bytes, JSON body exceeds 131,072 bytes including escaping, or a history exchange is too large. |
+| 415 | Use `application/json` for JSON requests. |
+| 422 | Invalid launch profile. Correct the file on the host. |
+| 500 | Registry write failed. Inspect registry state locally. |
+| 503 | For submissions, startup failed, timed out or is stopping. Treat the outcome as uncertain. On session reads, `history_unavailable` means unsafe or unreadable storage. Inspect permissions and transcript integrity. Other reads may report unavailable logs, templates or vendor state. |
+
+Typical request errors include `invalid_prompt`, `invalid_query`,
+`invalid_cursor`, `invalid_request` and `invalid_effort`. For HTTP 409,
+distinguish `busy` and `finished` from `session_exists`, `model_fixed`,
+`provider_unavailable`, `account_missing` or `account_conflict`. Correct
+the selection before submitting again. For HTTP 403, check
+`management_disabled` and `url_not_allowed`. Requesting a missing profile
+returns 404 `profile_not_found`. A malformed one gives 422 `invalid_profile`.
+
+Only one job runs per server. There is no queue or submission
+deduplication. Never automatically repeat a lost POST. After eight seconds
+without confirmed startup the server signals the runner, but a lock release
+can race that signal. A timeout does not prove that nothing ran.
+
+### Compatibility
+
+The original prompt-only client can still read `session` and `provider`
+and submit just `prompt`. The richer h-ui AgentV1 adapter discovers
+providers and limits, uses `hui-` conversation IDs, and sends explicit
+model, effort and turn count. Both clients use the same event sequence
+and GET recovery. AgentV1 maps 409 busy to a general rejection (it
+special-cases 429), and a late cancel can raise an HTTP error. The fixed
+adapter recognizes 409 busy and finished. The original fixed client reports
+503 as a failed start. A client should still treat the outcome as uncertain. Preserve the job handle for
+GET recovery. Neither client automatically follows API renames or forks.
+
+When migrating from the archived API at `22e6230`, use the service root
+as the client base URL. Retain the `/api/v1` prefix exactly once.
+Do not assume archived scopes, idempotency keys, queueing or error
+statuses. Discover limits again. A new server loses retained events
+even when it reopens the same transcript.

@@ -42,6 +42,7 @@ test:
 	python3 -I -B tests/ci/serve_test.py
 	python3 -I -B tests/ci/serve_cli_test.py
 	python3 -I -B tests/ci/serve_options_test.py
+	python3 -I -B tests/ci/serve_contract_test.py
 
 test-offline:
 	./tests/offline/lab-test
