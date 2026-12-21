@@ -158,7 +158,8 @@ any account and home directory:
 - `AGENT_PROVIDER_SMALL_MODEL` optionally selects Claude's background model
   only when `AGENT_PROVIDER_URL` and `AGENT_PROVIDER_MODEL` supply the route.
   A profile route uses its own model for background tasks.
-- `AGENT_PROVIDER_TOKEN` supplies an optional endpoint token.
+- `AGENT_PROVIDER_TOKEN` supplies an optional endpoint token for Claude and
+  Codex. Leave it unset for local Grok launches.
 - `AGENT_CAPTURE` enables logging by default. Set it to `0` to disable logging.
 - `AGENT_CAPTURE_FILE`: capture log path (default `~/.local/state/h-agent/commands.jsonl`)
 - `AGENT_NAME`: instance label recorded as `name` in each log entry (e.g. a framework's per-agent name)
@@ -454,7 +455,7 @@ and rejects local routes before starting agy.
 | --- | --- |
 | Claude Code | Anthropic Messages at `/v1/messages` |
 | Codex | OpenAI Responses at `/v1/responses` |
-| Grok | Model catalog at `/v1/models` and Chat Completions at `/v1/chat/completions` |
+| Grok (token-free endpoints only) | Model catalog at `/v1/models` and Chat Completions at `/v1/chat/completions` |
 
 Save the endpoint and its exact model ID together. Replace the example
 values with your server's details.
@@ -483,13 +484,28 @@ Codex rejects conflicting provider, profile or remote options, including
 `--oss`, `--local-provider`, `--profile`, `--remote` and equivalent provider
 or base URL settings passed through `-c`.
 
-Supply `AGENT_PROVIDER_TOKEN` through the environment only for the intended
-endpoint. Without it, Claude uses a placeholder and Codex omits
-authorization. The launcher prints the endpoint and model on stderr.
+#### Local authentication and network access
 
-Local routing applies to primary inference. Grok also requested session
-titles from the local `/v1/responses` route using `grok-4.6`. Both Grok
-and Codex attempted auxiliary connections to hosted services in testing.
+The same rules apply whether a profile or the environment selects the
+endpoint. The launcher prints the endpoint and model on stderr.
+
+- **Claude Code and Codex** accept `AGENT_PROVIDER_TOKEN` from the environment.
+  Set it only for the intended endpoint. Without it, Claude uses a placeholder
+  and Codex omits authorization. For local Claude launches, h-agent clears
+  conflicting Bedrock, Vertex, Foundry and OAuth settings in the child process.
+- **Grok requires an endpoint that accepts requests without a secret.** A
+  nonempty `AGENT_PROVIDER_TOKEN` stops the launcher with exit 3 before Grok
+  starts. With `run --json` or `run --stream`, the runner exits 1 and reports
+  `error.exit_code` of 3. Unset the variable for Grok. If the endpoint
+  requires a token, use Claude or Codex. The launcher sets a fixed, nonsecret
+  `XAI_API_KEY` placeholder in the Grok child and clears
+  `GROK_AUTH_PROVIDER_COMMAND`. In tests, Grok 1.0.112 left saved credentials
+  unchanged and created no new authentication file.
+
+Local routing applies to primary inference. Grok also sent session title
+requests for `grok-4.6` to the local `/v1/responses` route. Both Grok and
+Codex attempted auxiliary connections to hosted services in testing.
+The test proxy blocked those connections before any payload was observed.
 Use network controls if you need to restrict outbound traffic.
 
 #### Model capacity and compaction
@@ -504,7 +520,8 @@ compaction enabled, this applies to unrecognized model IDs without the
 `[1m]` suffix. Claude's separate `--autocompact` window includes a
 33000-token reserve above the target.
 
-**Grok 1.0.112** assumed a 256K window for local catalog models in testing.
+**Grok 1.0.112** reported a 256K window and an 85% auto-compaction
+threshold for the local catalog model in testing.
 It has no per-launch window override for this route. h-agent warns when
 a local profile supplies `context_window` and leaves Grok's native window
 and compaction settings in place.
