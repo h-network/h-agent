@@ -192,7 +192,8 @@ class Setup(Terminal):
     def test_usage_and_nonterminal(self):
         for args, code in ((["--help"], 0), (["telegram", "--help"], 0), ([], 2),
                            (["telegram"], 2), (["other"], 2), (["telegram", "../x"], 2),
-                           (["telegram", "one", "two"], 2)):
+                           (["telegram", "one", "two"], 2), (["voice", "--help"], 0),
+                           (["voice", "unknown"], 2), (["voice", "edge", "other"], 2)):
             result = subprocess.run([LAUNCHER, "setup", *args], input=TOKEN.encode(),
                                     env=self.env, capture_output=True, timeout=5)
             self.assertEqual(result.returncode, code)

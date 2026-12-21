@@ -18,7 +18,7 @@ import urllib.request
 LAUNCHER = str(Path(__file__).resolve().parents[2] / "h-app" / "h-agent")
 # Records the client's environment by key or class only, then waits or exits.
 STUB = '''import json, os, signal, sys, time
-keep = ("BACKEND_URL", "TELEGRAM_ALLOWED_CHAT_IDS", "TELEGRAM_API_BASE", "HOME")
+keep = ("BACKEND_URL", "TELEGRAM_ALLOWED_CHAT_IDS", "TELEGRAM_API_BASE", "TELEGRAM_VOICE_DIR", "HOME")
 seen = {k: (os.environ[k] if k in keep else "<set>") for k in os.environ}
 if os.environ["TELEGRAM_BOT_TOKEN"].startswith("42:"):
     assert os.environ["TELEGRAM_BOT_TOKEN"] == "42:SYNTHETIC_" + seen["TELEGRAM_ALLOWED_CHAT_IDS"]
@@ -112,7 +112,34 @@ class Serve(unittest.TestCase):
             time.sleep(0.05)
         env = json.loads(record.read_text())["env"]
         self.assertIn("TELEGRAM_VOICE_HELPER", env)
-        self.assertIn("TELEGRAM_VOICE_DIR", env)
+        self.assertEqual(env["TELEGRAM_VOICE_DIR"], str(bundle))
+        proc.terminate()
+        self.assertEqual(proc.wait(10), 0)
+
+    def test_edge_requires_explicit_selection_and_separate_setup(self):
+        creds = dict(TELEGRAM_BOT_TOKEN="synthetic-bot", TELEGRAM_ALLOWED_CHAT_IDS="42")
+        args = ("demo", "--client", "telegram")
+        self.assertEqual(self.run_serve("demo", "--voice=edge").returncode, 2)
+        for invalid in [("--voice=other",), ("--voice=",), ("--voice", "--voice=edge"),
+                        ("--voice=edge", "--voice")]:
+            self.assertEqual(self.run_serve(*args, *invalid, **creds).returncode, 2)
+        self.assertIn("setup voice edge", self.run_serve(*args, "--voice=edge", **creds).stderr)
+        root = Path(self.home) / ".local/share/h-agent/telegram-voice"
+        bundle = root / ("edge-v1-" + sys.implementation.cache_tag)
+        bundle.mkdir(mode=0o700, parents=True)
+        (bundle / "lib/edge_tts").mkdir(parents=True)
+        (bundle / "lib/edge_tts/__init__.py").touch()
+        (Path(self.home) / "ui/h_ui/surfaces/telegram/voice.py").touch()
+        # An Edge installation cannot turn an ordinary --voice launch into an online call.
+        self.assertIn("setup voice'", self.run_serve(*args, "--voice", **creds).stderr)
+        proc, _, lines = self.start(*args, "--voice=edge", **creds)
+        self.assertIn("Microsoft", "".join(lines))
+        record = Path(self.home) / "client.json"
+        for _ in range(100):
+            if record.exists() and record.stat().st_size:
+                break
+            time.sleep(0.05)
+        self.assertEqual(json.loads(record.read_text())["env"]["TELEGRAM_VOICE_DIR"], str(bundle))
         proc.terminate()
         self.assertEqual(proc.wait(10), 0)
 
