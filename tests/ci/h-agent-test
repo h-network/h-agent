@@ -19,7 +19,7 @@ printf 'NOMEM=%s\n' "${CLAUDE_CODE_DISABLE_AUTO_MEMORY-}"
 printf 'AGYAC=%s\n' "${AGY_CLI_AUTO_COMPACT_OVERRIDE-}"
 printf 'GROKPCT=%s\n' "${GROK_AUTO_COMPACT_THRESHOLD_PERCENT-}"
 printf 'MAXCTX=%s\n' "${CLAUDE_CODE_MAX_CONTEXT_TOKENS-}"
-printf 'HOSTED=%s\n' "${OPENAI_API_KEY-}${ANTHROPIC_API_KEY-}${XAI_API_KEY-}"
+printf 'HOSTED=%s\n' "${OPENAI_API_KEY:+openai}${ANTHROPIC_API_KEY:+anthropic}"
 printf 'ARG=%s\n' "$@"
 if [ "${FAKE_READ_STDIN:-}" = 1 ]; then printf 'STDIN=%s\n' "$(cat)"; fi
 if [ -n "${FAKE_STDIN_FILE:-}" ]; then cat >"$FAKE_STDIN_FILE"; fi
@@ -31,7 +31,10 @@ EOF
 for cli in claude agy codex grok; do make_cli "$cli"; done
 export PATH="$tmp:$PATH" HOME="$tmp/home" AGENT_MCP_FILE="$tmp/mcp.json"
 mkdir -p "$HOME"
-unset AGENT_PROVIDER_URL AGENT_PROVIDER_MODEL AGENT_PROVIDER_SMALL_MODEL AGENT_PROVIDER_TOKEN H_AGENT_INSTALL_CLIS
+unset AGENT_PROVIDER_URL AGENT_PROVIDER_MODEL AGENT_PROVIDER_SMALL_MODEL AGENT_PROVIDER_TOKEN H_AGENT_INSTALL_CLIS \
+    ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL ANTHROPIC_MODEL ANTHROPIC_SMALL_FAST_MODEL \
+    OPENAI_API_KEY CODEX_API_KEY OPENAI_BASE_URL XAI_API_KEY CLAUDE_CODE_MAX_CONTEXT_TOKENS \
+    GROK_MODELS_BASE_URL GROK_MODELS_LIST_URL GROK_AUTH_PROVIDER_COMMAND
 unset AGENT_LAUNCH_PROFILE XDG_CONFIG_HOME CLAUDE_CODE_DISABLE_AUTO_MEMORY CLAUDE_CODE_AUTO_COMPACT_WINDOW \
     AGY_CLI_AUTO_COMPACT_OVERRIDE GROK_AUTO_COMPACT_THRESHOLD_PERCENT GROK_MEMORY GROK_SUBAGENTS GROK_DEFAULT_MODEL
 
@@ -438,13 +441,14 @@ assert_has "$(FAKE_READ_STDIN=1 AGENT_CLI=grok "$root/h-agent" run --model m1 hi
 
 # Local endpoints: the environment pair, else the profile's provider_url and
 # model. Hosted credentials stay away from them and agy refuses.
-export OPENAI_API_KEY=hosted-openai ANTHROPIC_API_KEY=hosted-anthropic
+# Synthetic hosted keys: only their presence is ever recorded.
+export OPENAI_API_KEY=synthetic-openai ANTHROPIC_API_KEY=synthetic-anthropic
 output=$(AGENT_PROVIDER_URL=http://localhost:8000/v1/ AGENT_PROVIDER_MODEL=lab \
     "$root/h-agent" codex 2>/dev/null)
 args=$(grep '^ARG=' <<<"$output" | tr '\n' ' ')
 assert_has_sub "$args" 'ARG=--model ARG=lab '
 assert_has_sub "$output" 'base_url="http://localhost:8000/v1",wire_api="responses",requires_openai_auth=false'
-assert_lacks "$output" 'hosted-openai'
+assert_lacks "$output" 'HOSTED=openai'
 assert_lacks "$output" 'env_key'
 assert_lacks "$output" 'model_context_window'
 output=$(AGENT_PROVIDER_URL=http://localhost:8000 AGENT_PROVIDER_MODEL=lab AGENT_PROVIDER_TOKEN=sentinel-token \
@@ -468,11 +472,12 @@ fi
 mkdir -p "$HOME/.config/h-agent/profiles"
 echo '{"provider_url":"http://lab:8000","model":"qwen","context_window":1048576}' \
     >"$HOME/.config/h-agent/profiles/local.json"
-output=$(AGENT_LAUNCH_PROFILE=local "$root/h-agent" claude 2>/dev/null)
+output=$(AGENT_LAUNCH_PROFILE=local AGENT_PROVIDER_SMALL_MODEL=env-small "$root/h-agent" claude 2>/dev/null)
 assert_has "$output" 'BASE=http://lab:8000'
 assert_has "$output" 'OPUS=qwen'
+assert_has "$output" 'HAIKU=qwen'
 assert_has "$output" 'MAXCTX=1048576'
-assert_lacks "$output" 'hosted-anthropic'
+assert_has "$output" 'HOSTED=openai'
 assert_lacks "$output" 'ARG=--model'
 output=$(AGENT_LAUNCH_PROFILE=local CLAUDE_CODE_MAX_CONTEXT_TOKENS=5 "$root/h-agent" claude 2>/dev/null)
 assert_has "$output" 'MAXCTX=5'
@@ -488,6 +493,13 @@ output=$(AGENT_LAUNCH_PROFILE=local AGENT_PROVIDER_URL=http://env:1 AGENT_PROVID
 assert_has "$output" 'BASE=http://env:1'
 assert_has "$output" 'OPUS=envm'
 assert_has "$output" 'MAXCTX='
+# Compaction stays the profile's own setting, not checked against that window.
+echo '{"provider_url":"http://lab:8000","model":"qwen","context_window":200000,"auto_compact":600000}' \
+    >"$HOME/.config/h-agent/profiles/local.json"
+output=$(AGENT_LAUNCH_PROFILE=local AGENT_PROVIDER_URL=http://env:1 AGENT_PROVIDER_MODEL=envm \
+    "$root/h-agent" codex 2>/dev/null)
+assert_has "$output" 'ARG=model_auto_compact_token_limit=600000'
+assert_lacks "$output" 'model_context_window'
 echo '{"provider_url":"http://lab:8000","model":"qwen"}' >"$HOME/.config/h-agent/profiles/local.json"
 output=$(AGENT_LAUNCH_PROFILE=local "$root/h-agent" codex 2>/dev/null)
 assert_lacks "$output" 'model_context_window'
