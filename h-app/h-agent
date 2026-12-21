@@ -83,10 +83,10 @@ a launch profile's provider_url and model:
   AGENT_PROVIDER_URL          endpoint base, e.g. http://10.0.0.5:8000
                               a trailing /v1 is stripped here
   AGENT_PROVIDER_MODEL        model id, exactly as the endpoint serves it
-  AGENT_PROVIDER_SMALL_MODEL  optional claude background model, defaults to
-                              AGENT_PROVIDER_MODEL
-  AGENT_PROVIDER_TOKEN        optional for either source, a placeholder is sent
-                              if unset
+  AGENT_PROVIDER_SMALL_MODEL  optional claude background model for this pair,
+                              defaults to AGENT_PROVIDER_MODEL
+  AGENT_PROVIDER_TOKEN        optional for either source; if unset, claude and
+                              grok send a placeholder and codex sends none
 
 h-agent inherits the invoking user's environment, including HOME. Install it
 under any account; no runtime username or home directory is built in.
@@ -851,8 +851,8 @@ positive_int() { [[ ${1:-} =~ ^[1-9][0-9]{0,8}$ ]]; }
 
 # A local inference endpoint: AGENT_PROVIDER_URL and AGENT_PROVIDER_MODEL as
 # a unit, otherwise the profile's provider_url with its model. The token only
-# comes from AGENT_PROVIDER_TOKEN, and hosted credentials are cleared for the
-# CLI, so a local run never falls back to the vendor's service.
+# comes from AGENT_PROVIDER_TOKEN, and the CLI's hosted credentials and
+# endpoint overrides are cleared for this launch.
 local_url='' local_model='' local_window='' local_flags=()
 if [ -n "${AGENT_PROVIDER_URL:-}" ]; then
     if [ -z "${AGENT_PROVIDER_MODEL:-}" ]; then
@@ -861,8 +861,11 @@ if [ -n "${AGENT_PROVIDER_URL:-}" ]; then
         exit 3
     fi
     local_url=$AGENT_PROVIDER_URL local_model=$AGENT_PROVIDER_MODEL
+    local_small=${AGENT_PROVIDER_SMALL_MODEL:-$local_model}
+    # The profile's window belongs to its own model, not to this one.
+    [ "$profile" = 0 ] || hap_context_window=''
 elif [ "$profile" = 1 ] && [ -n "$hap_provider_url" ]; then
-    local_url=$hap_provider_url local_model=$hap_model
+    local_url=$hap_provider_url local_model=$hap_model local_small=$hap_model
     # The profile's window describes its own local model.
     ! positive_int "$hap_context_window" || local_window=$hap_context_window
 fi
@@ -893,7 +896,7 @@ if [ -n "$local_url" ]; then
             export ANTHROPIC_AUTH_TOKEN="${AGENT_PROVIDER_TOKEN:-local-endpoint-no-token}"
             export ANTHROPIC_DEFAULT_OPUS_MODEL="$local_model"
             export ANTHROPIC_DEFAULT_SONNET_MODEL="$local_model"
-            export ANTHROPIC_DEFAULT_HAIKU_MODEL="${AGENT_PROVIDER_SMALL_MODEL:-$local_model}"
+            export ANTHROPIC_DEFAULT_HAIKU_MODEL="$local_small"
             # Claude assumes a window for model ids it does not know.
             if [ -n "$local_window" ] && [ -z "${CLAUDE_CODE_MAX_CONTEXT_TOKENS+x}" ]; then
                 export CLAUDE_CODE_MAX_CONTEXT_TOKENS=$local_window

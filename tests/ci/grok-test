@@ -5,7 +5,9 @@ root=$(CDPATH='' cd -- "$(dirname -- "$0")/../../h-app" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home" AGENT_MCP_FILE="$tmp/mcp.json"
-unset AGENT_CLI AGENT_EFFORT AGENT_SKIP_PERMISSIONS AGENT_PROVIDER_URL AGENT_MCP \
+unset AGENT_CLI AGENT_EFFORT AGENT_SKIP_PERMISSIONS AGENT_PROVIDER_URL AGENT_MCP AGENT_PROVIDER_MODEL \
+    AGENT_PROVIDER_TOKEN XAI_API_KEY GROK_MODELS_BASE_URL GROK_MODELS_LIST_URL GROK_AUTH_PROVIDER_COMMAND \
+    GROK_DEFAULT_MODEL \
     AGENT_CAPTURE H_AGENT_GROK_CAPTURE HAGENT_MCP_TOKEN_docs
 mkdir -p "$HOME" "$tmp/bin" "$tmp/work dir"
 # Keep native Grok behaviour in these checks; h-agent-test covers the
@@ -38,9 +40,10 @@ elif [ "${1:-}" = mcp ]; then
 else
     printf '%s\n' "$PWD" "${H_AGENT_GROK_CAPTURE:-}" "${HAGENT_MCP_TOKEN_docs:+present}" >"$HOME/session"
     # The local route: endpoint, token helper output and hosted key.
-    printf '%s\n' "${GROK_MODELS_BASE_URL-}" "${XAI_API_KEY-}${GROK_MODELS_LIST_URL-}" \
+    # Only h-agent's own helper is ever run; hosted settings by presence.
+    printf '%s\n' "${GROK_MODELS_BASE_URL-}" "${XAI_API_KEY:+xai}${GROK_MODELS_LIST_URL:+list}" \
         "${GROK_AUTO_COMPACT_THRESHOLD_PERCENT-}" \
-        "$([ -z "${GROK_AUTH_PROVIDER_COMMAND:-}" ] || "$GROK_AUTH_PROVIDER_COMMAND")" >"$HOME/local"
+        "$([ "${GROK_AUTH_PROVIDER_COMMAND:-}" != "$HELPER" ] || "$HELPER")" >"$HOME/local"
     if [ "${TEST_STREAM:-}" = 1 ]; then
         cat >"$HOME/stdin"
         printf 'native stdout\n'
@@ -50,7 +53,7 @@ else
 fi
 EOF
 chmod +x "$tmp/bin/grok"
-export PATH="$tmp/bin:$PATH"
+export PATH="$tmp/bin:$PATH" HELPER="$root/h-agent-provider-token"
 agent() { : >"$HOME/argv"; "$root/h-agent" "$@"; }
 expect_argv() {
     local expected
@@ -95,7 +98,7 @@ test ! -s "$HOME/argv" || fail 'launched Grok without a local model'
 
 # A local endpoint uses Grok's own model catalog route. The token reaches
 # Grok only through the helper; a hosted key and catalog are cleared.
-XAI_API_KEY=hosted GROK_MODELS_LIST_URL=https://hosted.invalid AGENT_PROVIDER_TOKEN=sentinel-token \
+XAI_API_KEY=synthetic-xai GROK_MODELS_LIST_URL=https://synthetic.invalid AGENT_PROVIDER_TOKEN=sentinel-token \
     AGENT_PROVIDER_URL=http://lab:8000/v1 AGENT_PROVIDER_MODEL=qwen agent grok 2>"$tmp/error"
 expect_argv --model qwen --always-approve --reasoning-effort high
 printf '%s\n' http://lab:8000/v1 '' '' sentinel-token | cmp - "$HOME/local" || fail 'local Grok environment'
