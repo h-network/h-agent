@@ -164,6 +164,8 @@ done
 echo "vendor=$vendor" >"$output"
 cat >>"$output" <<'RECORDER'
 exec >"$CURL_HOME/$vendor.args"
+# A vendor creating fish configuration first used to leave a 0775 parent.
+mkdir -p "$HOME/.config/fish"
 printf '%s\n' "$@"
 echo "CODEX_NON_INTERACTIVE=$CODEX_NON_INTERACTIVE"
 echo "GROK_BIN_DIR=$GROK_BIN_DIR"
@@ -171,12 +173,34 @@ exit 1
 RECORDER
 EOF
 chmod +x "$tmp/curl"
+record_install() (
+    umask 0002
+    install_local "$1" PATH="$tmp:$PATH" REAL_CURL="$(command -v curl)" \
+        H_AGENT_INSTALL_CLIS=1 CLAUDE_VERSION=9.9.99
+)
+
+unsafe=$tmp/unsafe
+mkdir -p "$unsafe/.config"
+chmod 0775 "$unsafe/.config"
+if record_install "$unsafe" >"$tmp/log" 2>&1; then exit 1; fi
+grep -Fq "chmod go-w $unsafe/.config" "$tmp/log"
+test "$(stat -c %a "$unsafe/.config")" = 775
+test ! -e "$unsafe/.config/fish"
+if compgen -G "$tmp/*.args" >/dev/null; then exit 1; fi
+
 calls=$tmp/calls
-if install_local "$calls" PATH="$tmp:$PATH" REAL_CURL="$(command -v curl)" \
-    H_AGENT_INSTALL_CLIS=1 CLAUDE_VERSION=9.9.99 >/dev/null 2>&1; then
+if record_install "$calls" >"$tmp/log" 2>&1; then
     echo 'installer ignored vendor failures' >&2
     exit 1
 fi
+# The recorders deliberately fail. h-agent must still install and resolve.
+test "$(stat -c %a "$calls/.config/fish")" = 775
+test "$(stat -c %a "$calls/.config")" = 700
+check_install "$calls/.local/bin"
+for cli in claude codex grok; do
+    path=$(env -i HOME="$calls" PATH="$PATH" python3 -I "$calls/.local/bin/h_agent_account.py" resolve "$cli" default)
+    test "$path" = "$calls/.config/h-agent/accounts/$cli/default"
+done
 grep -Fxq '9.9.99' "$tmp/claude.args"
 grep -Fxq 'CODEX_NON_INTERACTIVE=1' "$tmp/codex.args"
 test "$(head -n 2 "$tmp/agy.args")" = "$(printf '%s\n' --dir "$calls/.local/bin")"

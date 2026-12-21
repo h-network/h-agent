@@ -71,7 +71,9 @@ including any global agy hooks. It never migrates credentials or history.
   [permission settings](#use).
 - Grok gets `hooks/h-agent-capture.json`. agy gets no global hooks.
 
-Reinstalling preserves existing configuration files in full. Seeding ignores inherited
+Seeding runs before vendor installers. An unsafe configuration directory
+stops installation before any vendor installer runs. Reinstalling preserves
+existing configuration files in full. Seeding ignores inherited
 vendor directories and named accounts. Vendor binary installers and the
 CLIs themselves can still create their own files or run first-time setup.
 
