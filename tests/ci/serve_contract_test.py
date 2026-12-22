@@ -45,7 +45,8 @@ with (Path.home() / "calls").open("a") as out:
     print(json.dumps([cli, sys.argv[1:], prompt]), file=out)
 reply = "answer-" + cli
 events = {
-    "claude": [{"type":"result", "subtype":"success", "is_error":False, "result":reply}],
+    "claude": [{"type":"assistant","message":{"content":[],"usage":{"input_tokens":75}}},
+               {"type":"result", "subtype":"success", "is_error":False, "result":reply}],
     "codex": [{"type":"item.completed", "item":{"type":"agent_message", "text":reply}},
               {"type":"turn.completed", "usage":{"input_tokens":11,"output_tokens":2}}],
     "grok": [{"type":"text", "data":reply}, {"type":"end", "stopReason":"end_turn"}],
@@ -175,7 +176,13 @@ class Contract(unittest.TestCase):
                                   "effort": info["efforts"][0],
                                   "conversation_id": name, "history_turns": 1}, provider)
             self.assertEqual(response["history_turns_included"], min(index, 1))
+            sent = json.loads((self.home / "calls").read_text().splitlines()[-1])[2]
+            self.assertEqual(response["rendered_prompt_bytes"], len(sent.encode()))
+            self.assertEqual(response["history_bytes_included"], len(sent.encode()) - len("question " + provider))
+            if provider == "claude":
+                self.assertEqual(response["context_tokens"], 75)
             if provider == "codex":
+                self.assertNotIn("context_tokens", response)
                 self.assertEqual(response["usage"]["input_tokens"], 11)
         self.turn({"prompt": "fixed again"}, "claude")
         calls = [json.loads(row) for row in (self.home / "calls").read_text().splitlines()]

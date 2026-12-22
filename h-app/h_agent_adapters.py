@@ -13,7 +13,23 @@ never copied, because it can hold provider diagnostics.
 import copy
 import json
 
-METADATA = ("model", "vendor_session_id", "usage", "usage_is_incomplete")
+METADATA = ("model", "vendor_session_id", "usage", "usage_is_incomplete", "context_tokens")
+
+
+def _request_input(usage, *, agy=False):
+    """Count disjoint input buckets on one response. Never use a turn total."""
+    if not isinstance(usage, dict):
+        return None
+    fields = ("cache_read_tokens",) if agy else ("cache_read_input_tokens", "cache_creation_input_tokens")
+    values = [usage.get("input_tokens"), *(usage.get(key, 0) for key in fields)]
+    if any(type(n) is not int or n < 0 for n in values):
+        return None
+    return sum(values) or None
+
+
+def _context(result, count):
+    if count is not None and result["status"] == "completed" and not result.get("usage_is_incomplete"):
+        result["context_tokens"] = count
 
 
 def _text(value):
@@ -55,6 +71,7 @@ class Claude:
         self._session = None
         self._model = None
         self._answer_model = None
+        self._input = None
         self._api_error = None  # (category, HTTP status) of the last API error line
 
     @staticmethod
@@ -69,7 +86,7 @@ class Claude:
             self._finish(event)
             return []
         # Subagent traffic is not this run's conversation.
-        if event.get("parent_tool_use_id") is not None:
+        if event.get("parent_tool_use_id") is not None or event.get("isSidechain"):
             return []
         if kind == "system" and event.get("subtype") == "init":
             self._session = _text(event.get("session_id")) or self._session
@@ -91,7 +108,7 @@ class Claude:
     def _assistant(self, event):
         # An API failure arrives as a synthetic message holding provider
         # text. Only its category and HTTP status are kept, for the result.
-        if event.get("is_api_error_message") or event.get("error"):
+        if event.get("is_api_error_message") or event.get("isApiErrorMessage") or event.get("error"):
             if event.get("is_api_error_message") is True:
                 status = event.get("api_error_status")
                 self._api_error = (event.get("error"), status if type(status) is int else None)
@@ -100,6 +117,8 @@ class Claude:
         blocks = message.get("content") if isinstance(message, dict) else None
         if not isinstance(blocks, list):
             return []
+        if message.get("model") != "<synthetic>":
+            self._input = _request_input(message.get("usage"))
         out = []
         for block in blocks:
             if not isinstance(block, dict):
@@ -166,6 +185,7 @@ class Claude:
         if self._model:
             result["model"] = self._model
         _usage(event, result)
+        _context(result, self._input)
         self.result = result
 
 
@@ -292,6 +312,7 @@ class Grok:
         self.result = None
         self._segment = ""     # response text in progress
         self._candidate = ""   # last closed response not followed by a tool
+        self._input = None
         self._tools = {}       # call_id -> [name or None, completed]
 
     @staticmethod
@@ -306,11 +327,15 @@ class Grok:
                 self._enrich(event)
             return []
         if kind == "text" and _text(event.get("data")):
+            self._input = None
             self._segment += event["data"]
             return [{"type": "assistant.delta", "text": event["data"]}]
-        if kind == "usage" and self._segment:
-            self._candidate, self._segment = self._segment, ""
+        if kind == "usage":
+            self._input = _request_input(event.get("usage"))
+            if self._segment:
+                self._candidate, self._segment = self._segment, ""
         elif kind in ("tool_call", "tool_call_update"):
+            self._input = None
             return self._tool(kind, event)
         elif kind == "end":
             return self._end(event)
@@ -385,6 +410,7 @@ class Grok:
             if _text(name):
                 self.result["model"] = name
         _usage(event, self.result)
+        _context(self.result, self._input)
 
 
 class Agy:
@@ -399,6 +425,7 @@ class Agy:
         self._session = None
         self._model = None
         self._started = set()
+        self._input = None
         self._done = set()
 
     @staticmethod
@@ -425,10 +452,12 @@ class Agy:
     def _step(self, step):
         self._session = _text(step.get("conversation_id")) or self._session
         if step.get("step_type") == "agent_response":
+            self._input = _request_input(step.get("usage"), agy=True)
             text = _text(step.get("text_delta"))
             return [{"type": "assistant.delta", "text": text}] if text else []
         if step.get("step_type") != "tool":
             return []
+        self._input = None
         info = step.get("tool_info") if isinstance(step.get("tool_info"), dict) else {}
         name = _text(step.get("tool_name")) or _text(info.get("name"))
         if not name:
@@ -470,6 +499,7 @@ class Agy:
         if model:
             result["model"] = model
         _usage(payload, result)
+        _context(result, self._input)
         self.result = result
 
 

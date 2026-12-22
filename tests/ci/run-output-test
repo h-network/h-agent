@@ -79,6 +79,7 @@ EOF
 for cli in claude agy codex grok; do
     out=$(FAKE_STREAM="$tmp/$cli.jsonl" "$root/h-agent" run "$cli" --json -- '-p literal')
     check "$out" "r['status'] == 'completed' and r['response'] == 'Hello' and r['provider'] == '$cli'"
+    check "$out" "r['history_bytes_included'] == 0 and r['rendered_prompt_bytes'] == len('-p literal')"
     check "$out" "len(r['run_id']) == 32 and type(r['duration_ms']) is int and 'error' not in r"
     check "$out" "'sequence' not in r and 'type' not in r and None not in r.values()"
     case "$cli" in
@@ -190,6 +191,7 @@ out=$(FAKE_STREAM="$tmp/claude.jsonl" "$root/h-agent" run claude --input-format 
 EOF
 )
 check "$(tail -n 1 <<<"$out")" "r['type'] == 'run.completed' and r['history_turns_included'] == 1"
+check "$(tail -n 1 <<<"$out")" "r['rendered_prompt_bytes'] == $(wc -c <"$tmp/out/stdin") and r['history_bytes_included'] == r['rendered_prompt_bytes'] - 8"
 printf 'Prior conversation (quoted history)\n[user] old\n[assistant] answer\n\nCurrent user message\none\n\ntwo' |
     cmp - "$tmp/out/stdin" || fail 'paired messages lost order or history'
 

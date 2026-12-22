@@ -243,7 +243,8 @@ class Runner:
         terminal = {"status": result["status"],
                     "duration_ms": int(1000 * (time.monotonic() - self.started))}
         terminal.update((k, v) for k, v in result.items() if k != "status" and v is not None)
-        for name in ("history_turns_included", "history_truncated"):
+        for name in ("history_turns_included", "history_truncated", "history_bytes_included",
+                     "rendered_prompt_bytes"):
             value = getattr(ctx, name, None)
             if value is not None:
                 terminal[name] = value

@@ -88,7 +88,7 @@ def _render(pairs, prompt, turns, budget, age):
                 break
         blocks.append(block)
     prefix = header + "".join(reversed(blocks)) + current if blocks else ""
-    return prefix + prompt, len(blocks)
+    return prefix + prompt, len(blocks), len(prefix.encode("utf-8"))
 
 
 def _validate_name(name):
@@ -344,7 +344,9 @@ def _limit(value, units, label):
 
 class Context:
     def __init__(self, original, pairs, limits, directory=None, path=None, ids=None):
-        self.prompt, self.history_turns_included = _render(pairs, original, *limits)
+        self.prompt, self.history_turns_included, self.history_bytes_included = _render(
+            pairs, original, *limits)
+        self.rendered_prompt_bytes = self.history_bytes_included + len(original.encode("utf-8"))
         total = len(pairs) if ids is None else len(ids)
         self.history_truncated = self.history_turns_included < total
         self._original = original
