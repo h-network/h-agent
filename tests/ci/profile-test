@@ -134,6 +134,28 @@ for invalid in '{' '{} {}' '{"unknown":1}' '{"memory":0}' '{"auto_compact":0}' \
     expect_status 2 hap_resolve_launch_profile
 done
 
+# Management reports only launch profile names and validity, without CLI startup.
+echo '{"model":"private","model":"duplicate"}' >"$profiles/work.json"
+ln -s "$profiles/default.json" "$profiles/linked.json"
+mkfifo "$profiles/fifo.json"
+test "$("$root/h-agent" profile list)" = $'default\nfifo\nlinked\nwork'
+"$root/h-agent" profile list --json | jq -e '. == ["default","fifo","linked","work"]' >/dev/null
+test "$("$root/h-agent" profile check default)" = 'default OK'
+expect_status 2 "$root/h-agent" profile check --json
+jq -e 'map(select(.valid == false).name) == ["fifo","linked","work"]' "$tmp/out" >/dev/null
+if grep -Fq private "$tmp/out"; then exit 1; fi
+expect_status 2 "$root/h-agent" profile check missing
+expect_status 2 "$root/h-agent" profile check ../escape
+expect_status 2 "$root/h-agent" profile --resolve default
+expect_status 2 "$root/h-agent" --profile ''
+expect_status 2 "$root/h-agent" --profile=../work run hi
+XDG_CONFIG_HOME="$tmp/empty" "$root/h-agent" profile list --json | jq -e '. == []' >/dev/null
+XDG_CONFIG_HOME="$tmp/empty" "$root/h-agent" profile check default >/dev/null
+test ! -e "$tmp/empty"
+rm "$profiles/linked.json" "$profiles/fifo.json"
+echo '{}' >"$profiles/work.json"
+"$root/h-agent" profile check --json | jq -e 'length == 2 and all(.valid)' >/dev/null
+
 # A probe saves only verified provider fields and never replaces by pipe.
 AGENT_PROVIDER_TOKEN=fixture hap_save_provider_profile lab https://lab org/model 128000 2>"$tmp/out"
 saved=$profiles/lab.json

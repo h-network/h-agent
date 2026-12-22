@@ -316,6 +316,10 @@ assert_has "$output" 'AGYAC='
 profiles="$HOME/.config/h-agent/profiles"
 (umask 077 && mkdir -p "$profiles")
 echo '{"context_window":1048576,"model":"lab-model","effort":"low"}' >"$profiles/lab.json"
+assert_has "$(AGENT_LAUNCH_PROFILE=missing "$root/h-agent" --profile lab claude)" 'ARG=lab-model'
+assert_has "$("$root/h-agent" --profile=lab run grok hi)" 'ARG=lab-model'
+assert_has "$("$root/h-agent" --profile lab fork codex)" 'ARG=lab-model'
+assert_has "$("$root/h-agent" codex --profile vendor)" 'ARG=vendor'
 output=$(AGENT_LAUNCH_PROFILE=lab "$root/h-agent" grok)
 for arg in --no-memory --no-subagents --disable-web-search lab-model low; do assert_has "$output" "ARG=$arg"; done
 assert_has "$output" 'GROKPCT=57'

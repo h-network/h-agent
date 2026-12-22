@@ -50,6 +50,8 @@ directory. Set these variables for one command or export them in the shell.
 
 - `AGENT_CLI` selects the default CLI (`claude`).
 - `AGENT_LAUNCH_PROFILE` selects a [launch profile](profiles.md#launch-profiles).
+  Use `h-agent profile list`, `h-agent profile check` and `h-agent --profile NAME run claude "Hello"`
+  to inspect, validate and select one for a single invocation.
 - `AGENT_ACCOUNT` selects a [vendor account](profiles.md#vendor-accounts) for the launch.
 - `AGENT_SKIP_PERMISSIONS`: `1` to add unattended-mode flags (default), `0` not to
 - `AGENT_CLAUDE_TOOLS`: space-separated Claude tool list; empty means unrestricted

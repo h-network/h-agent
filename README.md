@@ -35,7 +35,7 @@ Both commands use `--session ospf`. h-agent saves successful exchanges locally a
 
 ## Install
 
-Install **develop** in a trusted working directory with Bash 4+, curl and Python 3.8+. Use Python 3.10+ for Telegram and jq for profiles, provider probes and MCP.
+Install **develop** in a trusted working directory with Bash 4+, curl and Python 3.8+. Use Python 3.10+ for Telegram and jq for provider probes and MCP.
 
 ```bash
 installer=$(curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/develop/install.sh) &&

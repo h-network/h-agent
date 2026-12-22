@@ -21,6 +21,7 @@ import subprocess
 import sys
 
 from h_agent_account import account_dir, account_names
+from h_agent_profile import PROFILE_DETAIL, PROFILE_RE, URL_RE, profile_names, read_profile
 
 HERE = Path(__file__).resolve().parent
 LAUNCHER = str(HERE / "h-agent")
@@ -38,12 +39,7 @@ STATUS_TIMEOUT = 20
 MAX_LOG_LIMIT = 200
 MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}")
 ACCOUNT_RE = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,254}")
-PROFILE_RE = re.compile(r"[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,199}")
 MCP_NAME_RE = re.compile(r"[a-zA-Z0-9_-]{1,64}")
-URL_RE = re.compile(r"https?://([a-zA-Z0-9_][a-zA-Z0-9._-]*|\[[a-fA-F0-9:]*:[a-fA-F0-9:]+\])"
-                    r"(:([0-9]{1,5}))?(/[a-zA-Z0-9._~%/-]*)?")
-PROFILE_BOOLS = ("skip_permissions", "memory", "subagents", "web_search", "cloud_mcp")
-PROFILE_DETAIL = ("model", "effort", "auto_compact", "context_window") + PROFILE_BOOLS
 SELECTORS = ("provider", "model", "effort", "account", "profile")
 # Match the launcher's account_var and account_conflicts. Only the selected
 # provider's nonempty overrides matter. Default logins can use hosted keys.
@@ -108,71 +104,25 @@ def installed(cli, env):
     return shutil.which(cli, path=env.get("PATH", "")) is not None
 
 
-# Launch profiles, read with the launcher's rules (h-agent-launch-profile.sh).
-
-def _profile_dir(env):
-    return _config(env) / "h-agent" / "profiles"
-
-
-def _valid_profile(data):
-    if not isinstance(data, dict):
-        return False
-    for key, value in data.items():
-        if key in ("provider_url", "model", "effort"):
-            ok = isinstance(value, str) and not re.search(r"[\x00-\x1f\x7f]", value)
-            ok = ok and (key != "provider_url" or bool(value))
-        elif key in ("auto_compact", "context_window"):
-            ok = (type(value) in (int, float) and 0 < value <= 999999999 and value == int(value))
-        elif key in PROFILE_BOOLS:
-            ok = type(value) is bool
-        else:
-            ok = False
-        if not ok:
-            return False
-    url = data.get("provider_url")
-    if url is not None:
-        model = data.get("model", "")
-        match = URL_RE.fullmatch(url)
-        if (not match or not model or model.startswith("-")
-                or re.search(r'[\s\x00-\x1f\x7f"\\]', model)
-                or (match.group(3) and not 0 < int(match.group(3)) <= 65535)):
-            return False
-    return True
-
-
 def load_profile(name, env):
-    """The parsed profile, or None for an absent default profile."""
-    if not PROFILE_RE.fullmatch(name) or ".." in name:
-        raise RequestError(422, "invalid_profile")
-    path = _profile_dir(env) / f"{name}.json"
     try:
-        data = json.loads(read_regular(path))
+        return read_profile(name, env)
     except FileNotFoundError:
-        if name == "default":
-            return None
         raise RequestError(404, "profile_not_found") from None
-    except (OSError, ValueError, RecursionError):
+    except (OSError, ValueError):
         raise RequestError(422, "invalid_profile") from None
-    if not _valid_profile(data):
-        raise RequestError(422, "invalid_profile")
-    return data
 
 
 def list_profiles(env):
-    out = []
     try:
-        names = sorted(p.name[:-5] for p in _profile_dir(env).iterdir() if p.name.endswith(".json"))
+        names = profile_names(env)
     except OSError:
-        return out
+        return
     for name in names:
-        if not PROFILE_RE.fullmatch(name) or ".." in name:
-            continue
         try:
-            data = load_profile(name, env)
+            yield name, load_profile(name, env) or {}
         except RequestError:
             continue
-        out.append((name, data or {}))
-    return out
 
 
 def _local(env, profile):
