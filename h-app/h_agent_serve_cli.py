@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """h-agent serve: start the API for one session, optionally with a
-Telegram client, and stop both together.
+Telegram or web client, and stop both together.
 
 The launcher execs this file as
     python3 -I h_agent_serve_cli.py serve [options] SESSION
@@ -13,6 +13,7 @@ import ipaddress
 import os
 import re
 import secrets
+import selectors
 import shlex
 import shutil
 import signal
@@ -28,43 +29,50 @@ from pathlib import Path
 # beside the launcher.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from h_agent_client import load_client, telegram_api_base, validate_name
+from h_agent_client import load_client, telegram_api_base, validate_name, validate_session
 
 DEFAULT_PORTS = range(8765, 8800)
 LOOPBACK = "127.0.0.1"
 USAGE = ("usage: h-agent serve [--bind IPv4] [--port N] [--tls-cert FILE --tls-key FILE]\n"
-         "                     [--client telegram[:NAME] [--voice|--voice=edge]] [--manage GROUPS] SESSION\n"
+         "                     [--client telegram[:NAME] [--voice|--voice=edge] | web [--web-bind HOST:PORT]]\n"
+         "                     [--manage GROUPS] SESSION\n"
          "       h-agent serve --requests | --consent ID | --deny ID\n\n"
          "Default: first free port in 8765-8799 on 127.0.0.1. --port N is fixed,\n"
          "or use --port 0 for an OS-assigned port. --bind 0.0.0.0 listens on all\n"
          "IPv4 interfaces. Outside loopback supply both TLS files and a bearer from\n"
          "'h-agent setup serve SESSION' or H_AGENT_SERVE_TOKEN. Use PEM files.\n"
          "Managed clients get a separate temporary credential on loopback.\n\n"
+         "Use --client web for a local browser (127.0.0.1:8787 by default).\n"
+         "--web-bind takes 127.0.0.1:PORT or [::1]:PORT. Open the private link\n"
+         "from the announced file within two minutes.\n\n"
          "Use 'h-agent setup telegram [NAME]' to pair a bot. An explicit name always\n"
          "uses that saved bot. Plain telegram uses the environment pair or the saved default.\n"
          "Use 'h-agent setup voice' for offline Bryce (--voice).\n"
          "Use 'h-agent setup voice edge' for Ryan (--voice=edge or --voice edge SESSION).\n"
          "Microsoft receives spoken text with Ryan. '--voice edge' alone uses Bryce for session edge.\n")
 CLIENT_MODULE = "h_ui.surfaces.telegram"
+WEB_MODULE = "h_ui.surfaces.web"
 UI_REVISION = "3761eaac6b4bff3ec52c41fb58a79c1b558d1a6a"
+WEB_REVISION = "9eb5e64df854764c34691558f9c925373de3bfee"
 # The client runs isolated (-I) from an explicit checkout, the pinned
 # installation or site-packages, never through cwd or PYTHONPATH.
 CLIENT_BOOT = (
     "import importlib.util, runpy, sys\n"
-    "root, mode, helpers = sys.argv[1:4]\n"
+    "root, mode, helpers, name = sys.argv[1:5]\n"
     "del sys.argv[1:]\n"
     "if root: sys.path.insert(0, root)\n"
-    "name = %r + ('.voice' if mode == 'check-voice' else '')\n"
+    "if mode == 'check-voice': name += '.voice'\n"
     "if mode != 'run':\n"
     "    sys.exit(0 if importlib.util.find_spec(name) else 1)\n"
     # An operator-supplied standalone client may expose only its own entry point.
-    "if importlib.util.find_spec(name + '.surface') and importlib.util.find_spec('h_ui.core'):\n"
+    "if name == 'h_ui.surfaces.telegram' and importlib.util.find_spec(name + '.surface') and importlib.util.find_spec('h_ui.core'):\n"
     "    sys.path.insert(0, helpers)\n"
     "    from h_agent_telegram import main\n"
     "    sys.exit(main())\n"
-    "runpy.run_module(%r, run_name='__main__', alter_sys=True)\n" % (CLIENT_MODULE, CLIENT_MODULE))
+    "runpy.run_module(name, run_name='__main__', alter_sys=True)\n")
 # Secrets for the API and the client never reach the CLI the service runs.
-WITHHELD = ("H_AGENT_SERVE_TOKEN", "BACKEND_URL", "BACKEND_TOKEN", "TELEGRAM_BOT_TOKEN",
+WITHHELD = ("H_AGENT_SERVE_TOKEN", "BACKEND_URL", "BACKEND_TOKEN", "H_UI_WEB_BIND",
+            "H_UI_WEB_LAUNCH_TOKEN", "TELEGRAM_BOT_TOKEN",
             "TELEGRAM_ALLOWED_CHAT_IDS", "TELEGRAM_API_BASE", "TELEGRAM_VOICE_HELPER", "TELEGRAM_VOICE_DIR")
 GROUPS = ("read", "log", "accounts", "probe", "mcp", "host")
 # Host settings serve reads from the caller; all other H_AGENT_SERVE_* are its own.
@@ -77,7 +85,7 @@ class Usage(Exception):
 
 
 def parse(argv):
-    bind = port = client = None
+    bind = port = client = web_bind = None
     manage, names = [], []
     voice = None
     tls = {}
@@ -88,7 +96,7 @@ def parse(argv):
         if arg in ("-h", "--help"):
             raise SystemExit(sys.stdout.write(USAGE) and 0)
         name, eq, value = arg.partition("=")
-        if name in ("--bind", "--port", "--client", "--manage", "--tls-cert", "--tls-key"):
+        if name in ("--bind", "--port", "--client", "--web-bind", "--manage", "--tls-cert", "--tls-key"):
             if not eq:
                 if not args:
                     raise Usage(f"{name} needs a value")
@@ -97,6 +105,11 @@ def parse(argv):
                 if not value or name in tls:
                     raise Usage(f"give one file for {name}")
                 tls[name] = value
+            elif name == "--web-bind":
+                match = re.fullmatch(r"(?:127\.0\.0\.1|\[::1\]):([1-9][0-9]{0,4})", value)
+                if web_bind is not None or not match or int(match[1]) > 65535:
+                    raise Usage("give one --web-bind 127.0.0.1:PORT or [::1]:PORT (1-65535)")
+                web_bind = value
             elif name == "--bind":
                 if bind is not None:
                     raise Usage("give only one --bind")
@@ -120,8 +133,11 @@ def parse(argv):
                 if client is not None:
                     raise Usage("give only one --client")
                 kind, separator, label = value.partition(":")
+                if value in ("web", "webui"):
+                    client = "web"
+                    continue
                 if kind != "telegram":
-                    raise Usage("--client supports only telegram[:NAME]")
+                    raise Usage("--client supports telegram[:NAME] or web")
                 if separator:
                     try:
                         validate_name(label)
@@ -145,9 +161,13 @@ def parse(argv):
         voice = "--voice=edge"
     if len(names) != 1:
         raise Usage("give exactly one SESSION")
-    if voice and not client:
+    if voice and (not client or client == "web"):
         raise Usage("--voice requires --client telegram[:NAME]")
-    return bind or LOOPBACK, port, client, sorted(set(manage)), names[0], voice, tls
+    if web_bind and client != "web":
+        raise Usage("--web-bind requires --client web")
+    if client == "web":
+        web_bind = web_bind or "127.0.0.1:8787"
+    return bind or LOOPBACK, port, client, sorted(set(manage)), names[0], voice, tls, web_bind
 
 
 def load_tls(options, external):
@@ -198,12 +218,14 @@ def configured_token(session, external):
     return token
 
 
-def listen(session, bind, port, token, env, tls_context):
+def listen(session, bind, port, token, env, tls_context, web_bind=None):
     """Keep the sockets we bind. Never probe a port and reopen it later."""
     from h_agent_serve import create_server
 
     candidates = DEFAULT_PORTS if port is None else (port,)
     for candidate in candidates:
+        if port is None and bind in (LOOPBACK, "0.0.0.0") and web_bind == f"{LOOPBACK}:{candidate}":
+            continue
         try:
             return create_server(session, candidate, token, env, bind, tls_context)
         except OSError as exc:
@@ -243,30 +265,66 @@ def client_env(client, token):
     return env
 
 
-def client_command(mode):
+def web_env(session, bind, token):
+    """Keep the browser login, the local backend and the public API independent."""
+    from h_agent_account import private_config_dir
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    try:
+        validate_session(session)
+        with private_config_dir("prepare", "web", session, config=state) as (folder, _):
+            env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG") if k in os.environ}
+            env.update(XDG_STATE_HOME=str(folder), H_UI_WEB_BIND=bind,
+                       H_UI_WEB_LAUNCH_TOKEN=secrets.token_urlsafe(32), BACKEND_TOKEN=token)
+            return env
+    except (ValueError, OSError):
+        raise Usage("check the session name and private web state directory under XDG_STATE_HOME") from None
+
+
+def client_command(mode, module=CLIENT_MODULE):
     root = os.environ.get("H_AGENT_UI_PATH", "")
     if root and not (os.path.isabs(root) and os.path.isdir(root)):
         raise Usage("H_AGENT_UI_PATH must be an absolute path to an h-ui checkout")
     if not root:
-        bundled = Path(__file__).resolve().parents[1] / "lib" / "h-agent" / "h-ui" / UI_REVISION
-        if bundled.is_dir():
-            root = str(bundled)
-    return [sys.executable, "-I", "-B", "-c", CLIENT_BOOT, root, mode, str(Path(__file__).resolve().parent)]
+        bundled = Path(__file__).resolve().parents[1] / "lib" / "h-agent" / "h-ui"
+        for revision in ((WEB_REVISION,) if module == WEB_MODULE else (UI_REVISION, WEB_REVISION)):
+            if (bundled / revision).is_dir():
+                root = str(bundled / revision)
+                break
+    return [sys.executable, "-I", "-B", "-c", CLIENT_BOOT, root, mode,
+            str(Path(__file__).resolve().parent), module]
 
 
-def client_installed(mode="check"):
-    result = subprocess.run(client_command(mode), env={"PATH": os.environ.get("PATH", "")},
+def client_installed(mode="check", module=CLIENT_MODULE):
+    result = subprocess.run(client_command(mode, module), env={"PATH": os.environ.get("PATH", "")},
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return result.returncode == 0
 
 
-def token_file():
-    """A temporary bearer in an owner-only file; only its path is printed."""
-    token = secrets.token_urlsafe(32)
-    fd, path = tempfile.mkstemp(prefix="h-agent-serve-", suffix=".token")
-    with os.fdopen(fd, "w") as out:
-        out.write(token + "\n")
-    return token, path
+def private_file(value, suffix):
+    """Publish only the path and clean up even on a short write."""
+    fd, path = tempfile.mkstemp(prefix="h-agent-serve-", suffix=suffix)
+    try:
+        with os.fdopen(fd, "w") as out:
+            out.write(value + "\n")
+    except BaseException:
+        os.unlink(path)
+        raise
+    return Path(path)
+
+
+def web_ready(process, stopping):
+    """Read only the expected readiness line, with a deadline even on partial output."""
+    remaining = b"READY\n"
+    deadline = time.monotonic() + 15
+    with process.stdout as stream, selectors.DefaultSelector() as selector:
+        selector.register(stream, selectors.EVENT_READ)
+        while remaining and not stopping.is_set() and time.monotonic() < deadline:
+            if selector.select(.1):
+                part = os.read(stream.fileno(), len(remaining))
+                if not part or not remaining.startswith(part):
+                    return False
+                remaining = remaining[len(part):]
+    return not remaining and process.poll() is None and not stopping.is_set()
 
 
 def stop(process):
@@ -379,19 +437,25 @@ def serve(argv):
             print(f"h-agent serve: {exc}", file=sys.stderr)
             return 2
     try:
-        bind, port, client, manage, session, voice, tls = parse(argv)
+        bind, port, client, manage, session, voice, tls, web_bind = parse(argv)
         external = not ipaddress.IPv4Address(bind).is_loopback
         context, fingerprint = load_tls(tls, external)
         client_token = secrets.token_urlsafe(32) if client else None
         # Plain managed launches need no saved credentials or second socket.
         private_only = client and bind == LOOPBACK and not tls and not os.getenv("H_AGENT_SERVE_TOKEN")
         token = client_token if private_only else configured_token(session, external)
-        cenv = client_env(client, client_token) if client else None
+        module = WEB_MODULE if web_bind else CLIENT_MODULE
+        label = "Web UI" if web_bind else "Telegram"
         if client and sys.version_info < (3, 10):
-            raise Usage("--client telegram requires Python 3.10 or later")
-        if client and not client_installed():
-            raise Usage(f"--client telegram needs the h-ui Telegram client ({CLIENT_MODULE}): install it"
+            raise Usage("managed clients require Python 3.10 or later")
+        if client and not web_bind:
+            cenv = client_env(client, client_token)
+        if client and not client_installed(module=module):
+            install = "install with H_AGENT_INSTALL_UI=web" if web_bind else "install it"
+            raise Usage(f"--client {client} needs the h-ui {label} client ({module}): {install}"
                         " or set H_AGENT_UI_PATH to an h-ui checkout")
+        if web_bind:
+            cenv = web_env(session, web_bind, client_token)
         if voice:
             import h_agent_voice
             edge = voice == "--voice=edge"
@@ -416,7 +480,7 @@ def serve(argv):
         except OSError:
             print("h-agent serve: cannot create the host request directory", file=sys.stderr)
             return 1
-    path = None
+    path = link = None
     stopping = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *_: stopping.set())
@@ -426,9 +490,10 @@ def serve(argv):
     try:
         try:
             if not token:
-                token, path = token_file()
+                token = secrets.token_urlsafe(32)
+                path = private_file(token, ".token")
                 print(f"h-agent serve: bearer token in {path} (removed on stop)", file=sys.stderr)
-            server = listen(session, bind, port, token, child_env, context)
+            server = listen(session, bind, port, token, child_env, context, web_bind)
             listeners.append(server)
             if client and not private_only:
                 listeners.append(server.loopback_listener(client_token))
@@ -449,14 +514,27 @@ def serve(argv):
         if client:
             cenv["BACKEND_URL"] = f"http://{LOOPBACK}:{listeners[-1].server_port}"
             try:
-                process = subprocess.Popen(client_command("run"), env=cenv, stdin=subprocess.DEVNULL)
+                process = subprocess.Popen(client_command("run", module), env=cenv, stdin=subprocess.DEVNULL,
+                                           stdout=subprocess.PIPE if web_bind else None)
+                if web_bind:
+                    if not web_ready(process, stopping):
+                        if stopping.is_set():
+                            return 0
+                        print("h-agent serve: web client did not become ready", file=sys.stderr)
+                        return 2 if process.poll() == 2 else 1
+                    expires = time.monotonic() + 120
+                    link = private_file(f"http://{web_bind}/#launch={cenv['H_UI_WEB_LAUNCH_TOKEN']}", ".url")
+                    print(f"h-agent serve: single-use web link in {link} (expires in 120 seconds)", file=sys.stderr)
             except OSError:
-                print("h-agent serve: cannot start the Telegram client", file=sys.stderr)
+                print(f"h-agent serve: cannot start the {label} client", file=sys.stderr)
                 return 1
         # Until a signal, or the client ends on its own.
         while not stopping.wait(0.2):
+            if link and time.monotonic() >= expires:
+                link.unlink(missing_ok=True)
+                link = None
             if process is not None and process.poll() is not None:
-                print(f"h-agent serve: the Telegram client exited ({process.returncode}); stopping",
+                print(f"h-agent serve: the {label} client exited ({process.returncode}); stopping",
                       file=sys.stderr)
                 status = 1
                 break
@@ -467,11 +545,9 @@ def serve(argv):
             listener.shutdown()
         for listener in reversed(listeners):
             listener.server_close()
-        if path:
-            try:
-                os.unlink(path)
-            except FileNotFoundError:
-                pass
+        for secret in (path, link):
+            if secret:
+                secret.unlink(missing_ok=True)
         if hosts:
             # Pending approvals end with the service.
             shutil.rmtree(hosts, ignore_errors=True)

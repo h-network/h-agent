@@ -231,7 +231,7 @@ class Contract(unittest.TestCase):
         self.assertEqual(advertised, documented)
 
         ids = {op["id"] for op in management["host_only"]}
-        self.assertTrue({"setup.provider", "setup.telegram", "setup.voice", "client.telegram",
+        self.assertTrue({"setup.provider", "setup.telegram", "setup.serve", "setup.voice", "client.telegram", "client.web",
                          "host.consent", "install", "native.options", "native.mcp", "mcp.add.custom"} <= ids)
         operations = [op for methods in SPEC["paths"].values() for op in methods.values()]
         self.assertEqual(len({op["operationId"] for op in operations}), len(operations))

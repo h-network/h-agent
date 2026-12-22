@@ -228,6 +228,29 @@ head -c 100 "$ui/source.tar.gz" >"$ui/partial"
 if installer=$ui/test-installer.sh ui_stage H_AGENT_UI_ARCHIVE="$ui/partial" >/dev/null 2>&1; then exit 1; fi
 diff -r "$package" "$where/h_ui"
 
+# Web is opt-in. The package digest also covers all three browser assets.
+web_pin=$(sed -nE 's/^WEB_REVISION = "([a-f0-9]{40})"$/\1/p' h-app/h_agent_serve_cli.py)
+test -n "$web_pin"
+mkdir -p "$package/surfaces/web/static"
+echo pass >"$package/surfaces/web/__init__.py"
+for asset in app.js app.css index.html; do
+    echo "$asset" >"$package/surfaces/web/static/$asset"
+done
+tar -czf "$ui/source.tar.gz" -C "$ui/tree" "h-ui-$pin"
+if ui_stage H_AGENT_INSTALL_UI=web >"$tmp/log" 2>&1; then exit 1; fi
+grep -q 'does not match the pinned revision' "$tmp/log"
+sed -E 's/^    expected = "[a-f0-9]{64}"$/    expected = "d3cf511b146e2a21fd7963ec1f0bb004926a2648ad8d9e47f8ceee554493469a"/' \
+    ./install.sh >"$ui/test-installer.sh"
+installer=$ui/test-installer.sh ui_stage H_AGENT_INSTALL_UI=web >/dev/null
+web_where=$ui/stage/usr/local/lib/h-agent/h-ui/$web_pin
+diff -r "$package" "$web_where/h_ui"
+echo changed >>"$package/surfaces/web/static/app.js"
+tar -czf "$ui/source.tar.gz" -C "$ui/tree" "h-ui-$pin"
+if installer=$ui/test-installer.sh ui_stage H_AGENT_INSTALL_UI=web >"$tmp/log" 2>&1; then exit 1; fi
+grep -q 'does not match the pinned revision' "$tmp/log"
+test "$(cat "$web_where/h_ui/surfaces/web/static/app.js")" = app.js
+test ! -d "$where/h_ui/surfaces/web"
+
 if install_local "$tmp/relative" PREFIX=relative >/dev/null 2>&1; then
     echo 'relative PREFIX was accepted' >&2
     exit 1

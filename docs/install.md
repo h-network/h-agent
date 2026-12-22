@@ -5,7 +5,7 @@
 ## Install
 
 From a trusted working directory, install the `develop` version in `~/.local/bin`.
-Use Bash 4+, curl and Python 3.8+. Telegram needs Python 3.10+ and h-ui.
+Use Bash 4+, curl and Python 3.8+. Telegram and the web UI need Python 3.10+ and h-ui.
 Install jq for provider probes and the MCP registry.
 
 ```bash
@@ -113,7 +113,8 @@ the directory if needed and leaves initial configuration to the CLI.
 
 A normal online `install.sh` run also tries to install
 the pinned h-ui package for Telegram. Set `H_AGENT_INSTALL_UI=1` to require
-it or `H_AGENT_INSTALL_UI=0` to skip it. The default skips h-ui with
+it, `H_AGENT_INSTALL_UI=web` to install the [local web UI](serve.md#local-web-ui)
+and Telegram together, or `H_AGENT_INSTALL_UI=0` to skip it. The default skips h-ui with
 `H_AGENT_INSTALL_CLIS=0`, a `file:` launcher source or `DESTDIR`. For an
 offline h-ui archive, see [Telegram setup](serve.md#telegram-setup).
 

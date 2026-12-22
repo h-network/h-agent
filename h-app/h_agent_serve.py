@@ -139,7 +139,8 @@ class Server(ThreadingHTTPServer):
         self.authorization = _authorization(token)
         self.child_env = child_env.copy()
         for key in ("H_AGENT_SERVE_TOKEN", "BACKEND_URL", "BACKEND_TOKEN", "TELEGRAM_BOT_TOKEN",
-                    "TELEGRAM_ALLOWED_CHAT_IDS", "TELEGRAM_API_BASE", "_H_AGENT_SESSION_SCOPE"):
+                    "TELEGRAM_ALLOWED_CHAT_IDS", "TELEGRAM_API_BASE", "H_UI_WEB_BIND",
+                    "H_UI_WEB_LAUNCH_TOKEN", "_H_AGENT_SESSION_SCOPE"):
             self.child_env.pop(key, None)
         self.sessions = ServedSessions(self.child_env.get("HOME"), session)
         self.changed = threading.Condition()

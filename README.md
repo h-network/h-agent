@@ -35,7 +35,7 @@ Both commands use `--session ospf`. h-agent saves successful exchanges locally a
 
 ## Install
 
-Install **develop** in a trusted working directory with Bash 4+, curl and Python 3.8+. Use Python 3.10+ for Telegram and jq for provider probes and MCP.
+Install **develop** in a trusted working directory with Bash 4+, curl and Python 3.8+. Use Python 3.10+ for Telegram or the web UI and jq for provider probes and MCP.
 
 ```bash
 installer=$(curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/develop/install.sh) &&
@@ -74,6 +74,8 @@ h-agent serve ospf                                  # First free port on 127.0.0
 Use `--port N` to fix the port or `--port 0` for an OS-assigned port. For [remote access or Docker port publishing](docs/serve.md#listening-address-and-port), run `h-agent setup serve ospf` once and supply a TLS certificate and key when starting the API.
 
 For Telegram, stop the API with Ctrl-C, run `h-agent setup telegram work`, then `h-agent serve --client telegram:work ospf`. The paired chat can use the agent’s tools.
+
+For a [local browser](docs/serve.md#local-web-ui), install with `H_AGENT_INSTALL_UI=web` and run `h-agent serve --client web ospf`. Open the single-use link from the private file named at startup.
 
 ## Documentation
 

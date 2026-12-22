@@ -141,14 +141,48 @@ container can reuse 8765 internally with a different published port and
 its own configuration.
 
 Managed clients connect over HTTP on `127.0.0.1` with a fresh random
-bearer for each launch. In the default local client mode, the API is
-private to that client. An HTTPS listener, another bind address or an
+bearer for each launch. The default local client mode uses just that
+credential and ignores any saved API token. An HTTPS listener, another bind address or an
 explicit environment bearer causes the launcher to start a second,
 ephemeral loopback listener for the client. The two listeners reject each
 other's credentials and share conversations, jobs, streams and the busy
 limit. Only the API port needs publishing. The launcher passes the private
 URL and token in the child's environment. Processes running under the
 same OS user can still read that user's files.
+
+## Local web UI
+
+Install the opt-in web package with Python 3.10 or later. These commands
+use the current checkout and leave installed provider CLIs in place.
+
+```sh
+H_AGENT_INSTALL_URL="file://$PWD/h-app/h-agent" H_AGENT_INSTALL_CLIS=0 \
+  H_AGENT_INSTALL_UI=web bash ./install.sh
+export PATH="$HOME/.local/bin:$PATH"
+h-agent serve --client web ospf
+```
+
+The installer checks the Python package and three static browser assets
+from [h-ui at 9eb5e64](https://github.com/h-network/h-ui/tree/9eb5e64df854764c34691558f9c925373de3bfee).
+This package also includes Telegram. To install offline, supply
+`H_AGENT_UI_ARCHIVE` with a tar.gz of that revision. An absolute
+`H_AGENT_UI_PATH` overrides installed packages for either client.
+
+The gateway listens on `127.0.0.1:8787`. To choose another fixed browser
+port, use `--web-bind 127.0.0.1:8788` or `--web-bind '[::1]:8788'`.
+`--client webui` is an alias for `--client web`. Pick one client per launch.
+The gateway stays on loopback even when you enable external HTTPS for
+API consumers. The API's `--bind` and `--port` are independent of this
+browser address. An occupied web port stops startup.
+
+Once the gateway reports ready, h-agent prints the path to a private
+mode-0600 file. Open the **URL inside that file** in a browser on the
+same host. The link can be used once within 120 seconds. It gives the
+browser a session with the gateway. Neither API bearer goes to the
+browser. Keep the link out of logs, screenshots and shared terminals.
+The file is removed after two minutes or when the service stops. Restart
+to get another link. Client state lives in
+`${XDG_STATE_HOME:-~/.local/state}/h-agent/web/SESSION`.
 
 ## Telegram setup
 
@@ -375,6 +409,7 @@ an account on the host.
 | `setup PROVIDER`, `setup telegram [NAME]` | Host only | Save provider credentials or pair each private chat locally. |
 | `setup voice [edge]`, `serve --client telegram[:NAME] [--voice\|--voice=edge]` | Host only | Select the bot and speech engine at startup. `/voice on` and `/voice off` are chat commands. SSE carries text events. |
 | `setup serve SESSION [--rotate]`, TLS certificate and key | Host only | Change the API bearer or certificate and restart the service. |
+| `serve --client web [--web-bind HOST:PORT]` | Host only | Start a loopback browser gateway and issue a one-time link. |
 | Bind address, port, session binding, management groups, cwd, account roots, installation and seeding | Host only | See `management.host_only` for local commands and reasons. |
 
 ### Switch CLI without losing the conversation

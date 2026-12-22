@@ -276,6 +276,8 @@ HOST_ONLY = (
     ("setup.voice", "install a speech engine", "h-agent setup voice [edge]"),
     ("client.telegram", "bot and voice engine are selected at startup",
      "h-agent serve --client telegram[:NAME] [--voice|--voice=edge] SESSION"),
+    ("client.web", "local browser gateway is selected at startup",
+     "h-agent serve --client web [--web-bind HOST:PORT] SESSION"),
     ("host.consent", "local approval for interactive actions", "h-agent serve --requests | --consent ID | --deny ID"),
     ("native.mcp", "vendor mcp commands take arbitrary arguments", "h-agent <cli> mcp ..."),
     ("mcp.add.custom", "commands, URLs and credentials need host approval; use a template",

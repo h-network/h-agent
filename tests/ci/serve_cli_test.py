@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-"""Start h-agent serve through the launcher, with a stub Telegram client."""
+"""Start h-agent serve through the launcher, with stub Telegram and web clients."""
 import errno
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -172,6 +173,99 @@ class Serve(unittest.TestCase):
             for address in (("127.0.0.2", port), ("127.0.0.1", internal)):
                 self.assertRaises(OSError, socket.create_connection, address, 2)
 
+    def web_stub(self, body):
+        pkg = Path(self.env["H_AGENT_UI_PATH"]) / "h_ui/surfaces/web"
+        pkg.mkdir(exist_ok=True)
+        (pkg / "__init__.py").touch()
+        (pkg / "__main__.py").write_text(body)
+
+    def test_web_bind_and_client_validation(self):
+        for args in (("--web-bind=127.0.0.1:8787",), ("--client=web", "--voice"),
+                     ("--client=web:work",), ("--client=web", "--client=telegram"),
+                     ("--client=web", "--web-bind=127.0.0.1:8787", "--web-bind=[::1]:8788")):
+            with self.assertRaises(cli.Usage):
+                cli.parse(["demo", *args])
+        for invalid in ("localhost:8080", "0.0.0.0:8787", "[::]:8787", "127.0.0.1:080",
+                        "127.0.0.1:0", "[::1]:65536", "127.0.0.1:80/"):
+            with self.assertRaises(cli.Usage):
+                cli.parse(["demo", "--client=web", "--web-bind", invalid])
+        self.assertEqual(cli.parse(["demo", "--client=web"])[-1], "127.0.0.1:8787")
+        self.assertEqual(cli.parse(["demo", "--client=webui", "--web-bind", "[::1]:8080"])[-1], "[::1]:8080")
+        result = self.run_serve("demo", "--client=web")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("H_AGENT_INSTALL_UI=web", result.stderr)
+        self.assertNotIn("session demo on", result.stderr)
+
+    def test_web_ready_private_link_and_separate_auth(self):
+        self.web_stub("""import hashlib, json, os, time
+from pathlib import Path
+from urllib.request import Request, urlopen
+env = os.environ
+assert set(env) == {"HOME", "LANG", "PATH", "XDG_STATE_HOME", "H_UI_WEB_BIND",
+                    "H_UI_WEB_LAUNCH_TOKEN", "BACKEND_TOKEN", "BACKEND_URL"}
+assert env["BACKEND_URL"].startswith("http://127.0.0.1:")
+assert env["H_UI_WEB_BIND"] == "127.0.0.1:8765"
+assert len(env["H_UI_WEB_LAUNCH_TOKEN"]) == 43
+assert env["BACKEND_TOKEN"] != env["H_UI_WEB_LAUNCH_TOKEN"]
+with urlopen(Request(env["BACKEND_URL"] + "/api/v1/capabilities",
+                     headers={"Authorization": "Bearer " + env["BACKEND_TOKEN"]}), timeout=5) as r:
+    assert json.load(r)["session"] == "demo"
+home = Path(env["HOME"])
+(home / "web-start").write_text(hashlib.sha256(env["H_UI_WEB_LAUNCH_TOKEN"].encode()).hexdigest())
+while not (home / "allow-ready").exists():
+    time.sleep(.025)
+print("READY", flush=True)
+time.sleep(30)
+""")
+        home = Path(self.home)
+        public = "given-token-0123456789"
+        proc, url, lines = self.start("demo", "--client=web", "--web-bind", "127.0.0.1:8765",
+                                      TELEGRAM_BOT_TOKEN="synthetic", H_AGENT_SERVE_TOKEN=public,
+                                      H_UI_WEB_LAUNCH_TOKEN="forbidden", OPENAI_API_KEY="forbidden")
+        self.assertNotEqual(url, "http://127.0.0.1:8765")
+        for _ in range(150):
+            if (home / "web-start").exists():
+                break
+            time.sleep(.04)
+        self.assertTrue((home / "web-start").exists())
+        self.assertFalse(list(home.glob("*.url")))
+        (home / "allow-ready").touch()
+        for _ in range(150):
+            files = list(home.glob("*.url"))
+            if files and files[0].stat().st_size:
+                break
+            time.sleep(.04)
+        self.assertEqual(len(files), 1)
+        link = files[0]
+        self.assertEqual(stat.S_IMODE(link.stat().st_mode), 0o600)
+        launch = link.read_text().strip()
+        self.assertTrue(launch.startswith("http://127.0.0.1:8765/#launch="))
+        value = launch.split("#launch=")[1]
+        self.assertEqual(hashlib.sha256(value.encode()).hexdigest(), (home / "web-start").read_text())
+        self.assertEqual(self.get(url + "/api/v1/capabilities", value), 401)
+        self.assertEqual(self.get(url + "/api/v1/capabilities", public), 200)
+        state = home / ".local/state/h-agent/web/demo"
+        self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o700)
+        proc.terminate()
+        self.assertEqual(proc.wait(10), 0)
+        logs = "".join(lines) + proc.stdout.read() + proc.stderr.read()
+        self.assertIn(str(link), logs)
+        self.assertFalse(value in logs or public in logs)
+        self.assertFalse(link.exists())
+
+    def test_web_no_link_on_bad_or_incomplete_readiness(self):
+        for body in ("raise SystemExit(1)", "print('NOT READY')", "print('READY', end='')"):
+            self.web_stub(body)
+            result = self.run_serve("demo", "--client=web", "--port=0")
+            self.assertEqual(result.returncode, 1)
+            self.assertNotIn("web link", result.stderr)
+            self.assertFalse(list(Path(self.home).glob("*.url")))
+        self.web_stub("import time; print('RE', end='', flush=True); time.sleep(60)")
+        proc, _, _ = self.start("demo", "--client=web", "--port=0")
+        proc.terminate()
+        self.assertEqual(proc.wait(8), 0)
+        self.assertFalse(list(Path(self.home).glob("*.url")))
+
     def test_voice_is_explicit_and_needs_both_local_components(self):
         self.assertEqual(self.run_serve("demo", "--voice").returncode, 2)
         creds = dict(TELEGRAM_BOT_TOKEN="synthetic-bot", TELEGRAM_ALLOWED_CHAT_IDS="42")
@@ -288,7 +382,7 @@ class Serve(unittest.TestCase):
         (fake / "claude").write_text("""#!/bin/sh
 cat >/dev/null
 for k in H_AGENT_SERVE_TOKEN BACKEND_URL BACKEND_TOKEN TELEGRAM_BOT_TOKEN TELEGRAM_ALLOWED_CHAT_IDS \\
-    TELEGRAM_API_BASE TELEGRAM_VOICE_HELPER TELEGRAM_VOICE_DIR AGENT_NAME; do eval "v=\\${$k+set}"; echo "$k=$v"; done >"$HOME/run-env"
+    TELEGRAM_API_BASE TELEGRAM_VOICE_HELPER TELEGRAM_VOICE_DIR H_UI_WEB_BIND H_UI_WEB_LAUNCH_TOKEN AGENT_NAME; do eval "v=\\${$k+set}"; echo "$k=$v"; done >"$HOME/run-env"
 pwd >>"$HOME/run-env"
 echo '{"type":"result","subtype":"success","is_error":false,"result":"synthetic answer"}'
 """)
@@ -298,6 +392,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"synthetic 
                                   AGENT_MCP="0", AGENT_CAPTURE="0", AGENT_NAME="caller",
                                   H_AGENT_SERVE_TOKEN=token, BACKEND_URL="http://127.0.0.1:1",
                                   BACKEND_TOKEN="synthetic", TELEGRAM_BOT_TOKEN="synthetic",
+                                  H_UI_WEB_LAUNCH_TOKEN="synthetic", H_UI_WEB_BIND="127.0.0.1:9001",
                                   TELEGRAM_VOICE_HELPER="synthetic", TELEGRAM_VOICE_DIR="synthetic",
                                   TELEGRAM_ALLOWED_CHAT_IDS="42", TELEGRAM_API_BASE="http://127.0.0.1:2")
         request = urllib.request.Request(url + "/api/v1/runs", json.dumps({"prompt": "hi"}).encode(),
