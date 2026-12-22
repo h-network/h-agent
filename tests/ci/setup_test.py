@@ -361,5 +361,58 @@ sys.exit(int(env.get("TEST_EXIT",0)))
         self.assertFalse(self.accounts.exists())
 
 
+class SetupServe(unittest.TestCase):
+    """h-agent setup serve SESSION [--rotate], no terminal needed."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.env = {"HOME": tmp.name, "PATH": os.environ["PATH"], "LANG": "C.UTF-8", "TMPDIR": tmp.name}
+        self.path = self.home / ".config/h-agent/serve/demo.token"
+
+    def run_setup(self, *args, status=0):
+        p = subprocess.run([LAUNCHER, "setup", "serve", *args], env=self.env, cwd=self.home,
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+        self.assertEqual(p.returncode, status, p.stdout + p.stderr)
+        if self.path.exists() and not self.path.is_symlink() and self.path.is_file():
+            body = self.path.read_text(errors="replace").strip()
+            if body:
+                self.assertNotIn(body, p.stdout + p.stderr)
+        return p.stdout + p.stderr
+
+    def test_create_keep_rotate_without_printing_the_token(self):
+        out = self.run_setup("demo")
+        self.assertIn(f"Saved token for demo at {self.path}", out)
+        first = self.path.read_text()
+        self.assertRegex(first, r"^[A-Za-z0-9_-]{43}\n$")
+        self.assertIn("Kept existing token at", self.run_setup("demo"))
+        self.assertEqual(self.path.read_text(), first)
+        out = self.run_setup("--rotate", "demo")
+        self.assertIn("Rotated token at", out)
+        self.assertIn("Restart 'h-agent serve demo'", out)
+        self.assertNotEqual(self.path.read_text(), first)
+        self.assertIn("Rotated token at", self.run_setup("demo", "--rotate"))
+        self.assertIn(str(self.home / ".config/h-agent/serve/-x.token"), self.run_setup("--", "-x"))
+        self.assertIn("usage: h-agent setup", self.run_setup("--help"))
+
+    def test_usage_errors_and_unsafe_files(self):
+        for args in ((), ("a", "b"), ("--bogus", "demo"), ("--rotate", "--rotate", "demo"), ("-x",),
+                     ("../x",), ("a" * 201,), ("a/b",)):
+            self.run_setup(*args, status=2)
+        self.assertFalse((self.home / ".config").exists())
+        self.run_setup("demo")
+        self.path.write_text("not a token\n")
+        self.assertIn("--rotate", self.run_setup("demo", status=1))
+        self.assertEqual(self.path.read_text(), "not a token\n")
+        self.run_setup("--rotate", "demo")
+        outside = self.home / "outside"
+        outside.write_text("z" * 43 + "\n")
+        self.path.unlink()
+        self.path.symlink_to(outside)
+        self.assertIn("Check ownership and permissions", self.run_setup("--rotate", "demo", status=1))
+        self.assertEqual(outside.read_text(), "z" * 43 + "\n")
+
+
 if __name__ == "__main__":
     unittest.main()
