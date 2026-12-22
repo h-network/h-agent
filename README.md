@@ -31,7 +31,7 @@ Both commands use `--session ospf`. h-agent saves successful exchanges locally a
 - **Choose a login or a local model.** Keep separate work and personal accounts, or probe a local endpoint and save it as a launch profile.
 - **Automate the same workflow.** Ask for plain text, one JSON result or a stream of progress and tool events.
 - **Bring your tools.** Register a local MCP command or an HTTPS server once for Claude, Codex and Grok.
-- **Connect other clients.** Stream replies over a local REST API with server-sent events, or pair a Telegram bot.
+- **Connect other clients.** Stream replies over REST with server-sent events, or pair a Telegram bot. The API listens on loopback by default.
 
 ## Install
 
@@ -68,8 +68,10 @@ h-agent session info codex --json                    # Inspect the current works
 h-agent profile list                               # Show saved launch profiles
 h-agent profile check                              # Validate them without calling a provider
 h-agent probeProvider http://127.0.0.1:8000          # Test a local model server
-h-agent serve --port 8765 ospf                      # Start the API on loopback
+h-agent serve ospf                                  # First free port on 127.0.0.1, starting at 8765
 ```
+
+Use `--port N` to fix the port or `--port 0` for an OS-assigned port. See [host and container networking](docs/serve.md#listening-address-and-port) before using `--bind` to allow external access.
 
 For Telegram, stop the API with Ctrl-C, run `h-agent setup telegram work`, then `h-agent serve --client telegram:work ospf`. The paired chat can use the agent’s tools.
 

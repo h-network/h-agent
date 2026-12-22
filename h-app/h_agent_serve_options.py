@@ -280,7 +280,7 @@ HOST_ONLY = (
     ("mcp.add.custom", "commands, URLs and credentials need host approval; use a template",
      "h-agent mcp add NAME ..."),
     ("native.options", "per-run native flags are not relayed", "h-agent run <cli> [native options] ..."),
-    ("startup", "port, session, client, cwd, credentials, endpoint and launcher settings",
+    ("startup", "bind address, port, session, client, cwd, credentials, endpoint and launcher settings",
      "h-agent serve ... with the environment set on the host"),
     ("install", "installer and configuration seeding", "install.sh"),
 )

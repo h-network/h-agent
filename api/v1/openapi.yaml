@@ -1,14 +1,17 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "h-agent loopback API",
+    "title": "h-agent REST and streaming API",
     "version": "1.1.0",
     "description": "One server per agent. One active job across all conversations. Never automatically resubmit an uncertain POST. See docs/serve.md."
   },
   "servers": [
     {
-      "url": "http://127.0.0.1:{port}",
-      "variables": {"port":{"default":"8765","description":"Use the port printed at startup."}}
+      "url": "http://{host}:{port}",
+      "variables": {
+        "host":{"default":"127.0.0.1","description":"Use the reachable host address for an explicit --bind or a published container port."},
+        "port":{"default":"8765","description":"Use the printed port (first free in 8765-8799 by default) or the published host port."}
+      }
     }
   ],
   "security": [{"bearer":[]}],

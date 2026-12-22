@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-"""h-agent serve: start the loopback API for one session, optionally with a
+"""h-agent serve: start the API for one session, optionally with a
 Telegram client, and stop both together.
 
 The launcher execs this file as
-    python3 -I h_agent_serve_cli.py serve [--port N] [--client telegram[:NAME] [--voice|--voice=edge]] [--manage GROUPS] SESSION
+    python3 -I h_agent_serve_cli.py serve [--bind IPv4] [--port N] [--client telegram[:NAME] [--voice|--voice=edge]] [--manage GROUPS] SESSION
     python3 -I h_agent_serve_cli.py serve --requests | --consent ID | --deny ID
 """
 
+import errno
+import ipaddress
 import os
 import re
 import secrets
@@ -26,8 +28,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from h_agent_client import load_client, telegram_api_base, validate_name
 
-USAGE = ("usage: h-agent serve [--port N] [--client telegram[:NAME] [--voice|--voice=edge]] [--manage GROUPS] SESSION\n"
+DEFAULT_PORTS = range(8765, 8800)
+LOOPBACK = "127.0.0.1"
+USAGE = ("usage: h-agent serve [--bind IPv4] [--port N] [--client telegram[:NAME] [--voice|--voice=edge]] [--manage GROUPS] SESSION\n"
          "       h-agent serve --requests | --consent ID | --deny ID\n\n"
+         "Default: first free port in 8765-8799 on 127.0.0.1. --port N is fixed,\n"
+         "or use --port 0 for an OS-assigned port. --bind 0.0.0.0 listens on all\n"
+         "IPv4 interfaces. HTTP has no TLS. Protect access to the agent.\n\n"
+         "With Telegram the selected port must also be free on 127.0.0.1.\n"
          "Use 'h-agent setup telegram [NAME]' to pair a bot. An explicit name always\n"
          "uses that saved bot. Plain telegram uses the environment pair or the saved default.\n"
          "Use 'h-agent setup voice' for offline Bryce (--voice).\n"
@@ -65,7 +73,8 @@ class Usage(Exception):
 
 
 def parse(argv):
-    port, client, manage, names = 0, None, [], []
+    bind = port = client = None
+    manage, names = [], []
     voice = None
     edge_index = None
     args = list(argv)
@@ -74,12 +83,23 @@ def parse(argv):
         if arg in ("-h", "--help"):
             raise SystemExit(sys.stdout.write(USAGE) and 0)
         name, eq, value = arg.partition("=")
-        if name in ("--port", "--client", "--manage"):
+        if name in ("--bind", "--port", "--client", "--manage"):
             if not eq:
                 if not args:
                     raise Usage(f"{name} needs a value")
                 value = args.pop(0)
-            if name == "--port":
+            if name == "--bind":
+                if bind is not None:
+                    raise Usage("give only one --bind")
+                try:
+                    address = ipaddress.IPv4Address(value)
+                except ValueError:
+                    raise Usage("--bind needs an IPv4 address") from None
+                # Some systems treat the limited broadcast address as a wildcard.
+                if str(address) != value or address.is_multicast or address.is_reserved:
+                    raise Usage("--bind needs a unicast IPv4 address or 0.0.0.0")
+                bind = value
+            elif name == "--port":
                 if not re.fullmatch(r"[0-9]{1,5}", value) or int(value) > 65535:
                     raise Usage("--port must be 0 to 65535")
                 port = int(value)
@@ -118,7 +138,34 @@ def parse(argv):
         raise Usage("give exactly one SESSION")
     if voice and not client:
         raise Usage("--voice requires --client telegram[:NAME]")
-    return port, client, sorted(set(manage)), names[0], voice
+    return bind or LOOPBACK, port, client, sorted(set(manage)), names[0], voice
+
+
+def listen(session, bind, port, token, env, client):
+    """Keep the sockets we bind. Never probe a port and reopen it later."""
+    from h_agent_serve import create_server
+
+    candidates = DEFAULT_PORTS if port is None else (port,)
+    needs_loopback = client and bind not in (LOOPBACK, "0.0.0.0")
+    for candidate in candidates:
+        listeners = []
+        endpoint = f"{bind}:{candidate}"
+        try:
+            server = create_server(session, candidate, token, env, bind)
+            listeners.append(server)
+            # h-ui requires 127.0.0.1. Reserve both addresses before startup.
+            if needs_loopback:
+                endpoint = f"{LOOPBACK}:{server.server_port} for Telegram"
+                listeners.append(server.loopback_listener())
+            return listeners
+        except OSError as exc:
+            for listener in listeners:
+                listener.server_close()
+            if port is None and exc.errno == errno.EADDRINUSE:
+                continue
+            raise OSError(f"cannot listen on {endpoint} ({exc.strerror or exc})") from exc
+    addresses = f"{bind} and {LOOPBACK}" if needs_loopback else bind
+    raise OSError(f"no free port on {addresses} in 8765-8799. Use --port N or --port 0")
 
 
 def client_env(client, token):
@@ -287,7 +334,7 @@ def serve(argv):
             print(f"h-agent serve: {exc}", file=sys.stderr)
             return 2
     try:
-        port, client, manage, session, voice = parse(argv)
+        bind, port, client, manage, session, voice = parse(argv)
         token = os.environ.get("H_AGENT_SERVE_TOKEN", "")
         if token and (len(token) < 16 or re.search(r"[\s\x00-\x1f\x7f]", token)):
             raise Usage("H_AGENT_SERVE_TOKEN must be at least 16 visible characters")
@@ -313,8 +360,6 @@ def serve(argv):
     except Usage as exc:
         print(f"h-agent serve: {exc}", file=sys.stderr)
         return 2
-    from h_agent_serve import create_server
-
     child_env = service_env(session, manage)
     hosts = None
     if "host" in manage:
@@ -330,22 +375,31 @@ def serve(argv):
     stopping = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *_: stopping.set())
-    server = process = None
+    listeners, running = [], []
+    process = None
     status = 0
     try:
         try:
-            server = create_server(session, port, token, child_env)
+            listeners = listen(session, bind, port, token, child_env, client)
         except ValueError as exc:
             print(f"h-agent serve: {exc}", file=sys.stderr)
             return 2
         except OSError as exc:
-            print(f"h-agent serve: cannot listen on 127.0.0.1:{port} ({exc.strerror or exc})", file=sys.stderr)
+            print(f"h-agent serve: {exc}", file=sys.stderr)
             return 1
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        url = f"http://127.0.0.1:{server.server_port}"
-        print(f"h-agent serve: session {session} on {url}", file=sys.stderr)
+        for listener in listeners:
+            threading.Thread(target=listener.serve_forever, daemon=True).start()
+            running.append(listener)
+        port = listeners[0].server_port
+        print(f"h-agent serve: session {session} on http://{bind}:{port}", file=sys.stderr)
+        if not ipaddress.IPv4Address(bind).is_loopback:
+            print("h-agent serve: non-loopback HTTP has no TLS. Protect the bearer and restrict network access.",
+                  file=sys.stderr)
         if client:
-            cenv.update(BACKEND_URL=url, BACKEND_TOKEN=token)
+            backend = f"http://{LOOPBACK}:{port}"
+            if len(listeners) > 1:
+                print(f"h-agent serve: also listening on {backend} for Telegram", file=sys.stderr)
+            cenv.update(BACKEND_URL=backend, BACKEND_TOKEN=token)
             try:
                 process = subprocess.Popen(client_command("run"), env=cenv, stdin=subprocess.DEVNULL)
             except OSError:
@@ -361,9 +415,10 @@ def serve(argv):
         return status
     finally:
         stop(process)
-        if server is not None:
-            server.shutdown()
-            server.server_close()
+        for listener in reversed(running):
+            listener.shutdown()
+        for listener in reversed(listeners):
+            listener.server_close()
         if path:
             try:
                 os.unlink(path)

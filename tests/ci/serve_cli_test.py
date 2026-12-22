@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Start h-agent serve through the launcher, with a stub Telegram client."""
+import errno
 import json
 import os
 from pathlib import Path
@@ -12,10 +13,13 @@ import subprocess
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 import urllib.error
 import urllib.request
 
 LAUNCHER = str(Path(__file__).resolve().parents[2] / "h-app" / "h-agent")
+sys.path.insert(0, str(Path(LAUNCHER).parent))
+import h_agent_serve_cli as cli
 # Records the client's environment by key or class only, then waits or exits.
 STUB = '''import json, os, signal, sys, time
 keep = ("BACKEND_URL", "TELEGRAM_ALLOWED_CHAT_IDS", "TELEGRAM_API_BASE", "TELEGRAM_VOICE_DIR", "HOME")
@@ -59,7 +63,7 @@ class Serve(unittest.TestCase):
             if not line:
                 break
             lines.append(line)
-            match = re.search(r"on (http://127\.0\.0\.1:([0-9]+))", line)
+            match = re.search(r"on (http://[0-9.]+:[0-9]+)", line)
             if match:
                 return proc, match.group(1), lines
         proc.kill()
@@ -80,7 +84,8 @@ class Serve(unittest.TestCase):
     def get(self, url, token=None):
         request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"} if token else {})
         try:
-            with urllib.request.urlopen(request, timeout=10) as response:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(request, timeout=10) as response:
                 return response.status
         except urllib.error.HTTPError as exc:
             return exc.code
@@ -89,7 +94,95 @@ class Serve(unittest.TestCase):
         for args in ((), ("a", "b"), ("--port", "70000", "s"), ("--client", "slack", "s"), ("--host", "x", "s")):
             result = self.run_serve(*args)
             self.assertEqual(result.returncode, 2, (args, result.stderr))
-        self.assertEqual(self.run_serve("--help").returncode, 0)
+        help_text = self.run_serve("--help")
+        self.assertEqual(help_text.returncode, 0)
+        self.assertIn("--bind", help_text.stdout)
+        self.assertIn("8765-8799", help_text.stdout)
+
+    def test_bind_rejects_bad_addresses_before_startup(self):
+        for args in (("--bind",), ("--bind=", "s"), ("--bind", "localhost", "s"),
+                     ("s", "--bind=::1"), ("s", "--bind=127.1"), ("s", "--bind=999.0.0.1"),
+                     ("s", "--bind=255.255.255.255"), ("s", "--bind=224.0.0.1"),
+                     ("s", "--bind=127.0.0.1", "--bind=0.0.0.0")):
+            result = self.run_serve(*args)
+            self.assertEqual(result.returncode, 2, args)
+            self.assertIn("--bind", result.stderr)
+            self.assertNotIn("bearer token in", result.stderr)
+
+    def test_default_ports_increase_and_reuse_gaps(self):
+        first, url, _ = self.start("first")
+        self.assertTrue(url.startswith("http://127.0.0.1:"))
+        second, other, _ = self.start("second")
+        self.assertTrue(8765 <= int(url.rsplit(":", 1)[1]) < int(other.rsplit(":", 1)[1]) <= 8799)
+        first.terminate()
+        self.assertEqual(first.wait(10), 0)
+        third, reused, _ = self.start("third", "--bind=127.0.0.1")
+        self.assertEqual(reused, url)
+        self.assertEqual(self.get(other + "/healthz"), 200)
+        for proc in (second, third):
+            proc.terminate()
+            self.assertEqual(proc.wait(10), 0)
+
+    def test_only_busy_ports_advance_and_the_range_is_bounded(self):
+        with patch("h_agent_serve.create_server") as create:
+            for error, port, expected in ((errno.EADDRINUSE, None, list(range(8765, 8800))),
+                                          (errno.EADDRINUSE, 0, [0]), (errno.EADDRINUSE, 9001, [9001]),
+                                          (errno.EACCES, None, [8765]), (errno.EADDRNOTAVAIL, None, [8765])):
+                create.reset_mock()
+                create.side_effect = OSError(error, os.strerror(error))
+                with self.assertRaises(OSError) as exc:
+                    cli.listen("demo", "127.0.0.1", port, "synthetic", {}, None)
+                self.assertEqual([call.args[1] for call in create.call_args_list], expected)
+                if len(expected) > 1:
+                    self.assertIn("8765-8799", str(exc.exception))
+
+    def test_wildcard_telegram_uses_loopback(self):
+        proc, url, lines = self.start("--bind", "0.0.0.0", "demo", "--port=0", "--client=telegram",
+                                      TELEGRAM_BOT_TOKEN="synthetic", TELEGRAM_ALLOWED_CHAT_IDS="42")
+        self.assertTrue(url.startswith("http://0.0.0.0:"))
+        self.assertNotEqual(url.rsplit(":", 1)[1], "0")
+        local = url.replace("0.0.0.0", "127.0.0.1")
+        self.assertEqual(self.get(local + "/api/v1/capabilities"), 401)
+        record = Path(self.home) / "client.json"
+        for _ in range(100):
+            if record.exists() and record.stat().st_size:
+                break
+            time.sleep(0.05)
+        self.assertEqual(json.loads(record.read_text())["env"]["BACKEND_URL"], local)
+        proc.terminate()
+        self.assertEqual(proc.wait(10), 0)
+        self.assertIn("no TLS", "".join(lines) + proc.stderr.read())
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "uses Linux's 127/8 loopback route")
+    def test_specific_address_with_telegram_reserves_both_sockets(self):
+        creds = dict(TELEGRAM_BOT_TOKEN="synthetic", TELEGRAM_ALLOWED_CHAT_IDS="42")
+        with socket.socket() as held:
+            held.bind(("127.0.0.1", 0))
+            held.listen()
+            port = held.getsockname()[1]
+            args = ("demo", "--bind=127.0.0.2", "--port", str(port))
+            result = self.run_serve(*args, "--client=telegram", **creds)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn(f"127.0.0.1:{port}", result.stderr)
+            self.assertFalse(Path(self.home, "client.json").exists())
+            self.assertEqual(list(Path(self.home).glob("*.token")), [])
+            # The failed pair released the first socket. API-only needs just that socket.
+            proc, url, _ = self.start(*args)
+            self.assertEqual(url, f"http://127.0.0.2:{port}")
+            self.assertEqual(self.get(url + "/healthz"), 200)
+            proc.terminate()
+            self.assertEqual(proc.wait(10), 0)
+        proc, url, lines = self.start(*args, "--client=telegram", **creds)
+        token = Path(re.search(r"bearer token in (\S+)", "".join(lines)).group(1)).read_text().strip()
+        for address in ("127.0.0.1", "127.0.0.2"):
+            endpoint = f"http://{address}:{port}/api/v1/capabilities"
+            self.assertEqual(self.get(endpoint), 401)
+            self.assertEqual(self.get(endpoint, token), 200)
+        proc.terminate()
+        self.assertEqual(proc.wait(10), 0)
+        self.assertIn(f"also listening on http://127.0.0.1:{port} for Telegram", proc.stderr.read())
+        for address in ("127.0.0.1", "127.0.0.2"):
+            self.assertRaises(OSError, socket.create_connection, (address, port), 2)
 
     def test_voice_is_explicit_and_needs_both_local_components(self):
         self.assertEqual(self.run_serve("demo", "--voice").returncode, 2)

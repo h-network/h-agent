@@ -6,7 +6,7 @@ access to the entire served agent.** It can submit prompts, read and delete
 conversations and use any enabled management operations. Use a separate
 OS account and workspace for each trust boundary.
 
-[First turn](#first-turn) · [API feature index](#cli-coverage) · [Events](#read-the-stream) ·
+[First turn](#first-turn) · [Networking](#listening-address-and-port) · [API feature index](#cli-coverage) · [Events](#read-the-stream) ·
 [History](#control-history) · [Management](#management) ·
 [Recovery](#errors-and-recovery) · [OpenAPI 3.1](../api/v1/openapi.yaml)
 
@@ -26,8 +26,9 @@ In the first terminal, change into the intended workspace and start the service.
 AGENT_SKIP_PERMISSIONS=0 AGENT_CAPTURE=0 h-agent serve --port 8765 research
 ```
 
-Omit `--port` or pass 0 for an ephemeral port. Read the address and temporary
-token file path from stderr. In a second terminal in the same network
+Read the address and temporary token file path from stderr. If port 8765
+is busy, omit `--port 8765` and use the printed port below.
+In a second terminal in the same network
 namespace, use Bash, curl and jq. Enter the file path at the prompt.
 These examples use the generated token. Keep shell tracing off.
 
@@ -65,15 +66,55 @@ in a URL, command argument, prompt, screenshot or debug trace. Stop with
 Ctrl-C or SIGTERM. A running job receives cancellation. Restarting clears
 the job cache. Committed conversations persist.
 
+## Listening address and port
+
+The default address is `127.0.0.1`. Each launch tries ports **8765 through
+8799** in order and keeps the first successful bind. Start two agents on
+an idle host and they use 8765 and 8766. Stop the first and the next
+launch can reuse 8765. Session names do not reserve ports.
+
+| Command | What it does |
+| --- | --- |
+| `h-agent serve ospf` | Select the first free port on loopback. |
+| `h-agent serve --port 9001 ospf` | Require port 9001. A conflict stops startup. |
+| `h-agent serve --port 0 ospf` | Let the OS assign an ephemeral port. |
+| `h-agent serve --bind 192.168.1.10 --port 8765 ospf` | Listen on a specific IPv4 address assigned to the host. Substitute your own address. |
+
+Omitting `--port` skips only busy ports. An unavailable address, permission
+error or exhausted range stops startup. The launcher prints the actual
+address and port on stderr. Existing scripts that need the former ephemeral
+default can pass `--port 0`.
+
+**External access is opt-in.** `--bind` accepts a numeric IPv4 address.
+`0.0.0.0` listens on all IPv4 interfaces. Clients connect to a reachable
+address of the host. Only `GET /healthz` is public. HTTP carries the
+bearer and conversation in clear text. Restrict network access and use a
+TLS reverse proxy or an encrypted tunnel across untrusted networks.
+The service has no built-in TLS, browser CORS support or per-chat
+authorization. Vendors, probes, MCP servers and chat clients can still
+make outbound requests with the default binding.
+
 ### Containers and h-ui
 
-The listener is IPv4 loopback only. In a container, run the client in the
-same container or shared network namespace, for example with
-`docker exec -it CONTAINER bash`. A second container's own `127.0.0.1`
-normally points elsewhere. Share only the credentials the client needs.
-Do not publish a port. There is no built-in TLS, browser CORS support or
-per-chat authorization. Loopback restricts incoming connections. Vendors,
-probes, MCP servers and chat clients may still make outbound requests.
+For clients in the same container or network namespace, keep the default
+binding. For Docker port publishing, give the container a fixed internal
+port. For example, replace `IMAGE` with an image containing h-agent on PATH.
+
+```sh
+docker run --rm -p 127.0.0.1:9001:8765 IMAGE h-agent serve --bind 0.0.0.0 --port 8765 ospf
+docker run --rm -p 127.0.0.1:9002:8765 IMAGE h-agent serve --bind 0.0.0.0 --port 8765 bgp
+```
+
+These mappings publish ports 9001 and 9002 on the Docker host's loopback
+interface. For LAN access, replace the host-side `127.0.0.1` with the
+host's LAN address. Other containers on the same Docker network may also
+reach the internal port. The generated token file is inside the container.
+
+With `--client telegram`, h-ui always connects to `127.0.0.1` on the selected
+port. A wildcard listener already includes loopback. When you select a
+different specific address, the launcher also binds `127.0.0.1` on that
+port for h-ui. Both listeners share one agent, bearer, run history and
+busy limit. The port must be available on both addresses.
 
 ## Telegram setup
 
@@ -156,9 +197,9 @@ h-agent setup telegram personal
 h-agent serve --client telegram:personal research
 ```
 
-Each launcher picks a free loopback port by default, generates a backend
+Each launcher picks a free loopback port in 8765–8799 by default, generates a backend
 bearer unless supplied, and starts h-ui as a separate process. h-ui polls
-Telegram outbound. Do not publish a port. Use one poller per bot. Stop the
+Telegram outbound. Telegram alone needs no published port. Use one poller per bot. Stop the
 server and client together with Ctrl-C. The server withholds its bearer
 and Telegram settings from agent runs. Processes under the same OS identity
 can still read the saved configuration.
@@ -299,7 +340,7 @@ an account on the host.
 | Other `<cli> mcp …`, arbitrary vendor flags, login options, raw command or credential bindings | Use the corresponding CLI directly on the host | Unrestricted arguments would expose program execution, files or credentials. |
 | `setup PROVIDER`, `setup telegram [NAME]` | Host only | Save provider credentials or pair each private chat locally. |
 | `setup voice [edge]`, `serve --client telegram[:NAME] [--voice\|--voice=edge]` | Host only | Select the bot and speech engine at startup. `/voice on` and `/voice off` are chat commands. SSE carries text events. |
-| Server port, session binding, management groups, cwd, account roots, installation and seeding | Host only | See `management.host_only` for local commands and reasons. |
+| Bind address, port, session binding, management groups, cwd, account roots, installation and seeding | Host only | See `management.host_only` for local commands and reasons. |
 
 ### Switch CLI without losing the conversation
 

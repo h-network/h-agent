@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-"""Loopback HTTP facade for one agent and its scoped conversations."""
+"""HTTP facade for one agent and its scoped conversations."""
 
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -110,7 +110,7 @@ class Run:
 
 
 class Server(ThreadingHTTPServer):
-    def __init__(self, session, port, token, child_env):
+    def __init__(self, session, port, token, child_env, bind="127.0.0.1"):
         _validate_name(session)
         self.session = session
         self.provider = child_env.get("AGENT_CLI") or "claude"
@@ -130,7 +130,14 @@ class Server(ThreadingHTTPServer):
         self.runs = {}
         self.active = None
         self.closing = False
-        super().__init__(("127.0.0.1", port), Handler)
+        super().__init__((bind, port), Handler)
+
+    def loopback_listener(self):
+        """Serve the same agent on loopback for a local-only h-ui client."""
+        def dispatch(request, address, listener):
+            Handler(request, address, self)
+
+        return ThreadingHTTPServer(("127.0.0.1", self.server_port), dispatch)
 
     def start(self, launch, provider=None):
         with self.changed:
@@ -164,8 +171,8 @@ class Server(ThreadingHTTPServer):
         super().server_close()
 
 
-def create_server(session, port, token, child_env):
-    return Server(session, port, token, child_env)
+def create_server(session, port, token, child_env, bind="127.0.0.1"):
+    return Server(session, port, token, child_env, bind)
 
 
 def unique_object(pairs):
