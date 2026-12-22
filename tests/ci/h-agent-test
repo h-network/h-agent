@@ -9,20 +9,41 @@ make_cli() {
     local name=$1
     cat >"$tmp/$name" <<'EOF'
 #!/usr/bin/env bash
+if [[ $* == *'mcp list --json' ]]; then echo '[]'; exit; fi
 printf 'HOME=%s\n' "$HOME"
 printf 'BASE=%s\n' "${ANTHROPIC_BASE_URL-}"
 printf 'OPUS=%s\n' "${ANTHROPIC_DEFAULT_OPUS_MODEL-}"
 printf 'HAIKU=%s\n' "${ANTHROPIC_DEFAULT_HAIKU_MODEL-}"
 printf 'MCPTOK=%s\n' "${HAGENT_MCP_TOKEN_hb-}"
+printf 'NOMEM=%s\n' "${CLAUDE_CODE_DISABLE_AUTO_MEMORY-}"
+printf 'CLAUDEAI=%s\n' "${ENABLE_CLAUDEAI_MCP_SERVERS-unset}"
+printf 'GROKMCP=%s,%s\n' "${GROK_MANAGED_MCPS_ENABLED-unset}" "${GROK_MANAGED_MCP_GATEWAY_TOOLS_ENABLED-unset}"
+printf 'AGYAC=%s\n' "${AGY_CLI_AUTO_COMPACT_OVERRIDE-}"
+printf 'GROKPCT=%s\n' "${GROK_AUTO_COMPACT_THRESHOLD_PERCENT-}"
+printf 'MAXCTX=%s\n' "${CLAUDE_CODE_MAX_CONTEXT_TOKENS-}"
+printf 'HOSTED=%s\n' "${OPENAI_API_KEY:+openai}${ANTHROPIC_API_KEY:+anthropic}"
+printf 'CLOUD=%s\n' "${CLAUDE_CODE_USE_BEDROCK:+bedrock}${CLAUDE_CODE_USE_VERTEX:+vertex}${CLAUDE_CODE_USE_FOUNDRY:+foundry}${CLAUDE_CODE_OAUTH_TOKEN:+oauth}"
+printf 'ROOT=%s\n' "${CLAUDE_CONFIG_DIR-}${CODEX_HOME-}${GROK_HOME-}"
 printf 'ARG=%s\n' "$@"
+if [ "${FAKE_READ_STDIN:-}" = 1 ]; then printf 'STDIN=%s\n' "$(cat)"; fi
+if [ -n "${FAKE_STDIN_FILE:-}" ]; then cat >"$FAKE_STDIN_FILE"; fi
+exit "${FAKE_STATUS:-0}"
 EOF
     chmod +x "$tmp/$name"
 }
 
-for cli in claude agy codex; do make_cli "$cli"; done
+for cli in claude agy codex grok; do make_cli "$cli"; done
 export PATH="$tmp:$PATH" HOME="$tmp/home" AGENT_MCP_FILE="$tmp/mcp.json"
 mkdir -p "$HOME"
-unset AGENT_PROVIDER_URL AGENT_PROVIDER_MODEL AGENT_PROVIDER_SMALL_MODEL AGENT_PROVIDER_TOKEN H_AGENT_INSTALL_CLIS
+unset AGENT_PROVIDER_URL AGENT_PROVIDER_MODEL AGENT_PROVIDER_SMALL_MODEL AGENT_PROVIDER_TOKEN H_AGENT_INSTALL_CLIS \
+    ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL ANTHROPIC_MODEL ANTHROPIC_SMALL_FAST_MODEL \
+    OPENAI_API_KEY CODEX_API_KEY OPENAI_BASE_URL XAI_API_KEY CLAUDE_CODE_MAX_CONTEXT_TOKENS \
+    CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_OAUTH_TOKEN \
+    GROK_MODELS_BASE_URL GROK_MODELS_LIST_URL GROK_AUTH_PROVIDER_COMMAND \
+    AGENT_ACCOUNT CLAUDE_CONFIG_DIR CODEX_HOME GROK_HOME GROK_API_KEY GROK_AUTH_PATH
+unset AGENT_LAUNCH_PROFILE XDG_CONFIG_HOME CLAUDE_CODE_DISABLE_AUTO_MEMORY CLAUDE_CODE_AUTO_COMPACT_WINDOW \
+    AGY_CLI_AUTO_COMPACT_OVERRIDE GROK_AUTO_COMPACT_THRESHOLD_PERCENT GROK_MEMORY GROK_SUBAGENTS GROK_DEFAULT_MODEL \
+    ENABLE_CLAUDEAI_MCP_SERVERS GROK_MANAGED_MCPS_ENABLED GROK_MANAGED_MCP_GATEWAY_TOOLS_ENABLED
 
 fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
 assert_has() { grep -Fqx -- "$2" <<<"$1" || fail "missing: $2"; }
@@ -46,10 +67,6 @@ assert_has "$output" 'BASE=http://localhost:8000'
 assert_has "$output" 'OPUS=large'
 assert_has "$output" 'HAIKU=small'
 
-if AGENT_PROVIDER_URL=http://localhost AGENT_PROVIDER_MODEL=x \
-    "$root/h-agent" codex >/dev/null 2>&1; then
-    fail 'codex accepted a local provider'
-fi
 
 if "$root/h-agent" unknown >/dev/null 2>&1; then
     fail 'unknown CLI was accepted'
@@ -254,6 +271,470 @@ if grep -Fq mcpServers <<<"$output"; then fail 'AGENT_MCP=0 still injected'; fi
 
 "$root/h-agent" mcp remove hb >/dev/null
 if "$root/h-agent" mcp list | grep -Fq hb; then fail 'remove did not remove'; fi
+
+# Interactive launch profile: baseline defaults, headless untouched, explicit
+# choices kept.
+assert_lacks() { if grep -Fq -- "$2" <<<"$1"; then fail "unexpected: $2"; fi; }
+output=$("$root/h-agent" claude)
+assert_has "$output" 'ARG=--disallowed-tools=Agent,WebSearch'
+assert_has "$output" 'ARG=--autocompact'
+assert_has "$output" 'ARG=633000'
+assert_has "$output" 'NOMEM=1'
+output=$("$root/h-agent" claude -p hello)
+assert_lacks "$output" '--autocompact'
+assert_lacks "$output" '--disallowed-tools'
+assert_has "$output" 'NOMEM='
+output=$(CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000 CLAUDE_CODE_DISABLE_AUTO_MEMORY=0 "$root/h-agent" claude --disallowed-tools Bash)
+assert_lacks "$output" '--autocompact'
+assert_lacks "$output" 'ARG=--disallowed-tools='
+assert_has "$output" 'NOMEM=0'
+output=$("$root/h-agent" claude --autocompact 400k)
+assert_has "$output" 'ARG=400k'
+assert_lacks "$output" 'ARG=633000'
+
+output=$("$root/h-agent" codex)
+for setting in features.memories=false features.multi_agent=false features.multi_agent_v2=false \
+    'web_search="disabled"' model_auto_compact_token_limit=600000; do
+    assert_has "$output" "ARG=$setting"
+done
+output=$("$root/h-agent" codex exec hello)
+assert_lacks "$output" 'features.memories'
+assert_lacks "$output" 'model_auto_compact_token_limit'
+output=$("$root/h-agent" codex -c web_search=live --enable multi_agent_v2 resume --last)
+assert_lacks "$output" 'web_search="disabled"'
+assert_lacks "$output" 'features.multi_agent_v2=false'
+assert_has "$output" 'ARG=features.multi_agent=false'
+output=$("$root/h-agent" fork codex)
+assert_has "$output" 'ARG=model_auto_compact_token_limit=600000'
+
+output=$("$root/h-agent" agy)
+assert_has "$output" 'AGYAC=600000'
+assert_lacks "$output" 'memor'
+output=$("$root/h-agent" agy -p hello)
+assert_has "$output" 'AGYAC='
+
+profiles="$HOME/.config/h-agent/profiles"
+(umask 077 && mkdir -p "$profiles")
+echo '{"context_window":1048576,"model":"lab-model","effort":"low"}' >"$profiles/lab.json"
+output=$(AGENT_LAUNCH_PROFILE=lab "$root/h-agent" grok)
+for arg in --no-memory --no-subagents --disable-web-search lab-model low; do assert_has "$output" "ARG=$arg"; done
+assert_has "$output" 'GROKPCT=57'
+output=$(AGENT_LAUNCH_PROFILE=lab "$root/h-agent" grok -p hello)
+assert_lacks "$output" '--no-memory'
+assert_has "$output" 'GROKPCT='
+output=$(AGENT_LAUNCH_PROFILE=lab GROK_SUBAGENTS=1 "$root/h-agent" grok -m other --no-memory)
+assert_lacks "$output" 'ARG=--no-subagents'
+assert_lacks "$output" 'ARG=lab-model'
+test "$(grep -c -- 'ARG=--no-memory' <<<"$output")" = 1 || fail 'grok memory flag duplicated'
+echo '{"context_window":1048576,"auto_compact":2000000}' >"$profiles/wide.json"
+assert_has "$(AGENT_LAUNCH_PROFILE=wide "$root/h-agent" grok)" 'GROKPCT='
+echo '{"memory":true,"subagents":true,"web_search":true}' >"$profiles/native.json"
+output=$(AGENT_LAUNCH_PROFILE=native "$root/h-agent" claude)
+assert_lacks "$output" '--disallowed-tools'
+assert_has "$output" 'NOMEM='
+if AGENT_LAUNCH_PROFILE=missing "$root/h-agent" claude >/dev/null 2>&1; then fail 'missing profile accepted'; fi
+output=$(AGENT_EFFORT='' AGENT_LAUNCH_PROFILE=lab "$root/h-agent" claude)
+assert_lacks "$output" 'ARG=--effort'
+
+# Provider-managed MCP discovery is requested off for profile launches only,
+# whatever happens to the registry; agy and native commands are left alone.
+for env in AGENT_MCP=1 AGENT_MCP=0 AGENT_MCP_FILE=/nonexistent; do
+    assert_has "$(env "$env" "$root/h-agent" claude)" 'CLAUDEAI=false'
+    assert_has "$(env "$env" "$root/h-agent" codex)" 'ARG=features.apps=false'
+    assert_has "$(env "$env" "$root/h-agent" grok)" 'GROKMCP=false,false'
+done
+output=$(FAKE_READ_STDIN=1 "$root/h-agent" run claude -- --literal </dev/null)
+assert_has "$output" 'CLAUDEAI=false'
+output=$("$root/h-agent" run codex hello </dev/null)
+assert_has_sub "$(grep '^ARG=' <<<"$output" | tr '\n' ' ')" 'ARG=-c ARG=features.apps=false'
+assert_has "$("$root/h-agent" run grok hello </dev/null)" 'GROKMCP=false,false'
+output=$("$root/h-agent" agy)
+assert_has "$output" 'CLAUDEAI=unset'
+assert_has "$output" 'GROKMCP=unset,unset'
+assert_lacks "$output" 'features.apps'
+for args in 'claude -p hello' 'claude mcp list' 'codex exec hello' 'codex mcp list' 'grok -p hello' \
+    'grok mcp list' 'grok inspect'; do
+    # shellcheck disable=SC2086
+    output=$("$root/h-agent" $args)
+    assert_has "$output" 'CLAUDEAI=unset'
+    assert_has "$output" 'GROKMCP=unset,unset'
+    assert_lacks "$output" 'features.apps'
+done
+# A variable the caller set, even empty, and an explicit Codex choice win.
+assert_has "$(ENABLE_CLAUDEAI_MCP_SERVERS=true "$root/h-agent" claude)" 'CLAUDEAI=true'
+assert_has "$(ENABLE_CLAUDEAI_MCP_SERVERS='' "$root/h-agent" claude)" 'CLAUDEAI='
+assert_has "$(GROK_MANAGED_MCPS_ENABLED=true "$root/h-agent" grok)" 'GROKMCP=true,false'
+assert_has "$(GROK_MANAGED_MCP_GATEWAY_TOOLS_ENABLED='' "$root/h-agent" grok)" 'GROKMCP=false,'
+for args in '-c|features.apps=true' '-cfeatures.apps=true' '--config=features.apps=true' \
+    '-c| features.apps.extra = 1' '--enable|apps' '--disable=apps'; do
+    IFS='|' read -r -a split <<<"$args"
+    output=$("$root/h-agent" codex "${split[@]}")
+    assert_lacks "$output" 'ARG=features.apps=false'
+done
+# A top-level apps table is not the apps feature.
+for args in '-c|apps={}' '-capps={}' '--config=apps={}'; do
+    IFS='|' read -r -a split <<<"$args"
+    assert_has "$("$root/h-agent" codex "${split[@]}")" 'ARG=features.apps=false'
+done
+assert_has "$("$root/h-agent" codex -c 'memories=true')" 'ARG=features.memories=false'
+# After -- the same text is a literal prompt, not an override.
+output=$("$root/h-agent" codex -- -c features.apps=true)
+assert_has "$output" 'ARG=features.apps=false'
+assert_has "$output" 'ARG=features.apps=true'
+# cloud_mcp true leaves each CLI's own behaviour alone.
+echo '{"cloud_mcp":true}' >"$profiles/cloud.json"
+for cli in claude codex grok; do
+    output=$(AGENT_LAUNCH_PROFILE=cloud "$root/h-agent" "$cli")
+    assert_has "$output" 'CLAUDEAI=unset'
+    assert_has "$output" 'GROKMCP=unset,unset'
+    assert_lacks "$output" 'features.apps'
+done
+# Without jq and with no profile file the defaults still apply.
+mkdir "$tmp/nojq"
+for exe in bash dirname python3; do
+    ln -s "$(command -v "$exe")" "$tmp/nojq/$exe"
+done
+assert_has "$(PATH="$tmp:$tmp/nojq" "$root/h-agent" claude)" 'CLAUDEAI=false'
+output=$(PATH="$tmp:$tmp/nojq" "$root/h-agent" grok)
+assert_has "$output" 'GROKMCP=false,false'
+assert_has "$(PATH="$tmp:$tmp/nojq" "$root/h-agent" codex)" 'ARG=features.apps=false'
+
+# Help, version and subcommands never read a profile; a rejected profile
+# stops before MCP registration.
+for args in 'claude --version' 'codex --version' 'agy --help' 'grok --version' 'claude doctor'; do
+    # shellcheck disable=SC2086
+    AGENT_LAUNCH_PROFILE=missing "$root/h-agent" $args >/dev/null 2>&1 || fail "profile read for: $args"
+done
+mkdir -p "$tmp/spy"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"%s/agy-calls"\n' "$tmp" >"$tmp/spy/agy"
+chmod +x "$tmp/spy/agy"
+status=0
+PATH="$tmp/spy:$PATH" AGENT_LAUNCH_PROFILE=missing "$root/h-agent" agy >/dev/null 2>&1 || status=$?
+[ "$status" = 2 ] || fail 'missing profile did not stop agy'
+if grep -q mcp "$tmp/agy-calls" 2>/dev/null; then fail 'MCP registered before profile validation'; fi
+# Registered servers are never written into agy's own global settings, but
+# an explicit native mcp command still reaches it.
+AGENT_MCP_FILE="$tmp/agy-mcp.json" "$root/h-agent" mcp add docs --url https://example.invalid/mcp >/dev/null
+: >"$tmp/agy-calls"
+PATH="$tmp/spy:$PATH" AGENT_MCP_FILE="$tmp/agy-mcp.json" "$root/h-agent" agy hi >/dev/null 2>&1
+if grep -q 'mcp add' "$tmp/agy-calls"; then fail 'agy got an implicit MCP registration'; fi
+PATH="$tmp/spy:$PATH" AGENT_MCP_FILE="$tmp/agy-mcp.json" "$root/h-agent" agy mcp list >/dev/null 2>&1
+grep -qx 'mcp list' "$tmp/agy-calls" || fail 'explicit agy mcp command'
+
+# Explicit native permission and effort choices replace the profile's.
+count() { grep -c -- "$2" <<<"$1" || true; }
+output=$("$root/h-agent" claude --permission-mode plan --effort low)
+assert_lacks "$output" '--dangerously-skip-permissions'
+[ "$(count "$output" 'ARG=--effort')" = 1 ] || fail 'claude effort duplicated'
+output=$("$root/h-agent" agy --mode plan --effort low)
+assert_lacks "$output" '--dangerously-skip-permissions'
+[ "$(count "$output" 'ARG=--effort')" = 1 ] || fail 'agy effort duplicated'
+for args in '-a on-request' '-s read-only' '-c approval_policy=on-request' '-c sandbox_mode=read-only'; do
+    # shellcheck disable=SC2086
+    output=$("$root/h-agent" codex $args)
+    assert_lacks "$output" '--dangerously-bypass-approvals-and-sandbox'
+done
+output=$("$root/h-agent" codex -c model_reasoning_effort=low)
+[ "$(count "$output" 'model_reasoning_effort')" = 1 ] || fail 'codex effort duplicated'
+# Codex also accepts attached short values and spaces around a -c key.
+for args in '-sread-only' '-aon-request' '-csandbox_mode="read-only"' '-c=sandbox_mode="read-only"' \
+    '-c|sandbox_mode = "read-only"' '--config| approval_policy = "on-request"'; do
+    IFS='|' read -r -a split <<<"$args"
+    output=$("$root/h-agent" codex "${split[@]}")
+    assert_lacks "$output" '--dangerously-bypass-approvals-and-sandbox'
+done
+output=$("$root/h-agent" codex '-cmodel_reasoning_effort=low' -c ' web_search = "live"' -mgpt-x)
+[ "$(count "$output" 'model_reasoning_effort')" = 1 ] || fail 'codex attached effort duplicated'
+assert_lacks "$output" 'web_search="disabled"'
+echo '{"model":"lab-model"}' >"$profiles/model.json"
+output=$(AGENT_LAUNCH_PROFILE=model "$root/h-agent" codex -mgpt-x)
+assert_lacks "$output" 'ARG=lab-model'
+output=$("$root/h-agent" codex exec hello)
+assert_has "$output" 'ARG=--dangerously-bypass-approvals-and-sandbox'
+
+# A target that does not fit a known context window keeps native thresholds.
+echo '{"context_window":128000}' >"$profiles/small.json"
+export AGENT_LAUNCH_PROFILE=small
+assert_lacks "$("$root/h-agent" claude)" '--autocompact'
+assert_lacks "$("$root/h-agent" codex)" 'model_auto_compact_token_limit'
+assert_has "$("$root/h-agent" agy)" 'AGYAC='
+assert_has "$("$root/h-agent" grok)" 'GROKPCT='
+unset AGENT_LAUNCH_PROFILE
+
+# h-agent run: one answer with the interactive preferences. The last argument
+# is the prompt and stays literal; - reads it from stdin.
+# shellcheck disable=SC2016 # the expansion must stay literal
+prompt='-p "$(touch injected)" two words'
+output=$(cd "$tmp" && FAKE_READ_STDIN=1 FAKE_STATUS=7 "$root/h-agent" run claude --model m1 "$prompt") && fail 'run lost the exit status' || [ $? = 7 ] || fail 'run changed the exit status'
+assert_has "$output" 'ARG=-p'
+assert_has "$output" 'ARG=--model'
+assert_has "$output" "STDIN=$prompt"
+assert_has "$output" 'ARG=633000'
+assert_has "$output" 'ARG=--disallowed-tools=Agent,WebSearch'
+[ ! -e "$tmp/injected" ] || fail 'run prompt was evaluated'
+output=$(FAKE_READ_STDIN=1 "$root/h-agent" run codex -m m1 - <<<'from stdin')
+assert_has "$output" 'ARG=exec'
+assert_has "$output" 'ARG=-'
+assert_has "$output" 'STDIN=from stdin'
+assert_has "$output" 'ARG=features.memories=false'
+output=$(FAKE_READ_STDIN=1 "$root/h-agent" run grok "$prompt")
+assert_has "$output" 'ARG=--prompt-file'
+assert_has "$output" 'ARG=/dev/stdin'
+assert_has "$output" "STDIN=$prompt"
+assert_has "$output" 'ARG=--no-memory'
+output=$(FAKE_READ_STDIN=1 "$root/h-agent" run agy "$prompt")
+assert_has "$output" "STDIN=$prompt"
+assert_lacks "$output" 'ARG=--print'
+assert_has "$output" 'AGYAC=600000'
+# Prompts arrive byte for byte, trailing newlines included, in both forms.
+printf -v exact '%s\n\n' "$prompt"
+for cli in claude agy codex grok; do
+    FAKE_STDIN_FILE="$tmp/got" "$root/h-agent" run "$cli" "$exact" >/dev/null
+    [ "$(od -c "$tmp/got")" = "$(printf '%s' "$exact" | od -c)" ] || fail "$cli run prompt changed"
+    printf '%s' "$exact" | FAKE_STDIN_FILE="$tmp/got" "$root/h-agent" run "$cli" - >/dev/null
+    [ "$(od -c "$tmp/got")" = "$(printf '%s' "$exact" | od -c)" ] || fail "$cli run stdin changed"
+done
+# Codex takes approval before exec and exec's own options after it.
+output=$("$root/h-agent" run codex -a on-request -o last.txt -m m1 hello </dev/null)
+args=$(grep '^ARG=' <<<"$output" | tr '\n' ' ')
+assert_has_sub "$args" 'ARG=-a ARG=on-request ARG=exec ARG=--ephemeral ARG=-o ARG=last.txt ARG=-m ARG=m1 ARG=- '
+assert_lacks "$output" 'ARG=--dangerously-bypass-approvals-and-sandbox'
+# h-agent run keeps no Claude or Codex transcript, adding each switch once;
+# direct native launches are left alone.
+for args in 'claude hi' 'claude --no-session-persistence hi' 'claude -- hi'; do
+    # shellcheck disable=SC2086
+    output=$("$root/h-agent" run $args </dev/null)
+    [ "$(count "$output" '^ARG=--no-session-persistence$')" = 1 ] || fail "claude persistence: $args"
+done
+assert_has_sub "$(grep '^ARG=' <<<"$("$root/h-agent" run claude --model m1 hi </dev/null)" | tr '\n' ' ')" \
+    'ARG=-p ARG=--no-session-persistence ARG=--model ARG=m1 '
+for args in 'codex hi' 'codex --ephemeral hi' 'codex -m m1 -- hi'; do
+    # shellcheck disable=SC2086
+    output=$("$root/h-agent" run $args </dev/null)
+    [ "$(count "$output" '^ARG=--ephemeral$')" = 1 ] || fail "codex persistence: $args"
+done
+output=$("$root/h-agent" run codex --json hi 2>&1 >/dev/null </dev/null || true)
+assert_has_sub "$(grep '^ARG=' <<<"$output" | tr '\n' ' ')" 'ARG=exec ARG=--ephemeral '
+output=$("$root/h-agent" run claude --session p5 --json hi 2>&1 >/dev/null </dev/null || true)
+[ "$(count "$output" '^ARG=--no-session-persistence$')" = 1 ] || fail 'structured claude persistence'
+for args in 'claude -p hi' 'codex exec hi' 'grok -p hi' 'agy -p hi'; do
+    # shellcheck disable=SC2086
+    output=$("$root/h-agent" $args </dev/null)
+    assert_lacks "$output" 'ARG=--no-session-persistence'
+    assert_lacks "$output" 'ARG=--ephemeral'
+done
+assert_lacks "$("$root/h-agent" run grok hi </dev/null)" 'ARG=--ephemeral'
+
+# A run variable inherited from the environment does not select run mode.
+assert_has "$(run=1 "$root/h-agent" codex --version)" 'ARG=--version'
+assert_lacks "$(run=1 "$root/h-agent" claude </dev/null)" 'ARG=-p'
+# Explicit native choices still win over the profile in one-shot runs.
+output=$("$root/h-agent" run claude --permission-mode plan --effort low hello </dev/null)
+assert_lacks "$output" '--dangerously-skip-permissions'
+[ "$(count "$output" 'ARG=--effort')" = 1 ] || fail 'run effort duplicated'
+for args in '' 'claude' 'nope hello'; do
+    # shellcheck disable=SC2086
+    "$root/h-agent" run $args </dev/null >/dev/null 2>&1 && fail "run accepted: $args" || [ $? = 2 ] || fail "run usage status: $args"
+done
+assert_has_sub "$("$root/h-agent" run --help)" 'usage: h-agent run'
+# Without a CLI, run uses AGENT_CLI, then claude; a lone argument is the prompt.
+output=$(FAKE_READ_STDIN=1 "$root/h-agent" run 'just this')
+assert_has "$output" 'STDIN=just this'
+assert_has "$output" 'ARG=-p'
+assert_has "$(FAKE_READ_STDIN=1 AGENT_CLI=grok "$root/h-agent" run --model m1 hi)" 'ARG=--prompt-file'
+
+# Local endpoints: the environment pair, else the profile's provider_url and
+# model. Hosted credentials stay away from them and agy refuses.
+# Synthetic hosted keys and cloud selectors: only their presence is recorded.
+export OPENAI_API_KEY=synthetic-openai ANTHROPIC_API_KEY=synthetic-anthropic CLAUDE_CODE_USE_BEDROCK=1 \
+    CLAUDE_CODE_USE_VERTEX=1 CLAUDE_CODE_USE_FOUNDRY=1 CLAUDE_CODE_OAUTH_TOKEN=synthetic-oauth
+assert_has "$("$root/h-agent" claude 2>/dev/null)" 'CLOUD=bedrockvertexfoundryoauth'
+output=$(AGENT_PROVIDER_URL=http://localhost:8000/v1/ AGENT_PROVIDER_MODEL=lab \
+    "$root/h-agent" codex 2>/dev/null)
+args=$(grep '^ARG=' <<<"$output" | tr '\n' ' ')
+assert_has_sub "$args" 'ARG=--model ARG=lab '
+assert_has_sub "$output" 'base_url="http://localhost:8000/v1",wire_api="responses",requires_openai_auth=false'
+assert_lacks "$output" 'HOSTED=openai'
+assert_lacks "$output" 'env_key'
+assert_lacks "$output" 'model_context_window'
+output=$(AGENT_PROVIDER_URL=http://localhost:8000 AGENT_PROVIDER_MODEL=lab AGENT_PROVIDER_TOKEN=sentinel-token \
+    "$root/h-agent" codex -m other 2>/dev/null)
+assert_has_sub "$output" ',env_key="AGENT_PROVIDER_TOKEN"}'
+assert_lacks "$output" 'sentinel-token'
+[ "$(count "$output" '^ARG=--model$')" = 0 ] || fail 'local model replaced an explicit codex -m'
+for conflict in --oss '-c model_provider=x' '--profile work' '-c openai_base_url=x'; do
+    # shellcheck disable=SC2086
+    if AGENT_PROVIDER_URL=http://localhost AGENT_PROVIDER_MODEL=x "$root/h-agent" codex $conflict \
+        >/dev/null 2>&1; then fail "codex mixed a local endpoint with $conflict"; fi
+done
+for bad in 'http://user:pw@localhost' 'ftp://localhost' 'http://localhost/v1?key=x'; do
+    if AGENT_PROVIDER_URL=$bad AGENT_PROVIDER_MODEL=x "$root/h-agent" claude >/dev/null 2>&1; then
+        fail "accepted local endpoint $bad"
+    fi
+done
+if AGENT_PROVIDER_URL=http://localhost AGENT_PROVIDER_MODEL=x "$root/h-agent" agy >/dev/null 2>&1; then
+    fail 'agy accepted a local provider'
+fi
+(umask 077 && mkdir -p "$HOME/.config/h-agent/profiles")
+echo '{"provider_url":"http://lab:8000","model":"qwen","context_window":1048576}' \
+    >"$HOME/.config/h-agent/profiles/local.json"
+output=$(AGENT_LAUNCH_PROFILE=local AGENT_PROVIDER_SMALL_MODEL=env-small "$root/h-agent" claude 2>/dev/null)
+assert_has "$output" 'BASE=http://lab:8000'
+assert_has "$output" 'OPUS=qwen'
+assert_has "$output" 'HAIKU=qwen'
+assert_has "$output" 'MAXCTX=1048576'
+assert_has "$output" 'HOSTED=openai'
+assert_has "$output" 'CLOUD='
+assert_lacks "$output" 'ARG=--model'
+output=$(AGENT_LAUNCH_PROFILE=local CLAUDE_CODE_MAX_CONTEXT_TOKENS=5 "$root/h-agent" claude 2>/dev/null)
+assert_has "$output" 'MAXCTX=5'
+output=$(AGENT_LAUNCH_PROFILE=local "$root/h-agent" run codex hi </dev/null 2>/dev/null)
+assert_has_sub "$output" 'base_url="http://lab:8000/v1"'
+assert_has "$output" 'ARG=model_context_window=1048576'
+assert_has "$output" 'ARG=qwen'
+output=$(AGENT_LAUNCH_PROFILE=local "$root/h-agent" codex -c model_context_window=5 2>/dev/null)
+[ "$(count "$output" 'model_context_window')" = 1 ] || fail 'profile window replaced a native one'
+# The environment pair wins as a unit; the profile's window is for its own model.
+output=$(AGENT_LAUNCH_PROFILE=local AGENT_PROVIDER_URL=http://env:1 AGENT_PROVIDER_MODEL=envm \
+    "$root/h-agent" claude 2>/dev/null)
+assert_has "$output" 'BASE=http://env:1'
+assert_has "$output" 'OPUS=envm'
+assert_has "$output" 'MAXCTX='
+assert_has "$output" 'CLOUD='
+# Compaction stays the profile's own setting, not checked against that window.
+echo '{"provider_url":"http://lab:8000","model":"qwen","context_window":200000,"auto_compact":600000}' \
+    >"$HOME/.config/h-agent/profiles/local.json"
+output=$(AGENT_LAUNCH_PROFILE=local AGENT_PROVIDER_URL=http://env:1 AGENT_PROVIDER_MODEL=envm \
+    "$root/h-agent" codex 2>/dev/null)
+assert_has "$output" 'ARG=model_auto_compact_token_limit=600000'
+assert_lacks "$output" 'model_context_window'
+echo '{"provider_url":"http://lab:8000","model":"qwen"}' >"$HOME/.config/h-agent/profiles/local.json"
+output=$(AGENT_LAUNCH_PROFILE=local "$root/h-agent" codex 2>/dev/null)
+assert_lacks "$output" 'model_context_window'
+assert_has "$(AGENT_LAUNCH_PROFILE=local "$root/h-agent" claude 2>/dev/null)" 'MAXCTX='
+rm "$HOME/.config/h-agent/profiles/local.json"
+unset OPENAI_API_KEY ANTHROPIC_API_KEY CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY \
+    CLAUDE_CODE_OAUTH_TOKEN
+
+# Named accounts: a private directory per CLI, selected per launch, mapped
+# only to that CLI's root variable. "default" is h-agent's private default.
+export XDG_CONFIG_HOME="$tmp/xdg"
+expect_status() {
+    local want=$1 status=0
+    shift
+    env "$@" >"$tmp/acct.out" 2>&1 || status=$?
+    [ "$status" = "$want" ] || fail "status $status, wanted $want: $*"
+    ! grep -q '^ARG=' "$tmp/acct.out" || fail "launched the CLI: $*"
+}
+work=$("$root/h-agent" account prepare codex work)
+{ [ "$work" = "$tmp/xdg/h-agent/accounts/codex/work" ] && [ -d "$work" ]; } || fail 'account prepare'
+assert_has "$(AGENT_ACCOUNT=work "$root/h-agent" codex hi)" "ROOT=$work"
+assert_has "$(AGENT_ACCOUNT=work "$root/h-agent" codex mcp list)" "ROOT=$work"
+# Without an account or root variable, every launch uses the private default
+# root, created empty on first use; explicit default is the same root.
+private=$tmp/xdg/h-agent/accounts/codex/default
+[ ! -e "$private" ] || fail 'private default root existed before first use'
+assert_has "$("$root/h-agent" codex hi)" "ROOT=$private"
+{ [ -d "$private" ] && [ -z "$(ls -A "$private")" ]; } || fail 'private default root not created empty'
+[ "$(stat -c %a "$private")" = 700 ] || fail 'private default root mode'
+assert_has "$(AGENT_ACCOUNT=default "$root/h-agent" codex hi)" "ROOT=$private"
+assert_has "$("$root/h-agent" codex login status)" "ROOT=$private"
+assert_has "$("$root/h-agent" codex mcp list)" "ROOT=$private"
+assert_has "$("$root/h-agent" fork codex)" "ROOT=$private"
+assert_has "$(FAKE_READ_STDIN=1 "$root/h-agent" run codex hi)" "ROOT=$private"
+assert_has "$("$root/h-agent" run claude hi </dev/null)" "ROOT=$tmp/xdg/h-agent/accounts/claude/default"
+assert_has "$("$root/h-agent" grok)" "ROOT=$tmp/xdg/h-agent/accounts/grok/default"
+# A caller's own root variable is kept; agy keeps its own login.
+assert_has "$(CODEX_HOME=/callers "$root/h-agent" codex hi)" 'ROOT=/callers'
+assert_has "$("$root/h-agent" agy hi)" 'ROOT='
+[ ! -e "$tmp/xdg/h-agent/accounts/agy" ] || fail 'agy got a private root'
+# Local inference with a legacy auth variable still uses the private root.
+assert_has "$(AGENT_PROVIDER_URL=http://lab:1 AGENT_PROVIDER_MODEL=m ANTHROPIC_API_KEY=synthetic \
+    "$root/h-agent" claude 2>/dev/null)" "ROOT=$tmp/xdg/h-agent/accounts/claude/default"
+# Under a permissive umask, h-agent's own registry still creates its config
+# directory privately, so the next launch can use its private root.
+output=$(umask 0002 && export HOME="$tmp/umask-home" && mkdir "$HOME" && unset XDG_CONFIG_HOME AGENT_MCP_FILE &&
+    "$root/h-agent" mcp add docs --url https://example.invalid/mcp >/dev/null &&
+    stat -c 'MODE=%a' "$HOME/.config/h-agent" && "$root/h-agent" codex hi 2>&1) || true
+assert_has "$output" 'MODE=700'
+assert_has "$output" "ROOT=$tmp/umask-home/.config/h-agent/accounts/codex/default"
+
+# Unrelated commands neither need nor create roots.
+rm -rf "$tmp/xdg/h-agent/accounts/grok"
+"$root/h-agent" session list >/dev/null
+"$root/h-agent" --help >/dev/null
+[ ! -e "$tmp/xdg/h-agent/accounts/grok" ] || fail 'an unrelated command created a root'
+# run --account wins over the environment and never takes the prompt.
+"$root/h-agent" account prepare claude work >/dev/null
+output=$(AGENT_ACCOUNT=nobody FAKE_READ_STDIN=1 "$root/h-agent" run claude --account work -- --account)
+assert_has "$output" "ROOT=$tmp/xdg/h-agent/accounts/claude/work"
+assert_has "$output" 'STDIN=--account'
+assert_has "$(FAKE_READ_STDIN=1 "$root/h-agent" run claude --account)" 'STDIN=--account'
+# Login and status use the CLI's own commands for that directory only.
+output=$("$root/h-agent" account login claude fresh --console)
+assert_has "$output" "ROOT=$tmp/xdg/h-agent/accounts/claude/fresh"
+assert_has_sub "$(grep '^ARG=' <<<"$output" | tr '\n' ' ')" 'ARG=auth ARG=login ARG=--console '
+# Default to device login only for the account command with no native options.
+for name in default work; do
+    output=$("$root/h-agent" account login codex "$name")
+    assert_has "$output" "ROOT=$tmp/xdg/h-agent/accounts/codex/$name"
+    [ "$(grep '^ARG=' <<<"$output")" = $'ARG=login\nARG=--device-auth' ] || fail "Codex device login for $name"
+done
+for option in --device-auth --with-api-key --with-access-token; do
+    output=$(FAKE_READ_STDIN=1 "$root/h-agent" account login codex work "$option" <<<synthetic)
+    [ "$(grep '^ARG=' <<<"$output")" = "$(printf 'ARG=%s\n' login "$option")" ] || fail "Codex login changed $option"
+    assert_has "$output" 'STDIN=synthetic'
+done
+output=$("$root/h-agent" codex login)
+if grep -Fqx 'ARG=--device-auth' <<<"$output"; then fail 'changed native codex login'; fi
+assert_has_sub "$("$root/h-agent" account status codex work | tr '\n' ' ')" "ROOT=$work ARG=login ARG=status "
+assert_has_sub "$("$root/h-agent" account login agy default | tr '\n' ' ')" 'ROOT= ARG=login '
+assert_has_sub "$("$root/h-agent" account status codex default | tr '\n' ' ')" "ROOT=$private ARG=login ARG=status "
+[ "$("$root/h-agent" account prepare claude default)" = "$tmp/xdg/h-agent/accounts/claude/default" ] ||
+    fail 'account prepare default'
+grok_dir=$("$root/h-agent" account prepare grok solo)
+if "$root/h-agent" account status grok solo >/dev/null 2>&1; then fail 'grok status without a sign-in file'; fi
+for fake in dir link empty; do
+    case "$fake" in
+        dir) mkdir "$grok_dir/auth.json" ;;
+        link) echo '{}' >"$tmp/elsewhere.json"; ln -s "$tmp/elsewhere.json" "$grok_dir/auth.json" ;;
+        empty) : >"$grok_dir/auth.json" ;;
+    esac
+    expect_status 1 "$root/h-agent" account status grok solo
+    rm -rf "$grok_dir/auth.json"
+done
+echo '{}' >"$grok_dir/auth.json"
+"$root/h-agent" account status grok solo | grep -q 'sign-in file is present' || fail 'grok status'
+for override in GROK_MODELS_BASE_URL=http://lab:1/v1 GROK_MODELS_LIST_URL=http://lab:1/models XAI_API_KEY=synthetic; do
+    expect_status 3 AGENT_ACCOUNT=solo "$override" "$root/h-agent" grok hi
+    expect_status 3 "$override" "$root/h-agent" account status grok solo
+done
+# Unknown, invalid and conflicting selections stop before the CLI runs.
+expect_status 3 AGENT_ACCOUNT=missing "$root/h-agent" codex hi
+grep -q 'account prepare codex missing' "$tmp/acct.out" || fail 'missing account hint'
+expect_status 2 AGENT_ACCOUNT=../x "$root/h-agent" codex hi
+expect_status 2 AGENT_ACCOUNT=work "$root/h-agent" agy hi
+expect_status 3 AGENT_ACCOUNT=work CODEX_HOME=/elsewhere "$root/h-agent" codex hi
+expect_status 3 AGENT_ACCOUNT=default CODEX_HOME=/elsewhere "$root/h-agent" codex hi
+expect_status 3 AGENT_ACCOUNT=work OPENAI_API_KEY=synthetic "$root/h-agent" codex hi
+expect_status 3 AGENT_ACCOUNT=work AGENT_PROVIDER_URL=http://lab:1 AGENT_PROVIDER_MODEL=m "$root/h-agent" codex hi
+(umask 077 && mkdir -p "$XDG_CONFIG_HOME/h-agent/profiles")
+echo '{"provider_url":"http://lab:8000","model":"qwen"}' >"$XDG_CONFIG_HOME/h-agent/profiles/local.json"
+expect_status 3 AGENT_ACCOUNT=work AGENT_LAUNCH_PROFILE=local "$root/h-agent" codex hi
+expect_status 3 "$root/h-agent" account status codex missing
+# Login refuses conflicts before it creates anything.
+expect_status 3 OPENAI_API_KEY=synthetic "$root/h-agent" account login codex never
+expect_status 3 CODEX_HOME=/elsewhere "$root/h-agent" account login codex never
+[ ! -e "$XDG_CONFIG_HOME/h-agent/accounts/codex/never" ] || fail 'a refused login created an account'
+# An explicit empty name is an error, not a silent switch to the default.
+expect_status 2 AGENT_ACCOUNT=work "$root/h-agent" run codex --account '' hi
+expect_status 2 AGENT_ACCOUNT=work "$root/h-agent" run codex --account= hi
+expect_status 2 "$root/h-agent" account prepare agy work
+for args in '' 'prepare codex' 'status codex a b' 'remove codex a' 'login nope a'; do
+    # shellcheck disable=SC2086
+    expect_status 2 "$root/h-agent" account $args
+done
+unset XDG_CONFIG_HOME
 
 # --help shows the banner.
 assert_has_sub "$("$root/h-agent" --help 2>&1)" 'h-network/h-agent'

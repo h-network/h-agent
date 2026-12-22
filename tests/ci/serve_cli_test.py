@@ -1,0 +1,299 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+"""Start h-agent serve through the launcher, with a stub Telegram client."""
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import stat
+import sys
+import subprocess
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+
+LAUNCHER = str(Path(__file__).resolve().parents[2] / "h-app" / "h-agent")
+# Records the client's environment by key or class only, then waits or exits.
+STUB = '''import json, os, signal, sys, time
+keep = ("BACKEND_URL", "TELEGRAM_ALLOWED_CHAT_IDS", "TELEGRAM_API_BASE", "TELEGRAM_VOICE_DIR", "HOME")
+seen = {k: (os.environ[k] if k in keep else "<set>") for k in os.environ}
+if os.environ["TELEGRAM_BOT_TOKEN"].startswith("42:"):
+    assert os.environ["TELEGRAM_BOT_TOKEN"] == "42:SYNTHETIC_" + seen["TELEGRAM_ALLOWED_CHAT_IDS"]
+with open(os.environ["HOME"] + "/client.json", "w") as f:
+    json.dump({"env": seen, "pid": os.getpid()}, f)
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+if os.path.exists(os.environ["HOME"] + "/exit-now"):
+    sys.exit(2)
+time.sleep(60)
+'''
+
+
+class Serve(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = tmp.name
+        ui = Path(self.home) / "ui" / "h_ui" / "surfaces"
+        ui.mkdir(parents=True)
+        for pkg in (ui.parent, ui):
+            (pkg / "__init__.py").write_text("")
+        telegram = ui / "telegram"
+        telegram.mkdir()
+        (telegram / "__init__.py").write_text("")
+        (telegram / "__main__.py").write_text(STUB)
+        self.env = {"HOME": self.home, "PATH": os.environ["PATH"], "LANG": "C.UTF-8",
+                    "TMPDIR": self.home, "H_AGENT_UI_PATH": str(Path(self.home) / "ui")}
+
+    def start(self, *args, **extra):
+        env = dict(self.env, **extra)
+        proc = subprocess.Popen([LAUNCHER, "serve", *args], env=env, cwd=self.home, text=True,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(self.reap, proc)
+        lines = []
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            line = proc.stderr.readline()
+            if not line:
+                break
+            lines.append(line)
+            match = re.search(r"on (http://127\.0\.0\.1:([0-9]+))", line)
+            if match:
+                return proc, match.group(1), lines
+        proc.kill()
+        self.fail("serve did not start: " + "".join(lines) + proc.stderr.read())
+
+    @staticmethod
+    def reap(proc):
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        proc.stdout.close()
+        proc.stderr.close()
+
+    def run_serve(self, *args, **extra):
+        return subprocess.run([LAUNCHER, "serve", *args], env=dict(self.env, **extra), cwd=self.home,
+                              capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+
+    def get(self, url, token=None):
+        request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"} if token else {})
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return response.status
+        except urllib.error.HTTPError as exc:
+            return exc.code
+
+    def test_usage_errors(self):
+        for args in ((), ("a", "b"), ("--port", "70000", "s"), ("--client", "slack", "s"), ("--host", "x", "s")):
+            result = self.run_serve(*args)
+            self.assertEqual(result.returncode, 2, (args, result.stderr))
+        self.assertEqual(self.run_serve("--help").returncode, 0)
+
+    def test_voice_is_explicit_and_needs_both_local_components(self):
+        self.assertEqual(self.run_serve("demo", "--voice").returncode, 2)
+        creds = dict(TELEGRAM_BOT_TOKEN="synthetic-bot", TELEGRAM_ALLOWED_CHAT_IDS="42")
+        args = ("demo", "--client", "telegram", "--voice")
+        self.assertIn("setup voice", self.run_serve(*args, **creds).stderr)
+        bundle = (Path(self.home) / ".local/share/h-agent/telegram-voice"
+                  / ("bryce-v1-" + sys.implementation.cache_tag))
+        bundle.mkdir(mode=0o700, parents=True)
+        (bundle / "lib").mkdir()
+        for suffix in ("", ".json"):
+            (bundle / ("en_US-bryce-medium.onnx" + suffix)).touch()
+        self.assertIn("voice support", self.run_serve(*args, **creds).stderr)
+        (Path(self.home) / "ui/h_ui/surfaces/telegram/voice.py").touch()
+        proc, _, _ = self.start(*args, **creds)
+        record = Path(self.home) / "client.json"
+        for _ in range(100):
+            if record.exists() and record.stat().st_size:
+                break
+            time.sleep(0.05)
+        env = json.loads(record.read_text())["env"]
+        self.assertIn("TELEGRAM_VOICE_HELPER", env)
+        self.assertEqual(env["TELEGRAM_VOICE_DIR"], str(bundle))
+        proc.terminate()
+        self.assertEqual(proc.wait(10), 0)
+
+    def test_spaced_edge_preserves_a_session_named_edge(self):
+        creds = dict(TELEGRAM_BOT_TOKEN="synthetic-bot", TELEGRAM_ALLOWED_CHAT_IDS="42")
+
+        def launch(*args):
+            return self.run_serve("--client", "telegram", *args, **creds).stderr
+
+        self.assertIn("setup voice'", launch("--voice", "edge", "--port", "0"))
+        self.assertIn("setup voice edge'", launch("--voice", "edge", "bot"))
+        self.assertIn("setup voice edge'", launch("bot", "--voice", "edge"))
+        self.assertIn("setup voice edge'", launch("--voice", "edge", "--port", "0", "edge"))
+        self.assertIn("exactly one SESSION", launch("--voice", "other", "bot"))
+        self.assertIn("exactly one SESSION", launch("--voice", "edge", "bot", "extra"))
+        self.assertIn("exactly one SESSION", launch("--voice=edge"))
+
+    def test_edge_requires_explicit_selection_and_separate_setup(self):
+        creds = dict(TELEGRAM_BOT_TOKEN="synthetic-bot", TELEGRAM_ALLOWED_CHAT_IDS="42")
+        args = ("demo", "--client", "telegram")
+        self.assertEqual(self.run_serve("demo", "--voice=edge").returncode, 2)
+        for invalid in [("--voice=other",), ("--voice=",), ("--voice", "--voice=edge"),
+                        ("--voice=edge", "--voice")]:
+            self.assertEqual(self.run_serve(*args, *invalid, **creds).returncode, 2)
+        self.assertIn("setup voice edge", self.run_serve(*args, "--voice=edge", **creds).stderr)
+        root = Path(self.home) / ".local/share/h-agent/telegram-voice"
+        bundle = root / ("edge-v1-" + sys.implementation.cache_tag)
+        bundle.mkdir(mode=0o700, parents=True)
+        (bundle / "lib/edge_tts").mkdir(parents=True)
+        (bundle / "lib/edge_tts/__init__.py").touch()
+        (Path(self.home) / "ui/h_ui/surfaces/telegram/voice.py").touch()
+        # An Edge installation cannot turn an ordinary --voice launch into an online call.
+        self.assertIn("setup voice'", self.run_serve(*args, "--voice", **creds).stderr)
+        record = Path(self.home) / "client.json"
+        for flags in [("--voice=edge",), ("--voice", "edge")]:
+            proc, _, lines = self.start("--client", "telegram", *flags, "bot", **creds)
+            self.assertIn("Microsoft", "".join(lines))
+            self.assertIn("session bot on ", "".join(lines))
+            for _ in range(100):
+                if record.exists() and record.stat().st_size:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(json.loads(record.read_text())["env"]["TELEGRAM_VOICE_DIR"], str(bundle))
+            proc.terminate()
+            self.assertEqual(proc.wait(10), 0)
+            record.unlink()
+
+    def test_temporary_token_and_clean_stop(self):
+        proc, url, lines = self.start("demo", "--port", "0")
+        path = re.search(r"bearer token in (\S+)", "".join(lines)).group(1)
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        token = Path(path).read_text().strip()
+        self.assertNotIn(token, "".join(lines))
+        self.assertEqual(self.get(url + "/healthz"), 200)
+        self.assertEqual(self.get(url + "/api/v1/capabilities"), 401)
+        self.assertEqual(self.get(url + "/api/v1/capabilities", token), 200)
+        proc.send_signal(signal.SIGTERM)
+        self.assertEqual(proc.wait(20), 0)
+        self.assertFalse(os.path.exists(path))
+        self.assertRaises(OSError, socket.create_connection, ("127.0.0.1", int(url.rsplit(":", 1)[1])), 2)
+
+    def test_given_token_and_busy_port(self):
+        proc, url, lines = self.start("demo", H_AGENT_SERVE_TOKEN="given-token-0123456789")
+        self.assertNotIn("bearer token in", "".join(lines))
+        self.assertEqual(self.get(url + "/api/v1/capabilities", "given-token-0123456789"), 200)
+        busy = self.run_serve("--port", url.rsplit(":", 1)[1], "demo")
+        self.assertEqual(busy.returncode, 1, busy.stderr)
+        proc.send_signal(signal.SIGINT)
+        self.assertEqual(proc.wait(20), 0)
+
+    def test_client_gets_only_its_environment_and_stops_with_the_service(self):
+        proc, url, _ = self.start("--client", "telegram", "demo", TELEGRAM_BOT_TOKEN="synthetic-bot",
+                                  TELEGRAM_ALLOWED_CHAT_IDS="42", TELEGRAM_API_BASE="http://127.0.0.1:9/bot",
+                                  OPENAI_API_KEY="synthetic-hosted", PYTHONPATH="/nowhere")
+        record = Path(self.home) / "client.json"
+        for _ in range(100):
+            if record.exists() and record.stat().st_size:
+                break
+            time.sleep(0.1)
+        client = json.loads(record.read_text())
+        self.assertEqual(set(client["env"]), {"PATH", "HOME", "LANG", "BACKEND_URL", "BACKEND_TOKEN",
+                                              "TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_CHAT_IDS",
+                                              "TELEGRAM_API_BASE"})
+        self.assertEqual(client["env"]["BACKEND_URL"], url)
+        proc.send_signal(signal.SIGHUP)
+        self.assertEqual(proc.wait(20), 0)
+        self.assertRaises(ProcessLookupError, os.kill, client["pid"], 0)
+
+    def test_runs_get_the_caller_environment_without_service_secrets(self):
+        fake = Path(self.home) / "bin"
+        fake.mkdir()
+        (fake / "claude").write_text("""#!/bin/sh
+cat >/dev/null
+for k in H_AGENT_SERVE_TOKEN BACKEND_URL BACKEND_TOKEN TELEGRAM_BOT_TOKEN TELEGRAM_ALLOWED_CHAT_IDS \\
+    TELEGRAM_API_BASE TELEGRAM_VOICE_HELPER TELEGRAM_VOICE_DIR AGENT_NAME; do eval "v=\\${$k+set}"; echo "$k=$v"; done >"$HOME/run-env"
+pwd >>"$HOME/run-env"
+echo '{"type":"result","subtype":"success","is_error":false,"result":"synthetic answer"}'
+""")
+        (fake / "claude").chmod(0o700)
+        token = "given-token-0123456789"
+        proc, url, _ = self.start("demo", PATH=f"{fake}:{os.environ['PATH']}", AGENT_CLI="claude",
+                                  AGENT_MCP="0", AGENT_CAPTURE="0", AGENT_NAME="caller",
+                                  H_AGENT_SERVE_TOKEN=token, BACKEND_URL="http://127.0.0.1:1",
+                                  BACKEND_TOKEN="synthetic", TELEGRAM_BOT_TOKEN="synthetic",
+                                  TELEGRAM_VOICE_HELPER="synthetic", TELEGRAM_VOICE_DIR="synthetic",
+                                  TELEGRAM_ALLOWED_CHAT_IDS="42", TELEGRAM_API_BASE="http://127.0.0.1:2")
+        request = urllib.request.Request(url + "/api/v1/runs", json.dumps({"prompt": "hi"}).encode(),
+                                         {"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=10) as response:
+            run = json.load(response)["run_id"]
+        for _ in range(100):
+            with urllib.request.urlopen(urllib.request.Request(
+                    f"{url}/api/v1/runs/{run}", headers={"Authorization": f"Bearer {token}"}), timeout=10) as r:
+                state = json.load(r)
+            if state["status"] != "running":
+                break
+            time.sleep(0.1)
+        self.assertEqual(state["status"], "completed", state)
+        lines = Path(self.home, "run-env").read_text().splitlines()
+        self.assertEqual([line for line in lines if line.endswith("=set")], ["AGENT_NAME=set"])
+        self.assertEqual(lines[-1], self.home)
+        proc.send_signal(signal.SIGTERM)
+        self.assertEqual(proc.wait(20), 0)
+
+    def test_client_exit_stops_the_service(self):
+        Path(self.home, "exit-now").touch()
+        proc, url, _ = self.start("demo", "--client=telegram", TELEGRAM_BOT_TOKEN="synthetic-bot",
+                                  TELEGRAM_ALLOWED_CHAT_IDS="42")
+        self.assertEqual(proc.wait(20), 1)
+        self.assertRaises(OSError, socket.create_connection, ("127.0.0.1", int(url.rsplit(":", 1)[1])), 2)
+
+    def test_named_and_default_bot_selection(self):
+        config = Path(self.home) / "config path"
+        self.env["XDG_CONFIG_HOME"] = str(config)
+        directory = config / "h-agent" / "clients" / "telegram"
+        for parent in (config, config / "h-agent", directory.parent, directory):
+            parent.mkdir(mode=0o700)
+        for name, chat in (("default", 101), ("work", 202)):
+            path = directory / (name + ".json")
+            path.write_text(json.dumps({"bot_token": f"42:SYNTHETIC_{chat}", "allowed_chat_id": chat}))
+            path.chmod(0o600)
+        legacy = {"TELEGRAM_BOT_TOKEN": "42:SYNTHETIC_303", "TELEGRAM_ALLOWED_CHAT_IDS": "303"}
+        (Path(self.home) / "exit-now").touch()
+        record = Path(self.home) / "client.json"
+        for selector, extra, expected in (("telegram", {}, "101"), ("telegram", legacy, "303"),
+                                          ("telegram:work", legacy, "202"), ("telegram:default", legacy, "101")):
+            result = self.run_serve("demo", "--client=" + selector, **extra)
+            self.assertEqual(result.returncode, 1)  # stub exits after recording
+            self.assertNotIn("SYNTHETIC_", result.stdout + result.stderr)
+            client_env = json.loads(record.read_text())["env"]
+            self.assertEqual(client_env["TELEGRAM_ALLOWED_CHAT_IDS"], expected)
+            self.assertNotIn("TELEGRAM_API_BASE", client_env)
+            record.unlink()
+        for selector, extra in (("telegram:missing", legacy), ("telegram:", legacy),
+                                ("telegram:../work", {}), ("telegram:a:b", {}),
+                                ("telegram", {"TELEGRAM_ALLOWED_CHAT_IDS": "101"}),
+                                ("telegram", {"TELEGRAM_BOT_TOKEN": "42:SYNTHETIC_303"})):
+            result = self.run_serve("--client", selector, "demo", **extra)
+            self.assertEqual(result.returncode, 2)
+            self.assertNotIn("SYNTHETIC_", result.stdout + result.stderr)
+            self.assertNotIn("http://127.0.0.1", result.stderr)
+            self.assertFalse(record.exists())
+        self.assertEqual(self.run_serve("--client", "telegram", "--client", "telegram:work",
+                                        "demo").returncode, 2)
+
+    def test_client_refusals_before_binding(self):
+        base = {"TELEGRAM_BOT_TOKEN": "synthetic-bot", "TELEGRAM_ALLOWED_CHAT_IDS": "42"}
+        for change in ({"TELEGRAM_ALLOWED_CHAT_IDS": "1,2"}, {"TELEGRAM_ALLOWED_CHAT_IDS": "-5"},
+                       {"TELEGRAM_BOT_TOKEN": ""}, {"TELEGRAM_API_BASE": "https://api.telegram.org"},
+                       {"H_AGENT_UI_PATH": "/nonexistent"}, {"H_AGENT_UI_PATH": "relative"}):
+            result = self.run_serve("--client", "telegram", "demo", **dict(base, **change))
+            self.assertEqual(result.returncode, 2, (change, result.stderr))
+            self.assertNotIn("http://127.0.0.1", result.stderr, change)
+        # A disposable h_ui without the client shadows any installed one.
+        empty = Path(self.home) / "empty-ui" / "h_ui"
+        empty.mkdir(parents=True)
+        (empty / "__init__.py").write_text("")
+        result = self.run_serve("--client", "telegram", "demo", H_AGENT_UI_PATH=str(empty.parent), **base)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("(h_ui.surfaces.telegram)", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

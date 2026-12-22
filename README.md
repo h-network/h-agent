@@ -1,359 +1,88 @@
 <div align="center">
-
-<img src="assets/banner.png" alt="H-AGENT" width="760">
-
-<br/>
+<img src="assets/banner.png" alt="h-agent" width="640">
 
 [![CI](https://github.com/h-network/h-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/h-network/h-agent/actions/workflows/ci.yml)
 [![License: PolyForm Noncommercial 1.0.0](assets/badges/license.svg)](LICENSE)
-![Agents: claude codex agy grok](assets/badges/agents.svg)
+![Agents: Claude, Codex, agy and Grok](assets/badges/agents.svg)
 ![Runtime: Bash 4+](assets/badges/bash.svg)
 
 </div>
 
 # h-agent
 
-`h-agent` launches Claude Code, Codex, agy or [Grok Build](https://github.com/xai-org/grok-build) with consistent unattended-mode
-flags. It captures each agent's commands to a local log, forks sessions, tunes
-reasoning effort, and can point Claude Code at a local inference endpoint.
+Run **Claude Code, Codex, Grok Build or agy** from one command line. Start a conversation in the terminal, switch assistants between turns and pick it up in Telegram or your own app.
 
-The wrapper is standalone: it does not create a user, change identity, or
-assume a particular username or home path. The selected CLI runs as the caller
-and inherits that caller's `HOME` and configuration files.
+## Demo
 
-> **New here?** The [**Quickstart**](https://github.com/h-network/h-agent/wiki)
-> walks through install → first run → reading the command log.
+```console
+$ h-agent run codex --session ospf "Remember R1 has router ID 10.0.0.1. Just acknowledge."
+Got it. R1 has router ID 10.0.0.1.
+
+$ h-agent run claude --session ospf "What is our router name and ID?"
+Your router is R1, and its router ID is 10.0.0.1.
+```
+
+Both commands use `--session ospf`. h-agent saves successful exchanges locally and sends recent history to the next provider. Omit `--session` for a one-off question.
+
+**[Try the hands-on tour](https://github.com/h-network/h-agent/wiki/Feature-tour)** · [Watch a three-CLI handoff](https://github.com/h-network/h-agent/wiki#watch-a-handoff)
+
+## Why h-agent
+
+- **Choose a login or a local model.** Keep separate work and personal accounts, or probe a local endpoint and save it as a launch profile.
+- **Automate the same workflow.** Ask for plain text, one JSON result or a stream of progress and tool events.
+- **Bring your tools.** Register a local MCP command or an HTTPS server once for Claude, Codex and Grok.
+- **Connect other clients.** Stream replies over a local REST API with server-sent events, or pair a Telegram bot.
 
 ## Install
 
-Install for the current user with one command:
+Install from **main** in a trusted working directory with Bash 4+, curl and Python 3.8+. Use Python 3.10+ for Telegram and jq for profiles, provider probes and MCP.
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/main/install.sh | bash
-```
-
-This installs `h-agent` plus Claude Code `2.1.311`, Codex CLI `0.166.0`,
-Grok Build `1.0.112` and the latest agy available from its official installer.
-Claude Code, Codex CLI and Grok Build are
-left untouched when the exact versions are already installed. Installation does
-not require `sudo`.
-
-Set `GROK_VERSION` to select another Grok release. The installer uses the
-[official Grok installer](https://x.ai/cli/install.sh) and links only
-`grok` into `~/.local/bin`. The vendor's extra aliases stay in `~/.grok/bin`.
-An existing, separately managed `~/.local/bin/grok` at a different version
-is left in place and reported in the install summary. If you already manage
-your own CLIs, use `H_AGENT_INSTALL_CLIS=0` and put the official `grok`
-executable on `PATH`.
-
-Each CLI is installed independently: if one fails to download or install (a
-dead installer URL, a bad release, etc.), the installer prints which one
-failed and why, then continues with the rest — the other CLIs, `h-agent`
-itself, `seedProfile`/`setupConfigDir`, and config seeding all still run. The
-script only exits nonzero, with a final ok/failed summary, after everything
-else has been attempted.
-
-The installer also seeds unattended defaults in the invoking identity's
-`$HOME`: Claude's completed-onboarding state and settings (including a status
-line and a 500k-token auto-compact window for the default Sonnet/Opus models),
-Codex's update/approval/sandbox defaults, agy's command-capture hooks
-(`~/.gemini/config/hooks.json`) and Grok's capture file
-(`~/.grok/hooks/h-agent-capture.json`). Missing values are added, but existing user
-values are never replaced. Project trust is granted only to the directory from
-which the installer is run. The installer does not create or switch users and
-works the same for root or any provisioned user/UID.
-
-Choose a different h-agent prefix or stage a package by setting the same
-variables supported by the Makefile:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/main/install.sh | \
-  PREFIX=/opt/h-agent DESTDIR=/tmp/package-root bash
-```
-
-Set `H_AGENT_VERSION` to install another Git ref, `H_AGENT_REPOSITORY` to use a
-fork, or `H_AGENT_INSTALL_URL` to download `h-agent` itself from a custom URL.
-`seedProfile`, `setupConfigDir`, their shared library, and `h-agent-capture`
-download as siblings of that URL by default (same directory, their own
-filenames); override them individually with `H_AGENT_SEEDPROFILE_URL`,
-`H_AGENT_SETUPCONFIGDIR_URL`, `H_AGENT_PROFILELIB_URL`, and
-`H_AGENT_CAPTURE_URL` if they live elsewhere.
-Set `H_AGENT_INSTALL_CLIS=0` to install only the h-agent scripts, without any
-CLI. When `DESTDIR` is set, the installer stages only those scripts and never
-changes the invoking user's CLI installations or configuration. Set
-`H_AGENT_SEED_CONFIG=0` to leave CLI configuration untouched. Merging defaults
-into an existing Claude JSON file uses `jq` when present, otherwise `perl`
-(its `JSON::PP` is a core module, and `perl` ships by default on Ubuntu,
-Debian, and macOS where `jq` does not) — so a full merge needs no extra
-package on a typical base image. If neither is available, only the
-first-run-critical flags (`hasCompletedOnboarding`, `skipDangerousModePermissionPrompt`)
-are injected and other defaults are skipped; existing values are never
-replaced in any case.
-
-System-wide (typically requires elevated permissions):
-
-```sh
-make install
-```
-
-For one user, choose a prefix inside that user's home directory:
-
-```sh
-make install PREFIX="$HOME/.local"
+```bash
+installer=$(curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/main/install.sh) &&
+  H_AGENT_VERSION=main bash -c "$installer"
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Packagers can set `DESTDIR`, `PREFIX`, or `bindir` independently. To stage a
-package, for example:
+The installer sets up h-agent and the four CLIs for your user account. It also tries to install h-ui for Telegram. [Already have the CLIs?](docs/install.md#install)
 
-```sh
-make install DESTDIR=/tmp/package-root PREFIX=/usr
-```
-
-The target machine must provide Bash 4 or newer. A Makefile installation does
-not install the agent CLIs; use the one-line installer above or provide a
-supported CLI on `PATH`.
+**Agents run as your OS user with unattended permissions by default.** Use an isolated environment. The seeded Codex configuration allows full access. [Check permissions](docs/cli.md#permissions)
 
 ## Use
 
-```sh
-h-agent                 # AGENT_CLI, or claude by default
-h-agent claude --resume
-h-agent agy
-h-agent codex
-h-agent grok
-h-agent fork                    # fork your most recent claude session
-h-agent fork <session-id>       # fork a specific session (original untouched)
-h-agent fork codex [<id>]       # same for codex (fork subcommand; unverified)
-h-agent fork grok [<id>]        # fork the latest Grok session or a specific ID
-h-agent mcp add NAME --url URL --token-file FILE   # register an MCP server once
-h-agent mcp add NAME -- cmd args                   # ...or a stdio server
-h-agent mcp list                                   # also: remove
-h-agent codex mcp list          # a CLI's own mcp command
-h-agent probeProvider http://localhost:8000
-h-agent probeProvider http://localhost:8000 my-model
-h-agent --log                   # print the capture log
-h-agent --log claude            # only claude's entries
-h-agent --help
+In a trusted Git repository, sign in with a device code and use Codex for this shell. For API keys or multiple logins, use `h-agent setup codex`.
+
+```bash
+h-agent account login codex default
+export AGENT_CLI=codex
+h-agent run "What does OSPF stand for?"
 ```
 
-Approval prompts are skipped by default. This is intended for externally
-sandboxed environments. Set `AGENT_SKIP_PERMISSIONS=0` when that is not
-appropriate.
+Run these independently. Use `h-agent setup claude` or `h-agent setup grok` before switching to that CLI.
 
-All configuration is supplied at runtime, so the same installation works for
-any account and home directory:
-
-- `AGENT_CLI`: default CLI (`claude`)
-- `AGENT_SKIP_PERMISSIONS`: `1` to add unattended-mode flags (default), `0` not to
-- `AGENT_CLAUDE_TOOLS`: space-separated Claude tool list; empty means unrestricted
-- `AGENT_IDLE_COMPACTION`: `0` (default) turns claude's idle compaction off for the launch, `1` leaves it on; passed via `--settings`, so it beats `settings.json`
-- `AGENT_EFFORT` sets reasoning effort for all four CLIs. It defaults to `high`. An empty value uses the CLI's default. Claude and agy take `--effort`, Codex takes a `-c model_reasoning_effort` override and Grok takes `--reasoning-effort`. Supported values depend on the selected model.
-- `AGENT_PROVIDER_URL`: local endpoint URL (Claude only)
-- `AGENT_PROVIDER_MODEL`: model exposed by the endpoint
-- `AGENT_PROVIDER_SMALL_MODEL`: optional smaller model
-- `AGENT_PROVIDER_TOKEN`: optional endpoint token
-- `AGENT_CAPTURE` enables logging by default. Set it to `0` to disable logging.
-- `AGENT_CAPTURE_FILE`: capture log path (default `~/.local/state/h-agent/commands.jsonl`)
-- `AGENT_NAME`: instance label recorded as `name` in each log entry (e.g. a framework's per-agent name)
-
-### Grok Build
-
-Sign in once with `h-agent grok login` or use your existing Grok authentication.
-Run `h-agent grok --version` to check the selected binary.
-
-```sh
-h-agent grok                                      # interactive
-AGENT_CLI=grok h-agent -p "Summarize this repo"   # one shot
-h-agent grok -p "What changed?" --output-format json
-h-agent grok -p "Review the diff" --output-format streaming-json
-AGENT_SKIP_PERMISSIONS=0 AGENT_EFFORT=medium h-agent grok
-h-agent grok --continue
-h-agent fork grok
-h-agent --log grok
+```bash
+h-agent claude                                      # Open the native interface
+h-agent run codex --json "Summarize this project"   # One result for a script
+h-agent run grok --session ospf --stream "Recap"    # Continue the demo
+h-agent session list                                # List saved conversations
+h-agent probeProvider http://127.0.0.1:8000          # Test a local model server
+h-agent serve --port 8765 ospf                      # Start the API on loopback
 ```
 
-The launcher passes through [Grok's native output](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/14-headless-mode.md),
-stdin and exit status. `json` returns a single object. `streaming-json` emits
-one event per line. Grok's default launcher flags are `--always-approve` and
-`--reasoning-effort high`. An explicit `--permission-mode`, `--effort` or
-`--reasoning-effort` takes precedence over the corresponding default.
-`AGENT_SKIP_PERMISSIONS=0` leaves approvals to Grok. The launcher leaves
-Grok's sandbox settings alone. Use `AGENT_EFFORT=''` for a model that
-doesn't support effort levels.
+For Telegram, stop the API with Ctrl-C, run `h-agent setup telegram work`, then `h-agent serve --client telegram:work ospf`. The paired chat can use the agent’s tools.
 
-`h-agent fork grok` uses `--continue --fork-session`. Supplying an ID
-uses `--resume ID --fork-session`. Grok keeps its own session files.
-The Claude-specific `AGENT_PROVIDER_URL` setting stops a Grok launch
-with exit code 3. Unset it and use Grok's own model configuration.
-The named profile helpers cover Claude and Codex. Set `GROK_HOME`
-directly for a separate Grok configuration directory.
+## Documentation
 
-#### MCP servers in Grok
-
-`h-agent mcp add` manages the shared registry. On launch, h-agent uses
-`grok mcp add` for missing HTTP and stdio servers. Grok saves these entries
-in its user configuration. A same-name native entry is preserved. If the
-settings differ, h-agent warns and keeps the native configuration.
-To apply a changed registry entry, remove the old native entry first.
-
-```sh
-h-agent mcp add docs --url https://docs.example.org/mcp --token-file "$HOME/.config/docs/token"
-h-agent grok
-h-agent grok mcp list
-h-agent mcp remove docs
-h-agent grok mcp remove --scope user docs
-```
-
-HTTP bearer tokens are resolved at launch. Grok stores an environment
-reference in the header. Stdio `--env` values are stored literally in
-both configurations, so avoid putting secrets there. `AGENT_MCP=0` skips
-registration and token loading. Servers already in Grok's configuration
-remain registered until removed with its native command.
-
-### Command capture
-
-For all four CLIs, `h-agent` records what the agent does to a local
-JSON Lines log, one record per hook event. It logs session boundaries and shell
-commands only — `SessionStart`, session end (`SessionEnd`, or `Stop` on agy),
-and the before-tool event scoped to the shell command (`Bash` on claude/codex,
-`run_command` on agy and `run_terminal_command` on Grok). It is **on by default**. Set `AGENT_CAPTURE=0` to turn it
-off.
-
-How the hooks are wired differs per CLI, and none of it clobbers your own
-config:
-- **Claude** — inline per launch via `--settings` (merged with your settings).
-- **Codex** — inline per launch via a `-c` TOML override plus
-  `--dangerously-bypass-hook-trust` (Codex requires hooks to be trusted, and
-  that can't be set through `-c` — consistent with h-agent already running Codex
-  in bypass mode).
-- **agy** — a global `~/.gemini/config/hooks.json` seeded at install (merged
-  into any existing file). Because it's global, it captures **every** agy run on
-  the machine, not only those launched through h-agent.
-- **Grok** uses `$GROK_HOME/hooks/h-agent-capture.json`, seeded by `install.sh`
-  under `~/.grok` by default. The hook runs the capture script only when
-  h-agent supplies its path. An existing hook file is preserved. If you
-  use a custom `GROK_HOME`, set it when running the installer too.
-
-One capture script serves all four. It converts each CLI's payload into a
-record containing **commands and metadata
-only** — event, tool name, the command, the tool-use/session ids, and the cwd.
-Prompts and tool output are never logged. The log is created mode `600` at
-`AGENT_CAPTURE_FILE`. agy hooks are synchronous and require a control response,
-which the capture always emits first, so capture can never block or deny an agy
-tool call.
-
-Capture never interferes with the agent: the hook always exits successfully,
-tolerates malformed input and an unwritable log, and needs no `jq`. It parses
-payloads with `perl` (core `JSON::PP`); without `perl` it still records a
-minimal, payload-free line per event. Note that logged commands can contain
-secrets — the log is local and private, but it is plaintext.
-
-To distinguish agents a framework spins up, set `AGENT_NAME` when launching:
-each log entry then carries a `name` field, and the `[agent]` tag becomes
-`[agent:name]`.
-
-```sh
-AGENT_NAME=researcher h-agent claude
-```
-
-Read the log back with `h-agent --log`, which prints one line per event
-(timestamp, agent/name, short `#session`, event, tool, command). Pass a filter
-to narrow to one CLI, one `AGENT_NAME`, or a session id (whole or a leading
-prefix like the short `#id`), e.g. `h-agent --log claude`,
-`h-agent --log researcher`, or `h-agent --log abcd1234`. It reads
-`AGENT_CAPTURE_FILE`, formats with `perl` when available, and otherwise prints
-the raw JSON Lines.
-
-Codex hook dispatch has been reported to be unreliable in some front-ends, so
-confirm commands actually appear in the log for your Codex version.
-
-### Probe a local provider
-
-`h-agent probeProvider <url> [model-id]` checks that a local endpoint is
-actually usable by Claude Code. It discovers models from the OpenAI-compatible
-`/v1/models` route, falling back to Ollama's `/api/tags`, and then sends a real
-Anthropic-protocol request to `/v1/messages`. Passing a model ID verifies that
-the endpoint lists that exact model before probing it; otherwise the first
-discovered model is used.
-
-The probe distinguishes a cold-load timeout, a missing Anthropic route, and an
-HTTP response that is not an Anthropic message. On success it prints shell
-exports for `AGENT_PROVIDER_URL` and `AGENT_PROVIDER_MODEL` (and
-`AGENT_PROVIDER_TOKEN` when supplied). The command exits 0 when verified, 1
-when unusable, and 2 for invalid usage.
-
-The diagnostic requires `curl` and `jq`. Model listing uses a 10-second
-timeout. Set `PROBE_TIMEOUT` to change the message-probe timeout from its
-90-second default, and set `AGENT_PROVIDER_TOKEN` when the endpoint requires an
-API key:
-
-```sh
-PROBE_TIMEOUT=180 AGENT_PROVIDER_TOKEN=local-secret \
-  h-agent probeProvider http://localhost:8000/v1
-```
-
-### Named profiles
-
-Claude and Codex use their default profiles at `$HOME/.claude` and `$HOME/.codex`.
-Two commands, installed alongside `h-agent`, create isolated, named copies of
-that default profile — for running multiple concurrent agents on one host
-without them sharing config, skills, or (unless asked) logins. Neither ever
-overwrites a file that already exists in the target profile, so re-running
-either is always safe.
-
-`setupConfigDir` is interactive: it prints `export`/`unset` lines for you to
-`eval`, so it can switch your current shell.
-
-```sh
-eval "$(setupConfigDir work)"     # ~/.claude-work + ~/.codex-work, no login
-eval "$(setupConfigDir work --same)"  # ...and copy today's logins across
-eval "$(setupConfigDir default)"  # back to the shared ~/.claude + ~/.codex
-setupConfigDir                    # show what this shell is currently on
-```
-
-`seedProfile` is noninteractive, for subprocesses and automation — one CLI
-per call, printing the resulting variable rather than exporting it itself.
-Login credentials are never copied; a seeded profile is unauthenticated by
-design.
-
-```sh
-seedProfile claude ci-run           # CLAUDE_CONFIG_DIR=/home/you/.claude-ci-run
-seedProfile --export codex ci-run   # export CODEX_HOME=/home/you/.codex-ci-run
-```
-
-Both validate the profile name (no path traversal, alphanumeric/`.`/`_`/`-`
-only) and refuse `agy`: it has no config-dir override of its own (it reads
-`~/.gemini/antigravity-cli` straight off `HOME`), so isolating it would mean
-splitting `HOME` entirely rather than pointing an env var elsewhere.
-
-## Develop
-
-Run `make test` from the repository root for the fast regression suite in
-`tests/ci/`. It uses Bash, Make, GNU coreutils, curl, jq, Perl with
-`JSON::PP`, and Python 3 for a local HTTP server. No vendor downloads or
-credentials are needed. [GitHub Actions](.github/workflows/ci.yml) runs
-the same command and checks the launcher and CI scripts with ShellCheck.
-
-Run `make test-offline` only in a disposable lab VM. “Offline” means
-`tests/offline/lab-test` runs outside CI. By default it downloads and runs
-vendor installers. Set `H_AGENT_INSTALL_CLIS=0` to use preinstalled CLIs
-on `PATH`.
-
-The command checks `--version` and `--help` for Claude, Codex, agy, and Grok,
-then switches Claude and Codex profiles and verifies that changes persist.
-Only Claude runs live inference. It calls a real MCP tool and the lab checks
-the session start and end hooks. No cloud login is needed. Replace both
-placeholders with an Anthropic-compatible lab endpoint and a model it serves.
-
-```sh
-AGENT_PROVIDER_URL='https://lab.example.invalid' \
-AGENT_PROVIDER_MODEL='your-lab-model' \
-make test-offline
-```
+| Guide | What it covers |
+| --- | --- |
+| [Install and upgrade](docs/install.md) | Existing CLIs, pinned installs, private defaults and packaging |
+| [CLI reference](docs/cli.md) | Interactive launches, scripts, sessions, history limits and streaming |
+| <a name="vendor-accounts"></a><a name="launch-profiles"></a><a name="named-profiles"></a>[Accounts and profiles](docs/profiles.md) | Separate logins, model selection, effort and launch settings |
+| [Local inference](docs/local-inference.md) | Probe an endpoint, save a profile and use a local model |
+| <a name="mcp-servers"></a>[MCP and logs](docs/tools.md) | Stdio, HTTPS, provider connectors and command capture |
+| [REST and SSE](docs/serve.md) · [OpenAPI](api/v1/openapi.yaml) | Submit, follow and cancel runs, manage sessions and build clients |
+| [Telegram](docs/serve.md#telegram-setup) | Pair a bot, switch CLIs, run multiple bots and try [offline Bryce or online Ryan](docs/serve.md#spoken-replies) |
+| <a name="develop"></a>[Development](docs/install.md#develop) | Test dependencies, CI and offline lab checks |
 
 ## License
 
-[PolyForm Noncommercial 1.0.0](LICENSE). Third-party agent CLIs remain under
-their vendors' separate terms; see [NOTICE](NOTICE). Project and h-network
-names are covered by the [trademark policy](TRADEMARKS.md).
+[PolyForm Noncommercial 1.0.0](LICENSE). Third-party CLIs retain their own licenses. See [NOTICE](NOTICE) and [trademarks](TRADEMARKS.md).

@@ -5,9 +5,16 @@ root=$(CDPATH='' cd -- "$(dirname -- "$0")/../../h-app" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home" AGENT_MCP_FILE="$tmp/mcp.json"
-unset AGENT_CLI AGENT_EFFORT AGENT_SKIP_PERMISSIONS AGENT_PROVIDER_URL AGENT_MCP \
+unset AGENT_CLI AGENT_EFFORT AGENT_SKIP_PERMISSIONS AGENT_PROVIDER_URL AGENT_MCP AGENT_PROVIDER_MODEL \
+    AGENT_PROVIDER_TOKEN XAI_API_KEY GROK_MODELS_BASE_URL GROK_MODELS_LIST_URL GROK_AUTH_PROVIDER_COMMAND \
+    GROK_DEFAULT_MODEL \
     AGENT_CAPTURE H_AGENT_GROK_CAPTURE HAGENT_MCP_TOKEN_docs
 mkdir -p "$HOME" "$tmp/bin" "$tmp/work dir"
+# Keep native Grok behaviour in these checks; h-agent-test covers the
+# interactive launch profile.
+unset XDG_CONFIG_HOME AGENT_LAUNCH_PROFILE GROK_AUTO_COMPACT_THRESHOLD_PERCENT
+(umask 077 && mkdir -p "$HOME/.config/h-agent/profiles")
+echo '{"memory":true,"subagents":true,"web_search":true}' >"$HOME/.config/h-agent/profiles/default.json"
 cd "$tmp/work dir"
 fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
 
@@ -32,6 +39,11 @@ elif [ "${1:-}" = mcp ]; then
     echo "native mcp"
 else
     printf '%s\n' "$PWD" "${H_AGENT_GROK_CAPTURE:-}" "${HAGENT_MCP_TOKEN_docs:+present}" >"$HOME/session"
+    # The local route: endpoint, token helper output and hosted key.
+    # Hosted and auth settings by class or presence only; nothing is run.
+    key=${XAI_API_KEY:+other}; [ "${XAI_API_KEY:-}" != local-endpoint-no-token ] || key=placeholder
+    printf '%s\n' "${GROK_MODELS_BASE_URL-}" "$key${GROK_MODELS_LIST_URL:+list}" \
+        "${GROK_AUTO_COMPACT_THRESHOLD_PERCENT-}" "${GROK_AUTH_PROVIDER_COMMAND:+command}" >"$HOME/local"
     if [ "${TEST_STREAM:-}" = 1 ]; then
         cat >"$HOME/stdin"
         printf 'native stdout\n'
@@ -81,8 +93,42 @@ AGENT_CLI=grok agent fork session-1 -p "follow up"
 expect_argv --always-approve --reasoning-effort high --resume session-1 --fork-session -p "follow up"
 status=0
 AGENT_PROVIDER_URL=http://localhost agent grok 2>"$tmp/error" || status=$?
-test "$status" = 3 || fail 'ignored Claude-only provider'
-test ! -s "$HOME/argv" || fail 'launched Grok despite Claude-only provider'
+test "$status" = 3 || fail 'local endpoint without a model'
+test ! -s "$HOME/argv" || fail 'launched Grok without a local model'
+
+# A local endpoint uses Grok's own model catalog route with a fixed,
+# non-secret key in place of any hosted key, auth command or catalog.
+XAI_API_KEY=synthetic-xai GROK_MODELS_LIST_URL=https://synthetic.invalid \
+    GROK_AUTH_PROVIDER_COMMAND=/synthetic/never-run AGENT_PROVIDER_URL=http://lab:8000/v1 \
+    AGENT_PROVIDER_MODEL=qwen agent grok 2>"$tmp/error"
+expect_argv --model qwen --always-approve --reasoning-effort high
+printf '%s\n' http://lab:8000/v1 placeholder '' '' | cmp - "$HOME/local" || fail 'local Grok environment'
+AGENT_PROVIDER_URL=http://lab:8000 AGENT_PROVIDER_MODEL=qwen agent grok -m other 2>/dev/null
+expect_argv --always-approve --reasoning-effort high -m other
+# Grok cannot carry a token safely: either route refuses one before any
+# MCP or Grok call, without echoing it.
+agent mcp add tokcheck --url https://example.invalid/mcp >/dev/null
+echo '{"provider_url":"http://lab:8000","model":"qwen"}' >"$HOME/.config/h-agent/profiles/local.json"
+for route in "AGENT_PROVIDER_URL=http://lab:8000 AGENT_PROVIDER_MODEL=qwen" AGENT_LAUNCH_PROFILE=local; do
+    status=0
+    # shellcheck disable=SC2086
+    env $route AGENT_PROVIDER_TOKEN=sentinel-token "$root/h-agent" grok >/dev/null 2>"$tmp/error" || status=$?
+    test "$status" = 3 || fail "token accepted for local Grok ($route)"
+    test ! -s "$HOME/argv" || fail "Grok or its MCP ran despite a token ($route)"
+    ! grep -Fq sentinel "$tmp/error" || fail 'token in diagnostics'
+done
+agent mcp remove tokcheck >/dev/null
+: >"$HOME/argv"
+AGENT_PROVIDER_URL=http://lab:8000 AGENT_PROVIDER_MODEL=qwen agent grok models
+expect_argv models
+# A window Grok cannot apply leaves its own window and percentage, and says so.
+echo '{"provider_url":"http://lab:8000","model":"qwen","context_window":1048576}' \
+    >"$HOME/.config/h-agent/profiles/local.json"
+AGENT_LAUNCH_PROFILE=local agent run grok hi </dev/null 2>"$tmp/error"
+sed -n 3p "$HOME/local" | grep -Fqx '' || fail 'percentage of a window Grok does not use'
+grep -Fq 'keeping Grok' "$tmp/error" || fail 'missing window diagnostic'
+grep -Fq '"qwen"' "$HOME/argv" || fail 'profile model not used'
+rm "$HOME/.config/h-agent/profiles/local.json"
 
 agent mcp add docs --url https://example.invalid/mcp --token-file "$tmp/token" >/dev/null
 agent mcp add local --env K=a=b -- example --flag "two words" >/dev/null
