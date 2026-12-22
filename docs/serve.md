@@ -286,6 +286,7 @@ an account on the host.
 | `--input-format json -` | `history` with `prompt` or `messages` | Caller owns history. `store:false` alone is a one-shot. |
 | `--history-turns`, `--history-bytes`, `--history-age` | `history_turns`, `history_budget_bytes`, `history_age` | HTTP uses integer bytes and bounded limits. |
 | `session list [--json]`, `session forget [--] NAME` | `GET /sessions`, `DELETE /sessions/ID` | Only served transcripts. |
+| [`session info CLI`](cli.md#check-interactive-context) | Host only | Reads native interactive session metrics for a local account and workspace. |
 | Read, rename or copy a transcript | `GET /sessions/ID/history`, `POST /sessions/ID/rename` or `/fork` | Independent of native CLI session IDs. |
 | `account list PROVIDER` | `GET /accounts` | Shows names and preparation state for all providers. |
 | `account prepare`, `account status` | `POST /accounts/PROVIDER/NAME/prepare`, `GET /accounts/PROVIDER/NAME/status` | Requires `accounts`. Output is limited to state. |

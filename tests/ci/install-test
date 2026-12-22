@@ -23,7 +23,7 @@ check_install() {
         test -x "$1/$file"
         cmp "h-app/$file" "$1/$file"
     done
-    for file in h_agent_run.py h_agent_adapters.py h_agent_context.py h_agent_account.py \
+    for file in h_agent_run.py h_agent_adapters.py h_agent_context.py h_agent_session_info.py h_agent_account.py \
         h_agent_client.py h_agent_setup.py h_agent_voice.py h_agent_messages.py h_agent_telegram.py h_agent_profile.py \
         h_agent_serve.py h_agent_serve_cli.py h_agent_serve_options.py h_agent_manage.py; do
         test "$(stat -c %a "$1/$file")" = 644
