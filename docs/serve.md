@@ -6,7 +6,7 @@ access to the entire served agent.** It can submit prompts, read and delete
 conversations and use any enabled management operations. Use a separate
 OS account and workspace for each trust boundary.
 
-[First turn](#first-turn) · [CLI coverage](#cli-coverage) · [Events](#read-the-stream) ·
+[First turn](#first-turn) · [API feature index](#cli-coverage) · [Events](#read-the-stream) ·
 [History](#control-history) · [Management](#management) ·
 [Recovery](#errors-and-recovery) · [OpenAPI 3.1](../api/v1/openapi.yaml)
 
@@ -238,7 +238,22 @@ transcribe incoming voice messages.
 
 ## CLI coverage
 
-Paths in this table are relative to `/api/v1`. Inspect `GET /capabilities`
+The [OpenAPI 3.1 reference](../api/v1/openapi.yaml) groups 25 operations
+by feature. The API prefix remains `/api/v1`. Only `GET /healthz` is
+unprefixed and public. All other calls require the server's bearer token.
+
+| Feature | How to use it |
+| --- | --- |
+| Discovery | `GET /healthz` checks liveness. `GET /capabilities` describes this instance. |
+| [Runs and streaming](#read-the-stream) | Submit, read status, follow SSE and cancel. Probes and host requests share this lifecycle. |
+| [Sessions](#manage-transcripts) | List conversations, page through history, rename, copy or delete. |
+| [Accounts and launch profiles](#accounts-and-profiles) | List, prepare and check accounts. Discover launch preferences, validate files and select a profile per turn. |
+| [Provider probes](#probe-a-local-provider) | Test a permitted endpoint, save a launch profile or recheck one. |
+| [MCP and activity log](#mcp-and-logs) | Read the registry, apply templates, remove registrations, inspect native Grok servers and page through scoped logs. |
+| [Host requests](#host-consent) | Request a login, interactive session, native fork or resume. The operator decides locally. |
+| [Telegram](#telegram-setup) | Pairing, client startup, [follow-up buffering](#follow-ups-in-telegram) and [voice replies](#spoken-replies) run outside the HTTP API. |
+
+Paths below are relative to `/api/v1`. Inspect `GET /capabilities`
 before offering a control. It returns the default `session` and `provider`,
 a `providers` map, `limits`, startup `settings` and `management`. Check
 `installed` and `available` separately. The first means the executable is
@@ -264,7 +279,9 @@ an account on the host.
 | `run [cli] <prompt\|->` | `POST /runs` with `provider` and `prompt` | UTF-8 text. Omit provider for startup default. No shell or native argv. |
 | `run --json` or `--stream` | `GET /runs/ID` or `GET /runs/ID/events` | Read `result` or SSE. Raw native output formats stay on the host. |
 | Stop a run | `POST /runs/ID/cancel` | Empty body. Read the terminal event. |
-| `--model`, `--effort`, `--account`, `AGENT_LAUNCH_PROFILE` | `model`, `effort`, `account`, `profile` | Per turn. Discover choices with capabilities, `GET /accounts` and `GET /profiles`. |
+| `--model`, `--effort`, `--account`, `--profile` | `model`, `effort`, `account`, `profile` | Per turn. Omit a selector to inherit startup preferences. |
+| `profile list` | `GET /profiles` | Lists valid profiles. Extra settings require `read`. |
+| `profile check [NAME]` | `GET /profiles/check?name=NAME` | Requires `read`. Omit the query to check all saved profiles, including invalid ones. |
 | `--session`, new conversation | `conversation_id` | First successful commit creates the transcript. Omit for startup session. |
 | `--input-format json -` | `history` with `prompt` or `messages` | Caller owns history. `store:false` alone is a one-shot. |
 | `--history-turns`, `--history-bytes`, `--history-age` | `history_turns`, `history_budget_bytes`, `history_age` | HTTP uses integer bytes and bounded limits. |
@@ -279,7 +296,9 @@ an account on the host.
 | `account login`, interactive launch, native `fork` or resume | `POST /host-requests` | Local operator controls the terminal and decision. |
 | `serve --requests`, `--consent ID`, `--deny ID` | Local shell only | A bearer cannot grant its own request. |
 | Other `<cli> mcp …`, arbitrary vendor flags, login options, raw command or credential bindings | Use the corresponding CLI directly on the host | Unrestricted arguments would expose program execution, files or credentials. |
-| `setup PROVIDER`, `setup telegram [NAME]`, `setup voice [edge]`, `serve [--port N] [--client telegram[:NAME] [--voice\|--voice=edge]] [--manage LIST] SESSION`, cwd, account roots, installation and seeding | Host setup | Enter credentials locally. No HTTP bind, install, root or directory switch. |
+| `setup PROVIDER`, `setup telegram [NAME]` | Host only | Save provider credentials or pair each private chat locally. |
+| `setup voice [edge]`, `serve --client telegram[:NAME] [--voice\|--voice=edge]` | Host only | Select the bot and speech engine at startup. `/voice on` and `/voice off` are chat commands. SSE carries text events. |
+| Server port, session binding, management groups, cwd, account roots, installation and seeding | Host only | See `management.host_only` for local commands and reasons. |
 
 ### Switch CLI without losing the conversation
 
@@ -482,7 +501,7 @@ reader can lose the connection. Plan for recovery even on loopback.
 | Group | Additional access |
 | --- | --- |
 | No groups | Run jobs, manage served conversations and discover account and profile names. |
-| `read` | Read profile preferences, registry and template summaries, Grok servers and scoped log metadata. |
+| `read` | Read and validate profiles, list registry and template summaries, Grok servers and scoped log metadata. |
 | `log` | Include command text with `read`. |
 | `accounts` | Prepare a vendor root and check sign-in status. |
 | `probe` | Check an approved provider and optionally save a profile. |
@@ -508,7 +527,13 @@ request needs a provider token. History follows the conversation ID across
 account changes.
 
 `GET /accounts` returns `accounts` with provider, name and state.
-`GET /profiles` returns `profiles` with name, local flag and history defaults.
+`GET /profiles` returns valid profiles with name, local flag and history defaults.
+With `--manage read`, `GET /profiles/check?name=review` returns
+`{"profiles":[{"name":"review","valid":true}]}`. Omit `name` to check every
+saved profile. Missing named files and malformed profiles return
+`valid:false`. An absent `default.json` uses built-in defaults when checked
+by name. The check never contacts a provider or exposes file contents.
+
 The `read` group exposes additional non-secret preferences, including
 `cloud_mcp` and [per-CLI preferences](profiles.md#preferences-by-cli) under
 `providers` when saved. A run's `provider` selects that profile section.

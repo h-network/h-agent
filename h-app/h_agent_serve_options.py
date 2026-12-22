@@ -22,7 +22,7 @@ import sys
 
 from h_agent_account import account_dir, account_names
 from h_agent_profile import (EFFORTS, MODEL_RE, PROFILE_DETAIL, PROFILE_RE, URL_RE,
-                             preferences, profile_names, read_profile)
+                             check_profiles, preferences, profile_names, read_profile)
 
 HERE = Path(__file__).resolve().parent
 LAUNCHER = str(HERE / "h-agent")
@@ -252,6 +252,7 @@ def _settings(env, profile, local):
 
 
 OPERATIONS = (
+    ("profiles.check", "GET", "/api/v1/profiles/check", "read"),
     ("profiles.list", "GET", "/api/v1/profiles", None),
     ("accounts.list", "GET", "/api/v1/accounts", None),
     ("account.prepare", "POST", "/api/v1/accounts/{provider}/{name}/prepare", "accounts"),
@@ -269,6 +270,12 @@ OPERATIONS = (
 # account.login, tui, native.fork and native.resume run on the host after a
 # local operator consents to a host request (--manage host).
 HOST_ONLY = (
+    ("setup.provider", "credentials and interactive login setup", "h-agent setup <cli>"),
+    ("setup.telegram", "pair one private chat with a bot", "h-agent setup telegram [NAME]"),
+    ("setup.voice", "install a speech engine", "h-agent setup voice [edge]"),
+    ("client.telegram", "bot and voice engine are selected at startup",
+     "h-agent serve --client telegram[:NAME] [--voice|--voice=edge] SESSION"),
+    ("host.consent", "local approval for interactive actions", "h-agent serve --requests | --consent ID | --deny ID"),
     ("native.mcp", "vendor mcp commands take arbitrary arguments", "h-agent <cli> mcp ..."),
     ("mcp.add.custom", "commands, URLs and credentials need host approval; use a template",
      "h-agent mcp add NAME ..."),
@@ -711,6 +718,15 @@ def manage(method, path, data, env):
     parts = path[len("/api/v1/"):].split("/")
     data = data if isinstance(data, dict) else {}
     route = (method, *parts)
+    if route == ("GET", "profiles", "check"):
+        _require(env, "read")
+        if data.keys() - {"name"}:
+            raise RequestError(400, "invalid_query")
+        name = _name(data["name"], PROFILE_RE) if "name" in data else None
+        try:
+            return 200, {"profiles": check_profiles(env, name)}
+        except OSError:
+            raise RequestError(503, "profiles_unavailable") from None
     if route == ("GET", "profiles"):
         return _profiles_route(env)
     if route == ("GET", "accounts"):

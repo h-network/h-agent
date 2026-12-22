@@ -78,7 +78,7 @@ class Contract(unittest.TestCase):
         self.start(AGENT_SKIP_PERMISSIONS="0")
         self.addCleanup(self.stop)
 
-    def start(self, **settings):
+    def start(self, *args, **settings):
         if hasattr(self, "process"):
             self.stop()
         env = dict(HOME=str(self.home), TMPDIR=str(self.home), LANG="C.UTF-8",
@@ -87,7 +87,7 @@ class Contract(unittest.TestCase):
                    BACKEND_TOKEN=self.token, TELEGRAM_BOT_TOKEN=self.token,
                    H_AGENT_SERVE_TOKEN=self.token)
         self.process = subprocess.Popen(
-            [self.bin / "h-agent", "serve", "research"], cwd=self.home, env=env,
+            [self.bin / "h-agent", "serve", *args, "research"], cwd=self.home, env=env,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         self.assertTrue(select.select([self.process.stderr], [], [], 10)[0], "no startup line")
         line = self.process.stderr.readline()
@@ -222,6 +222,34 @@ class Contract(unittest.TestCase):
                       path.split("/")[3] not in ("capabilities", "runs", "sessions")
                       for verb in methods}
         self.assertEqual(advertised, documented)
+
+        ids = {op["id"] for op in management["host_only"]}
+        self.assertTrue({"setup.provider", "setup.telegram", "setup.voice", "client.telegram",
+                         "host.consent", "install", "native.options", "native.mcp", "mcp.add.custom"} <= ids)
+        operations = [op for methods in SPEC["paths"].values() for op in methods.values()]
+        self.assertEqual(len({op["operationId"] for op in operations}), len(operations))
+        self.assertTrue(all(op["tags"] for op in operations))
+
+    def test_profile_checks_are_read_only(self):
+        path = "/api/v1/profiles/check"
+        self.request("GET", path, status=403)
+        self.start("--manage", "read")
+        self.assertEqual(self.request("GET", path)["profiles"], [])
+        profiles = self.home / ".config/h-agent/profiles"
+        for folder in (profiles.parent.parent, profiles.parent, profiles):
+            folder.mkdir(mode=0o700, exist_ok=True)
+        (profiles / "ok.json").write_text('{"providers":{"claude":{"tools":["Read"]}}}')
+        (profiles / "bad.json").write_text('{"token":"private"}')
+        rows = self.request("GET", path)["profiles"]
+        self.assertEqual(rows, [{"name":"bad", "valid":False}, {"name":"ok", "valid":True}])
+        self.assertEqual(self.request("GET", path + "?name=ok")["profiles"], rows[1:])
+        self.assertFalse(self.request("GET", path + "?name=missing")["profiles"][0]["valid"])
+        self.assertTrue(self.request("GET", path + "?name=default")["profiles"][0]["valid"])
+        for query in ("?name=", "?name=../x", "?name=a&name=b", "?unknown=1"):
+            self.request("GET", path + query, status=400)
+        self.assertEqual(self.request("GET", "/api/v1/profiles")["profiles"][0]["providers"],
+                         {"claude": {"tools": ["Read"]}})
+        self.assertFalse((self.home / "calls").exists())
 
     def test_run_options_reach_the_selected_executable_only(self):
         profiles = self.home / ".config/h-agent/profiles"
