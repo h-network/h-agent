@@ -26,6 +26,7 @@ usage: h-agent [claude|agy|codex|grok] [args...]
        h-agent probeProvider [--cli claude|codex|grok] <url> [model-id] [--save-profile NAME]
        h-agent --log [agent-name]
        h-agent session list [--json] | forget [--] NAME
+       h-agent session info CLI [--account NAME] [--cwd DIR] [--session-id ID] [--pid PID] [--json]
        h-agent setup telegram [NAME]
        h-agent setup voice [edge]
        h-agent setup <claude|codex|grok|agy>
@@ -83,9 +84,8 @@ usage: h-agent [claude|agy|codex|grok] [args...]
            ask for a sign-in, TUI, fork or resume. It is only handed to a local
            terminal by 'h-agent serve --consent ID' run there (--requests
            lists, --deny refuses); serve neither tracks nor stops it
-  session  list the local conversations kept by 'h-agent run --session NAME'
-           (one name per line, or a JSON array), or forget one; native CLI
-           sessions are not touched
+  session  list or forget local 'run --session' conversations. Use
+           'session info CLI' to read native interactive context as JSON.
   --log    print the capture log (AGENT_CAPTURE_FILE); optionally filtered
            to one CLI, AGENT_NAME label, or session id
 
@@ -950,7 +950,7 @@ if [ "${1:-}" = serve ]; then
 fi
 
 if [ "${1:-}" = session ]; then
-    # Local h-agent run sessions only; no profile, MCP or CLI is involved.
+    # Local history management or read-only native session inspection.
     shift
     if ! command -v python3 >/dev/null 2>&1; then
         echo "error: python3 is required for h-agent session" >&2
@@ -958,7 +958,7 @@ if [ "${1:-}" = session ]; then
     fi
     session_dir=${BASH_SOURCE[0]%/*}
     [ "$session_dir" != "${BASH_SOURCE[0]}" ] || session_dir=.
-    exec python3 -I "$session_dir/h_agent_run.py" session "$@"
+    exec python3 -I -B "$session_dir/h_agent_run.py" session "$@"
 fi
 
 cli="${AGENT_CLI:-claude}"

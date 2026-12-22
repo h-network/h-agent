@@ -18,6 +18,64 @@ h-agent agy
 
 Run one command at a time. Exit the native interface to return to the shell.
 
+### Check interactive context
+
+From another shell under the same OS user, run a read-only check for the
+workspace where the interactive CLI started. No vendor command runs and
+the check installs no hooks. It always prints JSON.
+
+```bash
+h-agent session info claude --json
+h-agent session info codex --account work --cwd /path/to/repo --json
+h-agent session info agy --cwd /path/to/repo --pid 12345
+h-agent session info grok --session-id 12345678-1000-4000-8000-0123456789ab
+```
+
+```json
+{"cli":"claude","account":"default","session_id":"12345678-1000-4000-8000-0123456789ab","context_tokens":26000,"estimated":false,"observed_at":"2026-12-22T13:51:29Z"}
+```
+
+- `context_tokens` measures the latest main model request's input, including
+  cached tokens once. This can include system instructions, tool definitions
+  and tool results. The value can fall after compaction.
+- `estimated: true` marks an upper bound that also counts the last response's
+  output. `observed_at` is the recorded UTC time of the sample. Repeated polls
+  can return the same sample. Compare the session ID and timestamp, plus
+  `step_index` when present. agy timestamps have one-second precision.
+- A successful lookup can return null readings. The `reason` is `not_found`
+  for no matching session, `ambiguous` for several possible owners, or
+  `unavailable` for missing, reset, unreadable or unsupported usage.
+  Wait for a fresh reading before making rollover decisions. Invalid
+  arguments exit 2.
+
+The default workspace is the current directory. Account selection follows
+`--account`, then `AGENT_ACCOUNT`, then h-agent's private default. With no
+explicit account an inherited `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `GROK_HOME`
+selects that root and the output account is null. For example, to inspect
+a standalone Codex login run `CODEX_HOME="$HOME/.codex" h-agent session info codex`.
+agy uses the native default only.
+
+One active session takes priority. With multiple live sessions, specify
+the native process ID on Linux or a known vendor session UUID. Both filters
+must match when combined. Without a detectable owner the default lookup
+uses the latest stored session by file modification time, which may have
+ended. Use `--pid` to require a live match. A new Codex or agy session may
+have no record until the first turn. A PID refers to the CLI process itself.
+
+The readers depend on local vendor formats. They inspect up to the last
+4 MiB of each selected JSONL stream and require complete records.
+
+| Tested version | Reading |
+| --- | --- |
+| Claude Code 2.1.311 | Main assistant usage in the project transcript. Skips sidechains and synthetic errors. |
+| Codex 0.166.0 | CLI thread index and rollout's latest request input. A zero reset after compaction yields an unknown reading. |
+| agy 1.6.1 | Conversation workspace index and last planner step, including cache reads. |
+| Grok 1.0.112 | Session-scoped inference records from the unified log. Log rotation or sampling can leave stale or unavailable data. |
+| Grok agent-host 2.0.25 | Exact single-call usage. For several calls, a matching session snapshot supplies a marked upper bound. Missing or inconsistent snapshots give an unknown reading. |
+
+This command reads only local native records. It does not expose
+conversation text or change the transcripts managed by `h-agent run --session`.
+
 ### Resume and fork
 
 `h-agent claude --resume` opens Claude's session picker.

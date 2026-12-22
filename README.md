@@ -64,6 +64,7 @@ h-agent claude                                      # Open the native interface
 h-agent run codex --json "Summarize this project"   # One result for a script
 h-agent run grok --session ospf --stream "Recap"    # Continue the demo
 h-agent session list                                # List saved conversations
+h-agent session info codex --json                    # Inspect the current workspace's native context
 h-agent profile list                               # Show saved launch profiles
 h-agent profile check                              # Validate them without calling a provider
 h-agent probeProvider http://127.0.0.1:8000          # Test a local model server
