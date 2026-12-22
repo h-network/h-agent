@@ -28,9 +28,11 @@ usage: h-agent [claude|agy|codex|grok] [args...]
        h-agent session list [--json] | forget [--] NAME
        h-agent session info CLI [--account NAME] [--cwd DIR] [--session-id ID] [--pid PID] [--json]
        h-agent setup telegram [NAME]
+       h-agent setup serve SESSION [--rotate]
        h-agent setup voice [edge]
        h-agent setup <claude|codex|grok|agy>
-       h-agent serve [--bind IPv4] [--port N] [--client telegram[:NAME] [--voice|--voice=edge]] [--manage GROUPS] SESSION
+       h-agent serve [--bind IPv4] [--port N] [--tls-cert FILE --tls-key FILE]
+                     [--client telegram[:NAME] [--voice|--voice=edge]] [--manage GROUPS] SESSION
        h-agent serve --requests | --consent ID | --deny ID
        h-agent account prepare|login|status <claude|codex|grok|agy> NAME
        h-agent account list <claude|codex|grok|agy>
@@ -71,11 +73,15 @@ usage: h-agent [claude|agy|codex|grok] [args...]
            or pair a Telegram bot with one private chat under
            h-agent/clients/telegram/NAME.json (NAME defaults to default).
            'setup voice' installs offline Bryce. 'setup voice edge' installs online Ryan.
+           'setup serve SESSION' saves a private API token. Use --rotate
+           and restart the service to replace that token.
   serve    start the API on 127.0.0.1 at the first free port in 8765-8799.
            --port N fixes the port. --port 0 lets the OS choose.
            --bind IPv4 selects a local address (0.0.0.0 for all interfaces).
-           HTTP has no TLS. Protect access to the agent. The bearer comes
-           from H_AGENT_SERVE_TOKEN or a private file whose path is printed.
+           Outside loopback, supply --tls-cert and --tls-key (PEM), plus
+           H_AGENT_SERVE_TOKEN or a saved token from 'setup serve SESSION'.
+           Loopback also permits a temporary token. Managed clients always
+           get a fresh local credential.
            --client telegram:NAME starts h-ui
            with a saved bot. --client telegram uses TELEGRAM_BOT_TOKEN and
            TELEGRAM_ALLOWED_CHAT_IDS if supplied, else the saved default.

@@ -272,6 +272,7 @@ OPERATIONS = (
 HOST_ONLY = (
     ("setup.provider", "credentials and interactive login setup", "h-agent setup <cli>"),
     ("setup.telegram", "pair one private chat with a bot", "h-agent setup telegram [NAME]"),
+    ("setup.serve", "create or rotate the API bearer on the host", "h-agent setup serve SESSION [--rotate]"),
     ("setup.voice", "install a speech engine", "h-agent setup voice [edge]"),
     ("client.telegram", "bot and voice engine are selected at startup",
      "h-agent serve --client telegram[:NAME] [--voice|--voice=edge] SESSION"),
@@ -280,7 +281,7 @@ HOST_ONLY = (
     ("mcp.add.custom", "commands, URLs and credentials need host approval; use a template",
      "h-agent mcp add NAME ..."),
     ("native.options", "per-run native flags are not relayed", "h-agent run <cli> [native options] ..."),
-    ("startup", "bind address, port, session, client, cwd, credentials, endpoint and launcher settings",
+    ("startup", "bind address, port, TLS, session, client, cwd, credentials, endpoint and launcher settings",
      "h-agent serve ... with the environment set on the host"),
     ("install", "installer and configuration seeding", "install.sh"),
 )

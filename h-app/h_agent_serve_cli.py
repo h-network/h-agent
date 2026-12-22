@@ -3,11 +3,12 @@
 Telegram client, and stop both together.
 
 The launcher execs this file as
-    python3 -I h_agent_serve_cli.py serve [--bind IPv4] [--port N] [--client telegram[:NAME] [--voice|--voice=edge]] [--manage GROUPS] SESSION
+    python3 -I h_agent_serve_cli.py serve [options] SESSION
     python3 -I h_agent_serve_cli.py serve --requests | --consent ID | --deny ID
 """
 
 import errno
+import hashlib
 import ipaddress
 import os
 import re
@@ -15,6 +16,7 @@ import secrets
 import shlex
 import shutil
 import signal
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -30,12 +32,14 @@ from h_agent_client import load_client, telegram_api_base, validate_name
 
 DEFAULT_PORTS = range(8765, 8800)
 LOOPBACK = "127.0.0.1"
-USAGE = ("usage: h-agent serve [--bind IPv4] [--port N] [--client telegram[:NAME] [--voice|--voice=edge]] [--manage GROUPS] SESSION\n"
+USAGE = ("usage: h-agent serve [--bind IPv4] [--port N] [--tls-cert FILE --tls-key FILE]\n"
+         "                     [--client telegram[:NAME] [--voice|--voice=edge]] [--manage GROUPS] SESSION\n"
          "       h-agent serve --requests | --consent ID | --deny ID\n\n"
          "Default: first free port in 8765-8799 on 127.0.0.1. --port N is fixed,\n"
          "or use --port 0 for an OS-assigned port. --bind 0.0.0.0 listens on all\n"
-         "IPv4 interfaces. HTTP has no TLS. Protect access to the agent.\n\n"
-         "With Telegram the selected port must also be free on 127.0.0.1.\n"
+         "IPv4 interfaces. Outside loopback supply both TLS files and a bearer from\n"
+         "'h-agent setup serve SESSION' or H_AGENT_SERVE_TOKEN. Use PEM files.\n"
+         "Managed clients get a separate temporary credential on loopback.\n\n"
          "Use 'h-agent setup telegram [NAME]' to pair a bot. An explicit name always\n"
          "uses that saved bot. Plain telegram uses the environment pair or the saved default.\n"
          "Use 'h-agent setup voice' for offline Bryce (--voice).\n"
@@ -76,6 +80,7 @@ def parse(argv):
     bind = port = client = None
     manage, names = [], []
     voice = None
+    tls = {}
     edge_index = None
     args = list(argv)
     while args:
@@ -83,12 +88,16 @@ def parse(argv):
         if arg in ("-h", "--help"):
             raise SystemExit(sys.stdout.write(USAGE) and 0)
         name, eq, value = arg.partition("=")
-        if name in ("--bind", "--port", "--client", "--manage"):
+        if name in ("--bind", "--port", "--client", "--manage", "--tls-cert", "--tls-key"):
             if not eq:
                 if not args:
                     raise Usage(f"{name} needs a value")
                 value = args.pop(0)
-            if name == "--bind":
+            if name in ("--tls-cert", "--tls-key"):
+                if not value or name in tls:
+                    raise Usage(f"give one file for {name}")
+                tls[name] = value
+            elif name == "--bind":
                 if bind is not None:
                     raise Usage("give only one --bind")
                 try:
@@ -138,34 +147,70 @@ def parse(argv):
         raise Usage("give exactly one SESSION")
     if voice and not client:
         raise Usage("--voice requires --client telegram[:NAME]")
-    return bind or LOOPBACK, port, client, sorted(set(manage)), names[0], voice
+    return bind or LOOPBACK, port, client, sorted(set(manage)), names[0], voice, tls
 
 
-def listen(session, bind, port, token, env, client):
+def load_tls(options, external):
+    """Load both PEM files before binding. Never prompt for an encrypted key."""
+    if not options and not external:
+        return None, None
+    if len(options) != 2:
+        raise Usage("TLS requires both --tls-cert FILE and --tls-key FILE")
+    cert, key = Path(options["--tls-cert"]), Path(options["--tls-key"])
+    try:
+        if not cert.is_file() or not key.is_file():
+            raise ValueError
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        # Snapshot the chain so the fingerprint always describes the loaded leaf,
+        # even if a certificate renewal replaces the original during startup.
+        with cert.open("rb") as source:
+            pem = source.read(1024 * 1024 + 1)
+        if len(pem) > 1024 * 1024:
+            raise ValueError
+        leaf = re.search(rb"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", pem, re.S)
+        if not leaf:
+            raise ValueError
+        der = ssl.PEM_cert_to_DER_cert(leaf.group().decode("ascii"))
+        with tempfile.NamedTemporaryFile() as chain:
+            chain.write(pem)
+            chain.flush()
+            context.load_cert_chain(chain.name, str(key), password=lambda: b"")
+    except (OSError, ValueError):
+        raise Usage("cannot load TLS certificate chain and matching unencrypted PEM key") from None
+    return context, hashlib.sha256(der).hexdigest()
+
+
+def configured_token(session, external):
+    from h_agent_client import load_serve_token
+    token = os.environ.get("H_AGENT_SERVE_TOKEN")
+    if token:
+        if not re.fullmatch(r"[!-~]{16,}", token):
+            raise Usage("H_AGENT_SERVE_TOKEN must be at least 16 visible ASCII characters")
+        return token
+    try:
+        token = load_serve_token(session)
+    except (OSError, ValueError):
+        raise Usage("cannot read saved serve token. Check the session name and private file permissions") from None
+    if external and not token:
+        raise Usage("external access requires a token. Run 'h-agent setup serve SESSION' "
+                    "or set H_AGENT_SERVE_TOKEN")
+    return token
+
+
+def listen(session, bind, port, token, env, tls_context):
     """Keep the sockets we bind. Never probe a port and reopen it later."""
     from h_agent_serve import create_server
 
     candidates = DEFAULT_PORTS if port is None else (port,)
-    needs_loopback = client and bind not in (LOOPBACK, "0.0.0.0")
     for candidate in candidates:
-        listeners = []
-        endpoint = f"{bind}:{candidate}"
         try:
-            server = create_server(session, candidate, token, env, bind)
-            listeners.append(server)
-            # h-ui requires 127.0.0.1. Reserve both addresses before startup.
-            if needs_loopback:
-                endpoint = f"{LOOPBACK}:{server.server_port} for Telegram"
-                listeners.append(server.loopback_listener())
-            return listeners
+            return create_server(session, candidate, token, env, bind, tls_context)
         except OSError as exc:
-            for listener in listeners:
-                listener.server_close()
             if port is None and exc.errno == errno.EADDRINUSE:
                 continue
-            raise OSError(f"cannot listen on {endpoint} ({exc.strerror or exc})") from exc
-    addresses = f"{bind} and {LOOPBACK}" if needs_loopback else bind
-    raise OSError(f"no free port on {addresses} in 8765-8799. Use --port N or --port 0")
+            raise OSError(f"cannot listen on {bind}:{candidate} ({exc.strerror or exc})") from exc
+    raise OSError(f"no free port on {bind} in 8765-8799. Use --port N or --port 0")
 
 
 def client_env(client, token):
@@ -334,11 +379,14 @@ def serve(argv):
             print(f"h-agent serve: {exc}", file=sys.stderr)
             return 2
     try:
-        bind, port, client, manage, session, voice = parse(argv)
-        token = os.environ.get("H_AGENT_SERVE_TOKEN", "")
-        if token and (len(token) < 16 or re.search(r"[\s\x00-\x1f\x7f]", token)):
-            raise Usage("H_AGENT_SERVE_TOKEN must be at least 16 visible characters")
-        cenv = client_env(client, token) if client else None
+        bind, port, client, manage, session, voice, tls = parse(argv)
+        external = not ipaddress.IPv4Address(bind).is_loopback
+        context, fingerprint = load_tls(tls, external)
+        client_token = secrets.token_urlsafe(32) if client else None
+        # Plain managed launches need no saved credentials or second socket.
+        private_only = client and bind == LOOPBACK and not tls and not os.getenv("H_AGENT_SERVE_TOKEN")
+        token = client_token if private_only else configured_token(session, external)
+        cenv = client_env(client, client_token) if client else None
         if client and sys.version_info < (3, 10):
             raise Usage("--client telegram requires Python 3.10 or later")
         if client and not client_installed():
@@ -369,9 +417,6 @@ def serve(argv):
             print("h-agent serve: cannot create the host request directory", file=sys.stderr)
             return 1
     path = None
-    if not token:
-        token, path = token_file()
-        print(f"h-agent serve: bearer token in {path} (removed on stop)", file=sys.stderr)
     stopping = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *_: stopping.set())
@@ -380,7 +425,13 @@ def serve(argv):
     status = 0
     try:
         try:
-            listeners = listen(session, bind, port, token, child_env, client)
+            if not token:
+                token, path = token_file()
+                print(f"h-agent serve: bearer token in {path} (removed on stop)", file=sys.stderr)
+            server = listen(session, bind, port, token, child_env, context)
+            listeners.append(server)
+            if client and not private_only:
+                listeners.append(server.loopback_listener(client_token))
         except ValueError as exc:
             print(f"h-agent serve: {exc}", file=sys.stderr)
             return 2
@@ -391,15 +442,12 @@ def serve(argv):
             threading.Thread(target=listener.serve_forever, daemon=True).start()
             running.append(listener)
         port = listeners[0].server_port
-        print(f"h-agent serve: session {session} on http://{bind}:{port}", file=sys.stderr)
-        if not ipaddress.IPv4Address(bind).is_loopback:
-            print("h-agent serve: non-loopback HTTP has no TLS. Protect the bearer and restrict network access.",
-                  file=sys.stderr)
+        scheme = "https" if context else "http"
+        print(f"h-agent serve: session {session} on {scheme}://{bind}:{port}", file=sys.stderr)
+        if fingerprint:
+            print(f"h-agent serve: TLS leaf certificate SHA-256 {fingerprint}", file=sys.stderr)
         if client:
-            backend = f"http://{LOOPBACK}:{port}"
-            if len(listeners) > 1:
-                print(f"h-agent serve: also listening on {backend} for Telegram", file=sys.stderr)
-            cenv.update(BACKEND_URL=backend, BACKEND_TOKEN=token)
+            cenv["BACKEND_URL"] = f"http://{LOOPBACK}:{listeners[-1].server_port}"
             try:
                 process = subprocess.Popen(client_command("run"), env=cenv, stdin=subprocess.DEVNULL)
             except OSError:

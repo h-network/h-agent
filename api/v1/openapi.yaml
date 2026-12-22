@@ -8,8 +8,17 @@
   "servers": [
     {
       "url": "http://{host}:{port}",
+      "description": "Loopback only. Managed clients receive a private URL and a temporary bearer.",
       "variables": {
-        "host":{"default":"127.0.0.1","description":"Use the reachable host address for an explicit --bind or a published container port."},
+        "host":{"default":"127.0.0.1","description":"IPv4 loopback address."},
+        "port":{"default":"8765","description":"Use the port announced on startup."}
+      }
+    },
+    {
+      "url": "https://{host}:{port}",
+      "description": "Required outside loopback. Verify the server certificate before sending a bearer.",
+      "variables": {
+        "host":{"default":"localhost","description":"Reachable name or IP covered by the server certificate."},
         "port":{"default":"8765","description":"Use the printed port (first free in 8765-8799 by default) or the published host port."}
       }
     }

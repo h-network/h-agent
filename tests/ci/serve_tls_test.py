@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Installed serve boundaries. Only use synthetic credentials and loopback clients."""
+import hashlib
 import http.client
 import json
 import os
@@ -155,7 +156,15 @@ class ServeTLS(unittest.TestCase):
         self.assertTrue(8765 <= port <= 8799)
         self.request(port, old, status=401)
         self.request(port, saved)
+        next_token = self.setup_token("--rotate")
+        self.request(port, saved)
+        self.request(port, next_token, status=401)
         self.stop(proc, port)
+        proc, port = self.start("--port", "0", *self.tls)
+        self.request(port, saved, status=401)
+        self.request(port, next_token)
+        self.stop(proc, port)
+        saved = next_token
         override = secrets.token_urlsafe()
         self.env["H_AGENT_SERVE_TOKEN"] = override
         proc, port = self.start("--port", "0", *self.tls)
@@ -195,6 +204,10 @@ class ServeTLS(unittest.TestCase):
     def test_verified_tls(self):
         token = self.setup_token()
         proc, port = self.start("--port", "0", *self.tls)
+        with socket.create_connection((LOCAL, port), timeout=5) as conn:
+            with self.trust.wrap_socket(conn, server_hostname=LOCAL) as tls:
+                digest = hashlib.sha256(tls.getpeercert(binary_form=True)).hexdigest()
+                self.assertIn("SHA-256 " + digest, self.log.read_text())
         with socket.create_connection((LOCAL, port), timeout=5) as conn:
             with self.assertRaises(ssl.SSLCertVerificationError):
                 self.trust.wrap_socket(conn, server_hostname="wrong.invalid").close()

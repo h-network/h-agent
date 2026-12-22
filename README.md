@@ -71,7 +71,7 @@ h-agent probeProvider http://127.0.0.1:8000          # Test a local model server
 h-agent serve ospf                                  # First free port on 127.0.0.1, starting at 8765
 ```
 
-Use `--port N` to fix the port or `--port 0` for an OS-assigned port. See [host and container networking](docs/serve.md#listening-address-and-port) before using `--bind` to allow external access.
+Use `--port N` to fix the port or `--port 0` for an OS-assigned port. For [remote access or Docker port publishing](docs/serve.md#listening-address-and-port), run `h-agent setup serve ospf` once and supply a TLS certificate and key when starting the API.
 
 For Telegram, stop the API with Ctrl-C, run `h-agent setup telegram work`, then `h-agent serve --client telegram:work ospf`. The paired chat can use the agent’s tools.
 

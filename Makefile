@@ -47,6 +47,7 @@ test:
 	python3 -I -B tests/ci/adapter_test.py
 	python3 -I -B tests/ci/serve_test.py
 	python3 -I -B tests/ci/serve_cli_test.py
+	python3 -I -B tests/ci/serve_tls_test.py
 	python3 -I -B tests/ci/serve_options_test.py
 	python3 -I -B tests/ci/serve_contract_test.py
 

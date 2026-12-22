@@ -26,7 +26,7 @@ In the first terminal, change into the intended workspace and start the service.
 AGENT_SKIP_PERMISSIONS=0 AGENT_CAPTURE=0 h-agent serve --port 8765 research
 ```
 
-Read the address and temporary token file path from stderr. If port 8765
+On a fresh setup, read the address and temporary token file path from stderr. If port 8765
 is busy, omit `--port 8765` and use the printed port below.
 In a second terminal in the same network
 namespace, use Bash, curl and jq. Enter the file path at the prompt.
@@ -78,43 +78,77 @@ launch can reuse 8765. Session names do not reserve ports.
 | `h-agent serve ospf` | Select the first free port on loopback. |
 | `h-agent serve --port 9001 ospf` | Require port 9001. A conflict stops startup. |
 | `h-agent serve --port 0 ospf` | Let the OS assign an ephemeral port. |
-| `h-agent serve --bind 192.168.1.10 --port 8765 ospf` | Listen on a specific IPv4 address assigned to the host. Substitute your own address. |
 
 Omitting `--port` skips only busy ports. An unavailable address, permission
 error or exhausted range stops startup. The launcher prints the actual
 address and port on stderr. Existing scripts that need the former ephemeral
 default can pass `--port 0`.
 
-**External access is opt-in.** `--bind` accepts a numeric IPv4 address.
-`0.0.0.0` listens on all IPv4 interfaces. Clients connect to a reachable
-address of the host. Only `GET /healthz` is public. HTTP carries the
-bearer and conversation in clear text. Restrict network access and use a
-TLS reverse proxy or an encrypted tunnel across untrusted networks.
-The service has no built-in TLS, browser CORS support or per-chat
-authorization. Vendors, probes, MCP servers and chat clients can still
-make outbound requests with the default binding.
+### HTTPS and persistent credentials
 
-### Containers and h-ui
-
-For clients in the same container or network namespace, keep the default
-binding. For Docker port publishing, give the container a fixed internal
-port. For example, replace `IMAGE` with an image containing h-agent on PATH.
+Every address outside IPv4 loopback requires **both** a certificate and
+a persistent bearer. Startup fails before binding if either is missing.
+For a host, replace the example address with the interface to serve on.
+Use a certificate covering the host name or IP your clients will use.
 
 ```sh
-docker run --rm -p 127.0.0.1:9001:8765 IMAGE h-agent serve --bind 0.0.0.0 --port 8765 ospf
-docker run --rm -p 127.0.0.1:9002:8765 IMAGE h-agent serve --bind 0.0.0.0 --port 8765 bgp
+h-agent setup serve ospf
+h-agent serve --bind 192.168.1.10 --port 8765 \
+  --tls-cert /run/secrets/fullchain.pem --tls-key /run/secrets/privkey.pem ospf
 ```
 
-These mappings publish ports 9001 and 9002 on the Docker host's loopback
-interface. For LAN access, replace the host-side `127.0.0.1` with the
-host's LAN address. Other containers on the same Docker network may also
-reach the internal port. The generated token file is inside the container.
+- Setup creates `${XDG_CONFIG_HOME:-~/.config}/h-agent/serve/ospf.token`
+  once and prints only its path. Keep the directory mode 0700 and file
+  mode 0600. Repeating setup keeps the token. Use
+  `h-agent setup serve ospf --rotate`, update clients securely and restart
+  the service. Until restart, the old token still works.
+- A nonempty `H_AGENT_SERVE_TOKEN` overrides the file, including after
+  rotation. Without either source the standalone loopback API generates a
+  temporary bearer. An unsafe or malformed saved file stops startup.
+- Supply a PEM certificate chain (leaf first) and matching unencrypted
+  PEM key. Keep the key private. TLS 1.2 or newer is required. Restart
+  after renewing. The printed SHA-256 fingerprint covers the leaf
+  certificate in DER form. Verify it out of band when pairing a pinned client.
+- Use `https://` for REST and SSE. For a private CA, set
+  `base=https://agent.example:8765` in the first-turn example, use the saved
+  token file on the client and add `--cacert /path/to/ca.pem` to both curl
+  commands. Never disable certificate verification.
+- `--bind 0.0.0.0` listens on all IPv4 interfaces. Connect to a reachable
+  address. Restrict ingress to trusted clients. Only `GET /healthz` is
+  public. There is no browser CORS support, per-user access control or
+  built-in rate limiting. A bearer grants access to the whole agent,
+  including enabled management operations.
 
-With `--client telegram`, h-ui always connects to `127.0.0.1` on the selected
-port. A wildcard listener already includes loopback. When you select a
-different specific address, the launcher also binds `127.0.0.1` on that
-port for h-ui. Both listeners share one agent, bearer, run history and
-busy limit. The port must be available on both addresses.
+### Containers and managed clients
+
+In one network namespace, keep the default loopback binding. With Docker
+port publishing, select a fixed container port ahead of time. For example,
+use an image with h-agent on PATH and mount a private configuration root
+containing `h-agent/serve/ospf.token` owned by the container user. This
+example publishes the API on the Docker host's loopback at port 9001.
+
+```sh
+docker run --rm -p 127.0.0.1:9001:8765 \
+  -v "$PWD/agent-config:/config" -e XDG_CONFIG_HOME=/config \
+  -v "$PWD/tls:/run/tls:ro" IMAGE \
+  h-agent serve --bind 0.0.0.0 --port 8765 \
+    --tls-cert /run/tls/fullchain.pem --tls-key /run/tls/privkey.pem ospf
+```
+
+For LAN access, publish on the host's LAN address. Other containers on
+the same Docker network may also be able to reach port 8765. A second
+container can reuse 8765 internally with a different published port and
+its own configuration.
+
+Managed clients connect over HTTP on `127.0.0.1` with a fresh random
+bearer for each launch. In the default local client mode, the API is
+private to that client. An HTTPS listener, another bind address or an
+explicit environment bearer causes the launcher to start a second,
+ephemeral loopback listener for the client. The two listeners reject each
+other's credentials and share conversations, jobs, streams and the busy
+limit. Only the API port needs publishing. The launcher passes the private
+URL and token in the child's environment. Processes running under the
+same OS user can still read that user's files.
 
 ## Telegram setup
 
@@ -198,7 +232,7 @@ h-agent serve --client telegram:personal research
 ```
 
 Each launcher picks a free loopback port in 8765–8799 by default, generates a backend
-bearer unless supplied, and starts h-ui as a separate process. h-ui polls
+bearer for the client, and starts h-ui as a separate process. h-ui polls
 Telegram outbound. Telegram alone needs no published port. Use one poller per bot. Stop the
 server and client together with Ctrl-C. The server withholds its bearer
 and Telegram settings from agent runs. Processes under the same OS identity
@@ -340,6 +374,7 @@ an account on the host.
 | Other `<cli> mcp …`, arbitrary vendor flags, login options, raw command or credential bindings | Use the corresponding CLI directly on the host | Unrestricted arguments would expose program execution, files or credentials. |
 | `setup PROVIDER`, `setup telegram [NAME]` | Host only | Save provider credentials or pair each private chat locally. |
 | `setup voice [edge]`, `serve --client telegram[:NAME] [--voice\|--voice=edge]` | Host only | Select the bot and speech engine at startup. `/voice on` and `/voice off` are chat commands. SSE carries text events. |
+| `setup serve SESSION [--rotate]`, TLS certificate and key | Host only | Change the API bearer or certificate and restart the service. |
 | Bind address, port, session binding, management groups, cwd, account roots, installation and seeding | Host only | See `management.host_only` for local commands and reasons. |
 
 ### Switch CLI without losing the conversation

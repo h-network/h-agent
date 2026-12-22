@@ -136,53 +136,41 @@ class Serve(unittest.TestCase):
                 if len(expected) > 1:
                     self.assertIn("8765-8799", str(exc.exception))
 
-    def test_wildcard_telegram_uses_loopback(self):
-        proc, url, lines = self.start("--bind", "0.0.0.0", "demo", "--port=0", "--client=telegram",
-                                      TELEGRAM_BOT_TOKEN="synthetic", TELEGRAM_ALLOWED_CHAT_IDS="42")
-        self.assertTrue(url.startswith("http://0.0.0.0:"))
-        self.assertNotEqual(url.rsplit(":", 1)[1], "0")
-        local = url.replace("0.0.0.0", "127.0.0.1")
-        self.assertEqual(self.get(local + "/api/v1/capabilities"), 401)
-        record = Path(self.home) / "client.json"
-        for _ in range(100):
-            if record.exists() and record.stat().st_size:
-                break
-            time.sleep(0.05)
-        self.assertEqual(json.loads(record.read_text())["env"]["BACKEND_URL"], local)
-        proc.terminate()
-        self.assertEqual(proc.wait(10), 0)
-        self.assertIn("no TLS", "".join(lines) + proc.stderr.read())
+    def test_wildcard_telegram_refuses_plaintext(self):
+        result = self.run_serve("--bind", "0.0.0.0", "demo", "--port=0", "--client=telegram",
+                                TELEGRAM_BOT_TOKEN="synthetic", TELEGRAM_ALLOWED_CHAT_IDS="42",
+                                H_AGENT_SERVE_TOKEN="given-token-0123456789")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("TLS", result.stderr)
+        self.assertFalse(Path(self.home, "client.json").exists())
+        self.assertFalse(list(Path(self.home).glob("*.token")))
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "uses Linux's 127/8 loopback route")
-    def test_specific_address_with_telegram_reserves_both_sockets(self):
-        creds = dict(TELEGRAM_BOT_TOKEN="synthetic", TELEGRAM_ALLOWED_CHAT_IDS="42")
+    def test_specific_address_with_telegram_gets_independent_listener(self):
         with socket.socket() as held:
             held.bind(("127.0.0.1", 0))
             held.listen()
             port = held.getsockname()[1]
-            args = ("demo", "--bind=127.0.0.2", "--port", str(port))
-            result = self.run_serve(*args, "--client=telegram", **creds)
-            self.assertEqual(result.returncode, 1, result.stderr)
-            self.assertIn(f"127.0.0.1:{port}", result.stderr)
-            self.assertFalse(Path(self.home, "client.json").exists())
-            self.assertEqual(list(Path(self.home).glob("*.token")), [])
-            # The failed pair released the first socket. API-only needs just that socket.
-            proc, url, _ = self.start(*args)
+            proc, url, lines = self.start("demo", "--bind=127.0.0.2", "--port", str(port),
+                                          "--client=telegram", TELEGRAM_BOT_TOKEN="synthetic",
+                                          TELEGRAM_ALLOWED_CHAT_IDS="42")
             self.assertEqual(url, f"http://127.0.0.2:{port}")
-            self.assertEqual(self.get(url + "/healthz"), 200)
+            token = Path(re.search(r"bearer token in (\S+)", "".join(lines)).group(1)).read_text().strip()
+            record = Path(self.home) / "client.json"
+            for _ in range(100):
+                if record.exists() and record.stat().st_size:
+                    break
+                time.sleep(0.05)
+            private = json.loads(record.read_text())["env"]["BACKEND_URL"]
+            self.assertTrue(private.startswith("http://127.0.0.1:"))
+            internal = int(private.rsplit(":", 1)[1])
+            self.assertNotEqual(port, internal)
+            self.assertEqual(self.get(url + "/api/v1/capabilities", token), 200)
+            self.assertEqual(self.get(private + "/api/v1/capabilities", token), 401)
             proc.terminate()
             self.assertEqual(proc.wait(10), 0)
-        proc, url, lines = self.start(*args, "--client=telegram", **creds)
-        token = Path(re.search(r"bearer token in (\S+)", "".join(lines)).group(1)).read_text().strip()
-        for address in ("127.0.0.1", "127.0.0.2"):
-            endpoint = f"http://{address}:{port}/api/v1/capabilities"
-            self.assertEqual(self.get(endpoint), 401)
-            self.assertEqual(self.get(endpoint, token), 200)
-        proc.terminate()
-        self.assertEqual(proc.wait(10), 0)
-        self.assertIn(f"also listening on http://127.0.0.1:{port} for Telegram", proc.stderr.read())
-        for address in ("127.0.0.1", "127.0.0.2"):
-            self.assertRaises(OSError, socket.create_connection, (address, port), 2)
+            for address in (("127.0.0.2", port), ("127.0.0.1", internal)):
+                self.assertRaises(OSError, socket.create_connection, address, 2)
 
     def test_voice_is_explicit_and_needs_both_local_components(self):
         self.assertEqual(self.run_serve("demo", "--voice").returncode, 2)
