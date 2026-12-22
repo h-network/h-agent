@@ -5,6 +5,9 @@ import http.client
 import json
 import os
 from pathlib import Path
+import socket
+import ssl
+import subprocess
 import sys
 import tempfile
 import threading
@@ -51,14 +54,22 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"synthetic 
                    AGENT_CAPTURE="0", AGENT_MCP="0", H_AGENT_SERVE_TOKEN=TOKEN,
                    BACKEND_TOKEN=TOKEN, TELEGRAM_BOT_TOKEN=TOKEN)
         self.server = service.create_server(session, 0, TOKEN, env)
-        self.addCleanup(self.server.server_close)
-        thread = threading.Thread(target=self.server.serve_forever, args=(0.02,))
+        self.serve(self.server)
+
+    def serve(self, listener):
+        self.addCleanup(listener.server_close)
+        thread = threading.Thread(target=listener.serve_forever, args=(0.02,))
         thread.start()
         self.addCleanup(thread.join)
-        self.addCleanup(self.server.shutdown)
+        self.addCleanup(listener.shutdown)
 
-    def request(self, path, body=None, status=200, token=TOKEN, live=False, method=None, last=None):
-        conn = http.client.HTTPConnection(*self.server.server_address, timeout=5)
+    def request(self, path, body=None, status=200, token=TOKEN, live=False, method=None, last=None,
+                listener=None):
+        listener = listener or self.server
+        if getattr(listener, "tls_context", None):
+            conn = http.client.HTTPSConnection(*listener.server_address, timeout=5, context=self.trust)
+        else:
+            conn = http.client.HTTPConnection(*listener.server_address, timeout=5)
         self.addCleanup(conn.close)
         headers = {"Content-Type": "application/json"}
         if last is not None:
@@ -85,6 +96,73 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"synthetic 
         data = self.request(RUNS, {"prompt": prompt, **options}, 202)
         self.assertEqual(data["status"], "running")
         return RUNS + "/" + data["run_id"]
+
+    def start_tls(self):
+        cert, key = self.home / "cert.pem", self.home / "key.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                        "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
+                        "-keyout", key, "-out", cert], check=True, capture_output=True, timeout=15)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        self.trust = ssl.create_default_context(cafile=str(cert))
+        self.server = service.create_server("demo", 0, TOKEN, self.server.child_env, tls_context=context)
+        self.serve(self.server)
+
+    def test_require_tls_off_loopback(self):
+        for bind in ("0.0.0.0", "192.0.2.1"):
+            with self.assertRaisesRegex(ValueError, "TLS"):
+                service.create_server("demo", 0, TOKEN, {}, bind=bind)
+        with self.assertRaises(ValueError):
+            self.server.loopback_listener(TOKEN)
+
+    def test_tls_and_managed_listener_share_jobs_only(self):
+        self.start_tls()
+        local_token = "synthetic-managed-client"
+        local = self.server.loopback_listener(local_token)
+        self.serve(local)
+        self.assertEqual(local.server_address[0], "127.0.0.1")
+        self.assertNotEqual(local.server_port, self.server.server_port)
+        for listener, wrong in ((local, TOKEN), (self.server, local_token)):
+            self.assertEqual(self.request("/healthz", token=None, listener=listener), {"ok": True})
+            self.request(RUNS, {"prompt": "bad"}, 401, token=wrong, listener=listener)
+        path = self.start("BLOCK")
+        for listener, wrong in ((local, TOKEN), (self.server, local_token)):
+            for token in (None, wrong):
+                self.request(path + "/events", status=401, token=token, listener=listener)
+        stream = self.request(path + "/events?after=1", token=local_token, live=True, listener=local)
+        self.assertEqual(stream.readline(), b"id: 2\n")
+        stream.close()
+        self.request(RUNS, {"prompt": "busy"}, 409, token=local_token, listener=local)
+        self.request(path + "/cancel", "", 202, token=local_token, listener=local)
+        self.assertEqual(self.request(path + "/events")[-1]["type"], "run.cancelled")
+        job = self.request(RUNS, {"prompt": "local"}, 202, token=local_token, listener=local)
+        path = RUNS + "/" + job["run_id"]
+        result = self.request(path + "/events")[-1]
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(self.request(path, token=local_token, listener=local)["result"], result)
+        self.assertEqual(json.loads(self.transcript.read_text())["run_id"], job["run_id"])
+
+    def test_tls_plaintext_and_stalled_handshakes(self):
+        self.start_tls()
+        address = self.server.server_address
+
+        def closed(client):
+            try:
+                self.assertEqual(client.recv(1024), b"")
+            except ConnectionResetError:
+                pass
+
+        with socket.create_connection(address, timeout=2) as plain:
+            plain.sendall(b"GET /healthz HTTP/1.0\r\n\r\n")
+            closed(plain)
+        with patch.object(service, "HANDSHAKE_TIMEOUT", 0.25), socket.create_connection(address, timeout=2) as idle:
+            closed(idle)
+        with patch.object(service, "HANDSHAKE_TIMEOUT", 30), socket.create_connection(address, timeout=2) as idle:
+            idle.sendall(b"\x16")
+            self.assertEqual(self.request("/healthz", token=None), {"ok": True})
+            self.server.shutdown()
+            self.server.server_close()
+            closed(idle)
 
     def test_auth_and_fixed_inputs(self):
         self.assertEqual(self.server.server_address[0], "127.0.0.1")

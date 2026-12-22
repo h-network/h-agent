@@ -168,6 +168,8 @@ class Server(ThreadingHTTPServer):
                 if self.closing:
                     return
                 super().finish_request(conn, client_address)
+                # Send FIN before close even when an early 401 left unread input.
+                conn.shutdown(socket.SHUT_WR)
         except OSError:
             # Failed handshake, timeout or disconnect. Never retry as HTTP.
             return
@@ -210,7 +212,7 @@ class Server(ThreadingHTTPServer):
             self.closing = True
             for conn in self.handshakes:
                 try:
-                    conn.shutdown(socket.SHUT_RDWR)
+                    socket.socket.shutdown(conn, socket.SHUT_RDWR)
                 except OSError:
                     pass
             active = self.active
