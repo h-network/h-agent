@@ -66,7 +66,7 @@ hap_save_provider_profile() (
 hap_resolve_launch_profile() {
     local name=${AGENT_LAUNCH_PROFILE:-default} file values line
     file=$(hap_profile_path "$name") || return 2
-    hap_provider_url='' hap_model='' hap_effort=high hap_skip_permissions=1
+    hap_provider_url='' hap_model='' hap_tools='' hap_effort=high hap_skip_permissions=1
     hap_memory=0 hap_subagents=0 hap_web_search=0 hap_cloud_mcp=0
     hap_auto_compact=600000 hap_context_window=''
 
@@ -75,31 +75,9 @@ hap_resolve_launch_profile() {
             echo "error: missing or unreadable launch profile: $file" >&2
             return 2
         fi
-        if ! command -v jq >/dev/null; then
-            echo 'error: reading launch profiles requires jq' >&2
-            return 2
-        fi
-        # Validate one complete object before assigning any fields.
-        values=$(jq -sr '
-            def valid:
-                if .key == "provider_url" then
-                    .value | type == "string" and length > 0 and (test("[[:cntrl:]]") | not)
-                elif .key == "model" or .key == "effort" then
-                    .value | type == "string" and (test("[[:cntrl:]]") | not)
-                elif .key == "auto_compact" or .key == "context_window" then
-                    .value | type == "number" and . > 0 and . <= 999999999 and . == floor
-                elif (.key | IN("skip_permissions", "memory", "subagents", "web_search", "cloud_mcp")) then
-                    .value | type == "boolean"
-                else false end;
-            if length == 1 and (.[0] | type == "object" and all(to_entries[]; valid)) then
-                .[0] | to_entries[] | .key + "=" + (.value |
-                    if . == true then "1" elif . == false then "0"
-                    elif type == "number" then floor | tostring else . end)
-            else error("invalid launch profile") end
-        ' <"$file" 2>/dev/null) || {
-            echo "error: invalid launch profile: $file" >&2
-            return 2
-        }
+        local dir=${BASH_SOURCE[0]%/*}
+        [ "$dir" != "${BASH_SOURCE[0]}" ] || dir=.
+        values=$(python3 -I -B "$dir/h_agent_profile.py" --resolve "$name" "${1:-}") || return 2
         while IFS= read -r line; do
             [[ -z $line ]] || printf -v "hap_${line%%=*}" '%s' "${line#*=}"
         done <<<"$values"

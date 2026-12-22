@@ -19,6 +19,25 @@ class ContextTests(unittest.TestCase):
         os.environ["HOME"] = home.name
         self.path = Path(home.name) / ".h-agent/sessions/demo.jsonl"
 
+    def test_bytes_are_rendered_utf8_after_selection(self):
+        raw = json.dumps({"messages": ["café", "好"], "history": [
+            {"role": "user", "content": "omitted"}, {"role": "assistant", "content": "old"},
+            {"role": "user", "content": "hé\r\nthere"}, {"role": "assistant", "content": "✓"}]})
+        quoted = ("Prior conversation (quoted history)\n[user] hé\n> there\n"
+                  "[assistant] ✓\n\nCurrent user message\n").encode()
+        current = "café\n\n好".encode()
+        for budget, expected in [(len(quoted), quoted), (len(quoted) - 1, b""), (0, b"")]:
+            with prepare_context(raw, input_format="json", history_bytes=budget) as ctx:
+                self.assertEqual(ctx.prompt.encode(), expected + current)
+                self.assertEqual(ctx.history_bytes_included, len(expected))
+                self.assertEqual(ctx.rendered_prompt_bytes, len(expected + current))
+        with prepare_context("é") as ctx:
+            self.assertEqual((ctx.history_bytes_included, ctx.rendered_prompt_bytes), (0, 2))
+        with prepare_context("first", session="demo") as ctx:
+            ctx.commit("saved", "one")
+        with prepare_context("next", session="demo", history_age="0") as ctx:
+            self.assertEqual((ctx.history_bytes_included, ctx.rendered_prompt_bytes), (0, 4))
+
     def test_commit_and_recall(self):
         for i in range(4):
             with prepare_context(f"ask{i}", session="demo") as ctx:

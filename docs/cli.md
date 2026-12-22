@@ -18,6 +18,64 @@ h-agent agy
 
 Run one command at a time. Exit the native interface to return to the shell.
 
+### Check interactive context
+
+From another shell under the same OS user, run a read-only check for the
+workspace where the interactive CLI started. No vendor command runs and
+the check installs no hooks. It always prints JSON.
+
+```bash
+h-agent session info claude --json
+h-agent session info codex --account work --cwd /path/to/repo --json
+h-agent session info agy --cwd /path/to/repo --pid 12345
+h-agent session info grok --session-id 12345678-1000-4000-8000-0123456789ab
+```
+
+```json
+{"cli":"claude","account":"default","session_id":"12345678-1000-4000-8000-0123456789ab","context_tokens":26000,"estimated":false,"observed_at":"2026-12-22T13:51:29Z"}
+```
+
+- `context_tokens` measures the latest main model request's input, including
+  cached tokens once. This can include system instructions, tool definitions
+  and tool results. The value can fall after compaction.
+- `estimated: true` marks an upper bound that also counts the last response's
+  output. `observed_at` is the recorded UTC time of the sample. Repeated polls
+  can return the same sample. Compare the session ID and timestamp, plus
+  `step_index` when present. agy timestamps have one-second precision.
+- A successful lookup can return null readings. The `reason` is `not_found`
+  for no matching session, `ambiguous` for several possible owners, or
+  `unavailable` for missing, reset, unreadable or unsupported usage.
+  Wait for a fresh reading before making rollover decisions. Invalid
+  arguments exit 2.
+
+The default workspace is the current directory. Account selection follows
+`--account`, then `AGENT_ACCOUNT`, then h-agent's private default. With no
+explicit account an inherited `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `GROK_HOME`
+selects that root and the output account is null. For example, to inspect
+a standalone Codex login run `CODEX_HOME="$HOME/.codex" h-agent session info codex`.
+agy uses the native default only.
+
+One active session takes priority. With multiple live sessions, specify
+the native process ID on Linux or a known vendor session UUID. Both filters
+must match when combined. Without a detectable owner the default lookup
+uses the latest stored session by file modification time, which may have
+ended. Use `--pid` to require a live match. A new Codex or agy session may
+have no record until the first turn. A PID refers to the CLI process itself.
+
+The readers depend on local vendor formats. They inspect up to the last
+4 MiB of each selected JSONL stream and require complete records.
+
+| Tested version | Reading |
+| --- | --- |
+| Claude Code 2.1.311 | Main assistant usage in the project transcript. Skips sidechains and synthetic errors. |
+| Codex 0.166.0 | CLI thread index and rollout's latest request input. A zero reset after compaction yields an unknown reading. |
+| agy 1.6.1 | Conversation workspace index and last planner step, including cache reads. |
+| Grok 1.0.112 | Session-scoped inference records from the unified log. Log rotation or sampling can leave stale or unavailable data. |
+| Grok agent-host 2.0.25 | Exact single-call usage. For several calls, a matching session snapshot supplies a marked upper bound. Missing or inconsistent snapshots give an unknown reading. |
+
+This command reads only local native records. It does not expose
+conversation text or change the transcripts managed by `h-agent run --session`.
+
 ### Resume and fork
 
 `h-agent claude --resume` opens Claude's session picker.
@@ -50,6 +108,8 @@ directory. Set these variables for one command or export them in the shell.
 
 - `AGENT_CLI` selects the default CLI (`claude`).
 - `AGENT_LAUNCH_PROFILE` selects a [launch profile](profiles.md#launch-profiles).
+  Use `h-agent profile list`, `h-agent profile check` and `h-agent --profile NAME run claude "Hello"`
+  to inspect, validate and select one for a single invocation.
 - `AGENT_ACCOUNT` selects a [vendor account](profiles.md#vendor-accounts) for the launch.
 - `AGENT_SKIP_PERMISSIONS`: `1` to add unattended-mode flags (default), `0` not to
 - `AGENT_CLAUDE_TOOLS`: space-separated Claude tool list; empty means unrestricted
@@ -180,6 +240,30 @@ running three seconds later. A cancelled run adds no session row. Once the
 commit starts, a late signal does not undo it. A plain run without these
 options execs the CLI directly, so signals reach the CLI itself.
 
+### Measuring a headless turn
+
+Read these fields from the JSON result or the final stream event. The byte
+counts work across all four CLIs once h-agent has prepared the prompt.
+
+| Field | What it measures |
+| --- | --- |
+| `history_bytes_included` | UTF-8 bytes of the selected history prefix, including headings, quotes, separators and role labels. Zero when no history was added. |
+| `rendered_prompt_bytes` | UTF-8 bytes of that prefix plus the current prompt, including any separator between paired messages. Excludes vendor transport framing, tools and system instructions. |
+| `context_tokens` | Input to the last main model request when available. Includes cached input once and excludes output. This can include system instructions and tool results. |
+
+```sh
+h-agent run claude --session demo --json 'Remember R1.'
+h-agent run codex --session demo --stream 'Which router?' |
+  jq 'select(.type == "run.completed") | {history_bytes_included, rendered_prompt_bytes, context_tokens}'
+```
+
+Claude, Grok and agy can supply a per-response count. Codex 0.166.0
+`exec --ephemeral` supplies only a turn total, so `context_tokens` is
+omitted there. Treat an absent reading as unknown. A single turn can
+make several model requests, even without visible tool events. Keep
+the original `usage` object for vendor accounting. The byte counts
+describe the prompt h-agent prepared even if a subsequent launch fails.
+
 ## Named sessions
 
 Set up the CLIs you want to use with [provider setup](profiles.md#vendor-accounts).
@@ -241,6 +325,29 @@ assistant message when filtering by age. Otherwise timestamps are optional.
 All supplied pairs are included unless you set limits.
 The caller owns persistence. Plain input remains text even if it looks
 like JSON.
+
+### Follow-ups during a run
+
+`--stream` streams output. Each process reads its input once. A caller
+such as h-mesh can keep incoming messages in its own queue and submit
+the oldest **one or two** when the current run finishes.
+
+```sh
+h-agent run codex --input-format json --stream - <<'REQUEST'
+{"messages":["Use area 10.","Show the updated configuration."],"history":[]}
+REQUEST
+```
+
+Use exactly one of `prompt` and `messages`. Each message must be a nonblank
+string without NUL. The runner joins them with a blank line and returns
+one answer and one run ID. There is no wait for a second message.
+No server is required. The caller still owns its queue and history.
+
+For in-process Python callers, the installed `h_agent_messages.MessageBuffer`
+has `add(id, text)`, `peek()` (IDs and text in arrival order) and
+`acknowledge(ids)`. Use a separate buffer per conversation under the
+caller's lock. Keep durable queue entries until delivery is confirmed.
+Check uncertain outcomes before retrying to avoid repeating actions.
 
 ## Grok Build
 

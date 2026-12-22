@@ -142,17 +142,30 @@ Existing `seedProfile` and `setupConfigDir` directories stay separate.
 
 ## Launch profiles
 
-Interactive sessions (including resume and fork) and `h-agent run` share
-one set of preferences. Set `AGENT_LAUNCH_PROFILE` to the file name without
-the `.json` suffix. For example, use the same profile in both modes.
+Use a launch profile to share preferences across interactive sessions,
+`fork`, `run` and `serve`. The name is the filename without `.json`.
 
 ```sh
 profiles="${XDG_CONFIG_HOME:-$HOME/.config}/h-agent/profiles"
-mkdir -p "$profiles"
+(umask 077 && mkdir -p "$profiles")
 printf '%s\n' '{"effort":"medium","skip_permissions":false}' >"$profiles/review.json"
-AGENT_LAUNCH_PROFILE=review h-agent claude
-AGENT_LAUNCH_PROFILE=review h-agent run claude "Summarize this repository"
+h-agent profile list
+h-agent profile check review
+h-agent --profile review claude
+h-agent --profile review run claude "Summarize this repository"
+h-agent --profile review serve demo
 ```
+
+`profile list` shows saved names, including files that need repairs.
+`profile check` validates every named file without starting a vendor CLI or
+contacting an endpoint. Pass a name to check just one. Exit status 2 means
+a check failed. Both commands accept a trailing `--json`. Listing returns
+an array of names. Checking returns rows such as `{"name":"review","valid":true}`.
+Neither prints settings. Use `probeProvider` for a live endpoint check.
+
+Put `--profile NAME` before the command to override `AGENT_LAUNCH_PROFILE`
+for one invocation. `h-agent codex --profile work` still selects a native
+Codex profile. Use `--account` to select a login independently.
 
 With the selector unset or set to `default`, h-agent uses `default.json` if
 present. Otherwise it uses the built-in settings without requiring `jq`.
@@ -176,12 +189,47 @@ agy keeps its native memory, subagent and web search behavior. For hosted
 models, Grok rounds the compaction target to the nearest whole percentage
 only when a suitable context window is supplied.
 
-Files require `jq` and one JSON object. Use single-line strings for model
+Files require Python 3.8+ and one UTF-8 JSON object with unique keys.
+Use regular files up to 4 MiB. Symlinks are refused. Use single-line strings for model
 and effort, booleans for switches, and token counts from 1 to 999999999 (integers only).
-Names may contain letters, digits, underscores, hyphens and dots, with no
+Names use up to 200 ASCII letters, digits, underscores, hyphens and dots, with no
 leading dot or `..`. Missing named files, invalid fields and unknown keys
 stop the launch. Keep credentials out of these files. Launch profiles leave
 login directories, explicit MCP registrations, capture hooks and idle compaction settings alone.
+
+### Preferences by CLI
+
+Put shared defaults at the top level and exceptions under `providers`.
+For example, save this as `review.json` in the launch profile directory.
+
+```json
+{
+  "effort": "medium",
+  "skip_permissions": false,
+  "providers": {
+    "claude": {"effort": "low", "tools": ["Read", "Grep"]},
+    "codex": {"model": "my-codex-model", "web_search": false},
+    "grok": {"subagents": false},
+    "agy": {"effort": ""}
+  }
+}
+```
+
+Replace `my-codex-model` with a model your account can use. Run
+`h-agent profile check review` before launching. The check covers all
+four sections, including providers you haven't installed.
+
+| Preference | Where it works |
+| --- | --- |
+| `model` | All four hosted CLIs. A profile with `provider_url` requires one shared model and rejects nested model choices. An environment endpoint and model override the profile. |
+| `effort` | All four accept `low`, `medium`, `high` and `""` (native default). Claude also accepts `xhigh` and `max`. Codex also accepts `minimal` and `xhigh`. Model support varies. |
+| `memory`, `web_search`, `subagents`, `cloud_mcp` | Claude, Codex and Grok use the same boolean behavior as the shared fields. |
+| `tools` | Claude and Grok accept a nonempty array of unique built-in tool names. Use the vendor's exact spelling. This sets `--tools` and leaves MCP registrations and tool approvals independent. |
+
+Explicit native options, including `--tools`, win over the profile.
+`AGENT_CLAUDE_TOOLS` overrides Claude's saved list. Selecting a different
+CLI in the same session applies its own section on that turn. Login,
+credentials and permission bypass cannot be set in a provider section.
 
 ## Named profiles
 

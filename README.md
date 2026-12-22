@@ -35,7 +35,7 @@ Both commands use `--session ospf`. h-agent saves successful exchanges locally a
 
 ## Install
 
-Install from **main** in a trusted working directory with Bash 4+, curl and Python 3.8+. Use Python 3.10+ for Telegram and jq for profiles, provider probes and MCP.
+Install from **main** in a trusted working directory with Bash 4+, curl and Python 3.8+. Use Python 3.10+ for Telegram and jq for provider probes and MCP.
 
 ```bash
 installer=$(curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/main/install.sh) &&
@@ -64,6 +64,9 @@ h-agent claude                                      # Open the native interface
 h-agent run codex --json "Summarize this project"   # One result for a script
 h-agent run grok --session ospf --stream "Recap"    # Continue the demo
 h-agent session list                                # List saved conversations
+h-agent session info codex --json                    # Inspect the current workspace's native context
+h-agent profile list                               # Show saved launch profiles
+h-agent profile check                              # Validate them without calling a provider
 h-agent probeProvider http://127.0.0.1:8000          # Test a local model server
 h-agent serve --port 8765 ospf                      # Start the API on loopback
 ```
@@ -79,7 +82,7 @@ For Telegram, stop the API with Ctrl-C, run `h-agent setup telegram work`, then 
 | <a name="vendor-accounts"></a><a name="launch-profiles"></a><a name="named-profiles"></a>[Accounts and profiles](docs/profiles.md) | Separate logins, model selection, effort and launch settings |
 | [Local inference](docs/local-inference.md) | Probe an endpoint, save a profile and use a local model |
 | <a name="mcp-servers"></a>[MCP and logs](docs/tools.md) | Stdio, HTTPS, provider connectors and command capture |
-| [REST and SSE](docs/serve.md) · [OpenAPI](api/v1/openapi.yaml) | Submit, follow and cancel runs, manage sessions and build clients |
+| [REST and SSE](docs/serve.md) · [Feature index](docs/serve.md#cli-coverage) · [OpenAPI](api/v1/openapi.yaml) | Submit, follow and cancel runs, check profiles and manage sessions |
 | [Telegram](docs/serve.md#telegram-setup) | Pair a bot, switch CLIs, run multiple bots and try [offline Bryce or online Ryan](docs/serve.md#spoken-replies) |
 | <a name="develop"></a>[Development](docs/install.md#develop) | Test dependencies, CI and offline lab checks |
 

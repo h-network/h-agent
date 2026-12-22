@@ -243,7 +243,8 @@ class Runner:
         terminal = {"status": result["status"],
                     "duration_ms": int(1000 * (time.monotonic() - self.started))}
         terminal.update((k, v) for k, v in result.items() if k != "status" and v is not None)
-        for name in ("history_turns_included", "history_truncated"):
+        for name in ("history_turns_included", "history_truncated", "history_bytes_included",
+                     "rendered_prompt_bytes"):
             value = getattr(ctx, name, None)
             if value is not None:
                 terminal[name] = value
@@ -311,11 +312,15 @@ def run(argv):
         return runner.finish(result, ctx)
 
 
-SESSION_USAGE = "usage: h-agent session list [--json]\n       h-agent session forget [--] NAME\n"
+SESSION_USAGE = ("usage: h-agent session list [--json]\n       h-agent session forget [--] NAME\n"
+                 "       h-agent session info CLI [--account NAME] [--cwd DIR] [--session-id ID] [--pid PID] [--json]\n")
 
 
 def session(argv):
-    """h-agent session: list or forget local h-agent run conversations."""
+    """Inspect native CLI usage or manage local h-agent run conversations."""
+    if argv[:1] == ["info"]:
+        from h_agent_session_info import main
+        return main(argv[1:])
     if argv in (["-h"], ["--help"], ["help"]):
         sys.stdout.write(SESSION_USAGE)
         return 0
