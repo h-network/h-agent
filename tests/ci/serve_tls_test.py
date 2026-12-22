@@ -39,7 +39,7 @@ print(json.dumps(dict(type="result", subtype="success", is_error=False, result="
 '''
 
 
-class ServeTLS(unittest.TestCase):
+class TLSHarness(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         tmp = tempfile.TemporaryDirectory()
@@ -148,6 +148,22 @@ class ServeTLS(unittest.TestCase):
         finally:
             conn.close()
 
+    def client(self, *args):
+        pipe = self.home / "ready"
+        os.mkfifo(pipe, 0o600)
+        fd = os.open(pipe, os.O_RDWR | os.O_NONBLOCK)
+        try:
+            proc, port = self.start("--port", "0", "--client", "telegram", *args)
+            self.assertTrue(select.select([fd], [], [], 10)[0], "Telegram stub did not start")
+            url, token, pid = json.loads(os.read(fd, 4096))
+        finally:
+            os.close(fd)
+        self.assertRegex(url, r"^http://127\.0\.0\.1:\d+$")
+        self.assertTrue(bool(token))
+        return proc, port, int(url.rsplit(":", 1)[1]), token, pid
+
+
+class ServeTLS(TLSHarness):
     def test_setup_rotation_and_precedence(self):
         old = self.setup_token()
         saved = self.setup_token("--rotate")
@@ -218,20 +234,6 @@ class ServeTLS(unittest.TestCase):
         self.request(port, secrets.token_urlsafe(), status=401)
         self.assertEqual(self.request(port, token)["session"], "demo")
         self.stop(proc, port)
-
-    def client(self, *args):
-        pipe = self.home / "ready"
-        os.mkfifo(pipe, 0o600)
-        fd = os.open(pipe, os.O_RDWR | os.O_NONBLOCK)
-        try:
-            proc, port = self.start("--port", "0", "--client", "telegram", *args)
-            self.assertTrue(select.select([fd], [], [], 10)[0], "Telegram stub did not start")
-            url, token, pid = json.loads(os.read(fd, 4096))
-        finally:
-            os.close(fd)
-        self.assertRegex(url, r"^http://127\.0\.0\.1:\d+$")
-        self.assertTrue(bool(token))
-        return proc, port, int(url.rsplit(":", 1)[1]), token, pid
 
     def test_local_client_without_setup(self):
         proc, port, internal, token, pid = self.client()

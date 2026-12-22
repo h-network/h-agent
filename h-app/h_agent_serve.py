@@ -137,6 +137,7 @@ class Server(ThreadingHTTPServer):
         self.handshakes = set()
         self.agent = self
         self.authorization = _authorization(token)
+        self.pairing = None
         self.child_env = child_env.copy()
         for key in ("H_AGENT_SERVE_TOKEN", "BACKEND_URL", "BACKEND_TOKEN", "TELEGRAM_BOT_TOKEN",
                     "TELEGRAM_ALLOWED_CHAT_IDS", "TELEGRAM_API_BASE", "H_UI_WEB_BIND",
@@ -319,6 +320,7 @@ def session_request(store, method, match, data):
 
 class Handler(BaseHTTPRequestHandler):
     timeout = 15
+    device = None
 
     def log_message(self, *args):
         pass  # URLs and native diagnostics can contain sensitive text.
@@ -346,6 +348,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         while True:
             with condition:
+                if self.device and self.connection not in self.server.pairing.connections:
+                    return
                 if after < run.sequence - len(run.events):
                     return  # A slow reader can reconnect or poll the result.
                 if after < run.sequence:
@@ -378,6 +382,8 @@ class Handler(BaseHTTPRequestHandler):
         if len(sizes[0]) > 10 or int(sizes[0]) > MAX_BODY:
             raise RequestError(413, "body_too_large")
         size = int(sizes[0])
+        if path == "/api/v1/pair" and size > 1024:
+            raise RequestError(413, "body_too_large")
         if not size and path != "/api/v1/runs":
             return {}
         if re.fullmatch(r"/api/v1/runs/[0-9a-f]{32}/cancel", path):
@@ -403,7 +409,7 @@ class Handler(BaseHTTPRequestHandler):
             raise RequestError(400, "invalid_query" if get else "invalid_body")
         with self.server.agent.changed:
             run = self.server.agent.runs.get(run_id)
-            if not run:
+            if not run or (self.device and run.provider == "h-agent"):
                 return 404, "not_found"
             if get and not action:
                 return 200, run.snapshot()
@@ -420,17 +426,34 @@ class Handler(BaseHTTPRequestHandler):
         server = self.server.agent
         if self.command == "GET" and self.path == "/healthz":
             return 200, {"ok": True}
+        pairing = getattr(self.server, "pairing", None)
+        if self.command == "POST" and self.path == "/api/v1/pair":
+            if self.server is not server or server.tls_context is None:
+                return 404, "not_found"
+            if not pairing:
+                return 503, "pairing_unavailable"
+            return pairing.redeem(self.parameters(self.path, ""))
         auth = self.headers.get_all("Authorization", [])
-        if len(auth) != 1 or not auth[0].isascii() or not hmac.compare_digest(auth[0], self.server.authorization):
+        if len(auth) != 1 or not auth[0].isascii():
             return 401, "unauthorized"
+        if not hmac.compare_digest(auth[0], self.server.authorization):
+            self.device = pairing.attach(auth[0], self.connection) if pairing else None
+            if not self.device:
+                return 401, "unauthorized"
         if self.command not in ("GET", "POST", "DELETE"):
             return 405, "method_not_allowed"
         path, _, query = self.path.partition("?")
         data = self.parameters(path, query)
+        env = server.child_env.copy()
+        if self.device:
+            with server.changed:
+                if self.connection not in pairing.connections:
+                    return 401, "unauthorized"
+            env["H_AGENT_SERVE_MANAGE"] = ""
         if self.command == "GET" and path == "/api/v1/capabilities":
             if data:
                 raise ValueError
-            return 200, {**capabilities(server.child_env.copy()), "session": server.session,
+            return 200, {**capabilities(env), "session": server.session,
                          "provider": server.provider, "limits": {
                              "messages": BATCH_SIZE, "prompt_bytes": MAX_PROMPT, "body_bytes": MAX_BODY, "history": HISTORY}}
         if self.command == "POST" and path == "/api/v1/runs":
@@ -450,7 +473,7 @@ class Handler(BaseHTTPRequestHandler):
                 return 404, "not_found"
             except OSError:
                 return 503, "history_unavailable"
-        action = manage(self.command, path, data, server.child_env.copy())
+        action = manage(self.command, path, data, env)
         if isinstance(action, Launch):
             return server.start(action)
         return action or (404, "not_found")
@@ -465,7 +488,11 @@ class Handler(BaseHTTPRequestHandler):
                 result = 400, "invalid_request"
             if result is not None:  # SSE writes its own headers and frames.
                 self.reply(*result)
-        except (ConnectionError, TimeoutError):
+        except (ConnectionError, TimeoutError, ssl.SSLError):
             pass
+        finally:
+            if self.device:
+                self.server.pairing.detach(self.connection)
+                self.device = None
 
     do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = do_GET

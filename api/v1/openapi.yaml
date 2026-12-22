@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "h-agent REST and streaming API",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "description": "One server per agent. One active job across all conversations. Never automatically resubmit an uncertain POST. See docs/serve.md."
   },
   "servers": [
@@ -37,6 +37,48 @@
           }
         },
         "security": []
+      }
+    },
+    "/api/v1/pair": {
+      "post": {
+        "operationId": "pairDevice",
+        "tags": ["Pairing"],
+        "security": [],
+        "servers": [{"url":"https://{host}:{port}","variables":{"host":{"default":"localhost"},"port":{"default":"8765"}}}],
+        "summary": "Redeem one short-lived host invitation on the primary HTTPS listener",
+        "description": "Pin the DER leaf SHA-256 from the QR before sending the code. Refuse redirects. Request limit 1024 bytes. Do not retry an uncertain POST. See docs/pairing.md.",
+        "requestBody": {
+          "required": true,
+          "content": {"application/json":{"schema":{
+            "type": "object", "additionalProperties": false, "required": ["code","name"],
+            "properties": {
+              "code": {"type":"string","pattern":"^[A-HJ-NP-Za-hj-np-z2-9]{5}-?[A-HJ-NP-Za-hj-np-z2-9]{5}$"},
+              "name": {"type":"string","maxLength":64,"pattern":"^[!-~]([ -~]*[!-~])?$"}
+            }
+          }}}
+        },
+        "responses": {
+          "201": {
+            "description": "Store the opaque device token immediately. It cannot be retrieved again.",
+            "headers": {"Cache-Control":{"required":true,"schema":{"const":"no-store"}}},
+            "content": {"application/json":{"schema":{
+              "type":"object","required":["device_id","name","token"],
+              "properties":{
+                "device_id":{"type":"string","pattern":"^[a-f0-9]{16}$"},
+                "name":{"type":"string","minLength":1,"maxLength":64},
+                "token":{"type":"string","minLength":1}
+              }
+            }}}
+          },
+          "400": {"description":"Invalid request","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}},
+          "401": {"description":"invalid_code","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}},
+          "404": {"description":"No pairing on a plaintext or managed listener","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}},
+          "410": {"description":"code_spent","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}},
+          "413": {"description":"Body larger than 1024 bytes","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}},
+          "415": {"description":"Expected application/json","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}},
+          "429": {"description":"pairing_throttled","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}},
+          "503": {"description":"pairing_unavailable","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}}
+        }
       }
     },
     "/api/v1/capabilities": {

@@ -7,6 +7,7 @@ The launcher execs this file as
     python3 -I h_agent_serve_cli.py serve --requests | --consent ID | --deny ID
 """
 
+from contextlib import ExitStack
 import errno
 import hashlib
 import ipaddress
@@ -37,6 +38,7 @@ USAGE = ("usage: h-agent serve [--bind IPv4] [--port N] [--tls-cert FILE --tls-k
          "                     [--client telegram[:NAME] [--voice|--voice=edge] | web [--web-bind HOST:PORT]]\n"
          "                     [--manage GROUPS] SESSION\n"
          "       h-agent serve --requests | --consent ID | --deny ID\n\n"
+         "Pair native clients with h-agent pair SESSION on a running TLS listener.\n"
          "Default: first free port in 8765-8799 on 127.0.0.1. --port N is fixed,\n"
          "or use --port 0 for an OS-assigned port. --bind 0.0.0.0 listens on all\n"
          "IPv4 interfaces. Outside loopback supply both TLS files and a bearer from\n"
@@ -484,6 +486,7 @@ def serve(argv):
     stopping = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *_: stopping.set())
+    controls = ExitStack()
     listeners, running = [], []
     process = None
     status = 0
@@ -503,6 +506,13 @@ def serve(argv):
         except OSError as exc:
             print(f"h-agent serve: {exc}", file=sys.stderr)
             return 1
+        if fingerprint:
+            from h_agent_pair import control_server
+            try:
+                controls.enter_context(control_server(server, fingerprint))
+            except (OSError, ValueError, RecursionError):
+                print("h-agent serve: device access unavailable. Check the private pairing "
+                      "directory and other TLS listeners for this session.", file=sys.stderr)
         for listener in listeners:
             threading.Thread(target=listener.serve_forever, daemon=True).start()
             running.append(listener)
@@ -545,6 +555,7 @@ def serve(argv):
             listener.shutdown()
         for listener in reversed(listeners):
             listener.server_close()
+        controls.close()
         for secret in (path, link):
             if secret:
                 secret.unlink(missing_ok=True)
@@ -554,6 +565,9 @@ def serve(argv):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["pair"]:
+        from h_agent_pair import main
+        sys.exit(main(sys.argv[2:]))
     if sys.argv[1:2] != ["serve"]:
         sys.stderr.write(USAGE)
         sys.exit(2)

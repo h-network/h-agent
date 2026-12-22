@@ -2,7 +2,7 @@ PREFIX ?= /usr/local
 bindir ?= $(PREFIX)/bin
 python_modules := h_agent_run.py h_agent_adapters.py h_agent_context.py h_agent_session_info.py h_agent_account.py \
 	h_agent_client.py h_agent_setup.py h_agent_voice.py h_agent_messages.py h_agent_telegram.py h_agent_profile.py \
-	h_agent_serve.py h_agent_serve_cli.py h_agent_serve_options.py h_agent_manage.py
+	h_agent_serve.py h_agent_serve_cli.py h_agent_serve_options.py h_agent_manage.py h_agent_pair.py
 DESTDIR ?=
 
 .PHONY: all install uninstall test test-offline
@@ -48,6 +48,7 @@ test:
 	python3 -I -B tests/ci/serve_test.py
 	python3 -I -B tests/ci/serve_cli_test.py
 	python3 -I -B tests/ci/serve_tls_test.py
+	python3 -I -B tests/ci/pair_test.py
 	python3 -I -B tests/ci/serve_options_test.py
 	python3 -I -B tests/ci/serve_contract_test.py
 

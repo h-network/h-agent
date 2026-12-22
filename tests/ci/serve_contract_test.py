@@ -210,6 +210,9 @@ class Contract(unittest.TestCase):
             if path == "/healthz":
                 self.assertEqual(self.request("GET", path, auth=False), {"ok": True})
                 continue
+            if path == "/api/v1/pair":
+                self.request("POST", path, status=404, auth=False)
+                continue
             for method in methods:
                 concrete = re.sub(r"\{[^}]+\}", "a" * 32, path)
                 with self.subTest(path=path, method=method):
@@ -226,7 +229,7 @@ class Contract(unittest.TestCase):
             advertised.add((verb, path))
         documented = {(verb, path) for path, methods in SPEC["paths"].items()
                       if path.startswith("/api/v1/") and
-                      path.split("/")[3] not in ("capabilities", "runs", "sessions")
+                      path.split("/")[3] not in ("capabilities", "runs", "sessions", "pair")
                       for verb in methods}
         self.assertEqual(advertised, documented)
 

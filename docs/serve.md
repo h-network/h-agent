@@ -1,7 +1,7 @@
 # Run h-agent over REST and server-sent events
 
 One `h-agent serve` process runs in one working directory. It can switch
-CLIs between turns and keep several conversations. **One bearer grants
+CLIs between turns and keep several conversations. **The primary bearer grants
 access to the entire served agent.** It can submit prompts, read and delete
 conversations and use any enabled management operations. Use a separate
 OS account and workspace for each trust boundary.
@@ -53,7 +53,7 @@ agent_api "/runs/$id" | jq .result
 
 `GET /healthz` returns `{"ok":true}` without authentication. It says
 nothing about provider availability. Other paths below start at `/api/v1`.
-Send exactly one `Authorization: Bearer TOKEN` header. The function reads
+Except for [device pairing](pairing.md), send exactly one `Authorization: Bearer TOKEN` header. The function reads
 it through stdin and disables curl's config and proxies. Use `--data-binary
 @request.json` for a larger body. Stdin is already in use for the header.
 For an error body, replace `-fsS` with `-sS -i` and check the status before
@@ -114,10 +114,17 @@ h-agent serve --bind 192.168.1.10 --port 8765 \
   token file on the client and add `--cacert /path/to/ca.pem` to both curl
   commands. Never disable certificate verification.
 - `--bind 0.0.0.0` listens on all IPv4 interfaces. Connect to a reachable
-  address. Restrict ingress to trusted clients. Only `GET /healthz` is
-  public. There is no browser CORS support, per-user access control or
-  built-in rate limiting. A bearer grants access to the whole agent,
-  including enabled management operations.
+  address. Restrict ingress to trusted clients. Health checks are public.
+  The primary bearer includes enabled management operations. The service
+  has no browser CORS support or general request rate limit.
+
+### Pair a native device
+
+Run `h-agent pair ospf --url https://agent.example:8765` in a second
+terminal while HTTPS is running. Scan the QR or enter the certificate
+fingerprint, URL and one-time code manually. Only the pairing exchange
+has a built-in attempt limit. [Device pairing](pairing.md) covers the
+wire format, permissions, device listing and immediate revocation.
 
 ### Containers and managed clients
 
@@ -347,12 +354,13 @@ transcribe incoming voice messages.
 
 ## CLI coverage
 
-The [OpenAPI 3.1 reference](../api/v1/openapi.yaml) groups 25 operations
+The [OpenAPI 3.1 reference](../api/v1/openapi.yaml) groups 26 operations
 by feature. The API prefix remains `/api/v1`. Only `GET /healthz` is
-unprefixed and public. All other calls require the server's bearer token.
+unprefixed. The HTTPS pairing exchange uses a one-time code. Every other API operation requires a bearer.
 
 | Feature | How to use it |
 | --- | --- |
+| Pairing | `POST /pair` exchanges a host invitation for a revocable device bearer over HTTPS. |
 | Discovery | `GET /healthz` checks liveness. `GET /capabilities` describes this instance. |
 | [Runs and streaming](#read-the-stream) | Submit, read status, follow SSE and cancel. Probes and host requests share this lifecycle. |
 | [Sessions](#manage-transcripts) | List conversations, page through history, rename, copy or delete. |
@@ -408,6 +416,7 @@ an account on the host.
 | Other `<cli> mcp …`, arbitrary vendor flags, login options, raw command or credential bindings | Use the corresponding CLI directly on the host | Unrestricted arguments would expose program execution, files or credentials. |
 | `setup PROVIDER`, `setup telegram [NAME]` | Host only | Save provider credentials or pair each private chat locally. |
 | `setup voice [edge]`, `serve --client telegram[:NAME] [--voice\|--voice=edge]` | Host only | Select the bot and speech engine at startup. `/voice on` and `/voice off` are chat commands. SSE carries text events. |
+| `pair SESSION [--url URL]`, `--devices`, `--revoke ID` | Host only | Only invitation redemption uses HTTPS via [`POST /pair`](pairing.md). |
 | `setup serve SESSION [--rotate]`, TLS certificate and key | Host only | Change the API bearer or certificate and restart the service. |
 | `serve --client web [--web-bind HOST:PORT]` | Host only | Start a loopback browser gateway and issue a one-time link. |
 | Bind address, port, session binding, management groups, cwd, account roots, installation and seeding | Host only | See `management.host_only` for local commands and reasons. |
@@ -788,7 +797,7 @@ status and error separately.
 | 200 | Read the JSON response or SSE stream. |
 | 202 | Job admitted or cancellation requested. Follow the handle. |
 | 400 | Invalid JSON, duplicate keys, unknown fields, invalid name, prompt, selector, query or cursor. Correct the request. |
-| 401 | Missing, duplicate or wrong bearer. Check the current server's token. |
+| 401 | Missing, duplicate or wrong bearer. For `POST /pair`, check the [one-time code](pairing.md). |
 | 403 | Management disabled, unsafe destination or origin outside policy. Ask the operator. |
 | 404 | Unknown route, missing scoped object or expired job lookup. Check the identifier. |
 | 405 | Unsupported HTTP method. |

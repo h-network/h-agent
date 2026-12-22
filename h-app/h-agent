@@ -29,6 +29,7 @@ usage: h-agent [claude|agy|codex|grok] [args...]
        h-agent session info CLI [--account NAME] [--cwd DIR] [--session-id ID] [--pid PID] [--json]
        h-agent setup telegram [NAME]
        h-agent setup serve SESSION [--rotate]
+       h-agent pair SESSION [--url https://HOST:PORT | --devices | --revoke ID]
        h-agent setup voice [edge]
        h-agent setup <claude|codex|grok|agy>
        h-agent serve [--bind IPv4] [--port N] [--tls-cert FILE --tls-key FILE]
@@ -949,16 +950,16 @@ if [ "${1:-}" = setup ]; then
     exec python3 -I -B "$setup_dir/h_agent_setup.py" "$@"
 fi
 
-if [ "${1:-}" = serve ]; then
-    # The API launcher handles binding before any agent run.
+if [ "${1:-}" = serve ] || [ "${1:-}" = pair ]; then
+    serve_action=$1
     shift
     if ! command -v python3 >/dev/null 2>&1; then
-        echo "error: python3 is required for h-agent serve" >&2
+        echo "error: python3 is required for h-agent $serve_action" >&2
         exit 127
     fi
     serve_dir=${BASH_SOURCE[0]%/*}
     [ "$serve_dir" != "${BASH_SOURCE[0]}" ] || serve_dir=.
-    exec python3 -I -B "$serve_dir/h_agent_serve_cli.py" serve "$@"
+    exec python3 -I -B "$serve_dir/h_agent_serve_cli.py" "$serve_action" "$@"
 fi
 
 if [ "${1:-}" = session ]; then

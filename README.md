@@ -73,6 +73,8 @@ h-agent serve ospf                                  # First free port on 127.0.0
 
 Use `--port N` to fix the port or `--port 0` for an OS-assigned port. For [remote access or Docker port publishing](docs/serve.md#listening-address-and-port), run `h-agent setup serve ospf` once and supply a TLS certificate and key when starting the API.
 
+To [pair a native device](docs/pairing.md), run `h-agent pair ospf --url https://agent.lan:8765` while the HTTPS service is running. Use the address reachable from the device. Install `qrencode` for terminal QR display.
+
 For Telegram, stop the API with Ctrl-C, run `h-agent setup telegram work`, then `h-agent serve --client telegram:work ospf`. The paired chat can use the agent’s tools.
 
 For a [local browser](docs/serve.md#local-web-ui), install with `H_AGENT_INSTALL_UI=web` and run `h-agent serve --client web ospf`. Open the single-use link from the private file named at startup.
