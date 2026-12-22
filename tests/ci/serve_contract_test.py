@@ -256,6 +256,30 @@ class Contract(unittest.TestCase):
             self.turn(dict(body, account="work"), cli)
             self.turn(body, cli)
 
+    def test_profile_per_provider(self):
+        profiles = self.home / ".config/h-agent/profiles"
+        for folder in (profiles.parent.parent, profiles.parent, profiles):
+            folder.mkdir(mode=0o700, exist_ok=True)
+        choices = {cli: {"model": "qa-" + cli, "effort": "low"} for cli in PROVIDERS}
+        choices["claude"]["tools"] = ["Read"]
+        choices["grok"]["tools"] = ["read_file", "grep"]
+        (profiles / "mixed.json").write_text(json.dumps({"providers": choices}))
+        self.start(AGENT_LAUNCH_PROFILE="mixed")
+        caps = self.request("GET", "/api/v1/capabilities")
+        self.assertEqual(caps["settings"]["claude_tools"], ["Read"])
+        for cli in PROVIDERS:
+            self.assertEqual(caps["providers"][cli]["model"]["preferences"], [{"model": "qa-" + cli}])
+            self.turn({"provider": cli, "messages": ["one", "two"], "store": False}, cli)
+        for cli, argv, text in map(json.loads, (self.home / "calls").read_text().splitlines()):
+            self.assertIn("qa-" + cli, argv)
+            self.assertIn("low", " ".join(argv))
+            self.assertEqual(text, "one\n\ntwo")
+            if cli == "claude":
+                self.assertIn("Read", argv)
+                self.assertNotIn("Bash", argv)
+            if cli == "grok":
+                self.assertIn("read_file,grep", argv)
+
     def test_cloud_mcp_profiles_reach_codex(self):
         profiles = self.home / ".config/h-agent/profiles"
         for folder in (profiles.parent.parent, profiles.parent, profiles):

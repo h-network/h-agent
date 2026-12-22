@@ -340,6 +340,42 @@ if AGENT_LAUNCH_PROFILE=missing "$root/h-agent" claude >/dev/null 2>&1; then fai
 output=$(AGENT_EFFORT='' AGENT_LAUNCH_PROFILE=lab "$root/h-agent" claude)
 assert_lacks "$output" 'ARG=--effort'
 
+# Shared preferences, then just the selected provider, then explicit arguments.
+cat >"$profiles/mixed.json" <<'JSON'
+{"model":"shared","effort":"medium","providers":{
+  "claude":{"model":"chat","tools":["Read","Grep"],"effort":"low"},
+  "grok":{"model":"fast","tools":["read_file","grep"],"subagents":true},
+  "codex":{"cloud_mcp":true,"web_search":true,"effort":"xhigh"},
+  "agy":{"model":"other","effort":""}}}
+JSON
+output=$("$root/h-agent" --profile mixed claude)
+for arg in chat Read Grep low; do assert_has "$output" "ARG=$arg"; done
+assert_lacks "$output" 'ARG=Bash'
+output=$("$root/h-agent" --profile mixed run claude --tools Bash --model forced --effort high hi)
+assert_has "$output" 'ARG=forced'
+assert_has "$output" 'ARG=high'
+assert_lacks "$output" 'ARG=Read'
+assert_lacks "$output" 'ARG=chat'
+output=$(AGENT_CLAUDE_TOOLS=Edit "$root/h-agent" --profile mixed claude)
+assert_has "$output" 'ARG=Edit'
+assert_lacks "$output" 'ARG=Read'
+output=$("$root/h-agent" --profile mixed codex)
+assert_has "$output" 'ARG=shared'
+assert_has "$output" 'ARG=model_reasoning_effort="xhigh"'
+assert_lacks "$output" 'features.apps=false'
+assert_lacks "$output" 'web_search="disabled"'
+output=$("$root/h-agent" --profile mixed grok)
+assert_has "$output" 'ARG=fast'
+assert_has "$output" 'ARG=medium'
+assert_has "$output" 'ARG=read_file,grep'
+assert_lacks "$output" 'ARG=--no-subagents'
+output=$("$root/h-agent" --profile mixed agy)
+assert_has "$output" 'ARG=other'
+assert_lacks "$output" 'ARG=--effort'
+output=$(AGENT_PROVIDER_URL=http://localhost:9000 AGENT_PROVIDER_MODEL=fixed "$root/h-agent" --profile mixed claude 2>/dev/null)
+assert_has "$output" 'OPUS=fixed'
+assert_lacks "$output" 'ARG=chat'
+
 # Provider-managed MCP discovery is requested off for profile launches only,
 # whatever happens to the registry; agy and native commands are left alone.
 for env in AGENT_MCP=1 AGENT_MCP=0 AGENT_MCP_FILE=/nonexistent; do

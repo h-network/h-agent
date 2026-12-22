@@ -197,6 +197,40 @@ leading dot or `..`. Missing named files, invalid fields and unknown keys
 stop the launch. Keep credentials out of these files. Launch profiles leave
 login directories, explicit MCP registrations, capture hooks and idle compaction settings alone.
 
+### Preferences by CLI
+
+Put shared defaults at the top level and exceptions under `providers`.
+For example, save this as `review.json` in the launch profile directory.
+
+```json
+{
+  "effort": "medium",
+  "skip_permissions": false,
+  "providers": {
+    "claude": {"effort": "low", "tools": ["Read", "Grep"]},
+    "codex": {"model": "my-codex-model", "web_search": false},
+    "grok": {"subagents": false},
+    "agy": {"effort": ""}
+  }
+}
+```
+
+Replace `my-codex-model` with a model your account can use. Run
+`h-agent profile check review` before launching. The check covers all
+four sections, including providers you haven't installed.
+
+| Preference | Where it works |
+| --- | --- |
+| `model` | All four hosted CLIs. A profile with `provider_url` requires one shared model and rejects nested model choices. An environment endpoint and model override the profile. |
+| `effort` | All four accept `low`, `medium`, `high` and `""` (native default). Claude also accepts `xhigh` and `max`. Codex also accepts `minimal` and `xhigh`. Model support varies. |
+| `memory`, `web_search`, `subagents`, `cloud_mcp` | Claude, Codex and Grok use the same boolean behavior as the shared fields. |
+| `tools` | Claude and Grok accept a nonempty array of unique built-in tool names. Use the vendor's exact spelling. This sets `--tools` and leaves MCP registrations and tool approvals independent. |
+
+Explicit native options, including `--tools`, win over the profile.
+`AGENT_CLAUDE_TOOLS` overrides Claude's saved list. Selecting a different
+CLI in the same session applies its own section on that turn. Login,
+credentials and permission bypass cannot be set in a provider section.
+
 ## Named profiles
 
 These older tools use the native Claude and Codex profiles at `$HOME/.claude` and `$HOME/.codex`.

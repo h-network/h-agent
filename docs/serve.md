@@ -510,7 +510,11 @@ account changes.
 `GET /accounts` returns `accounts` with provider, name and state.
 `GET /profiles` returns `profiles` with name, local flag and history defaults.
 The `read` group exposes additional non-secret preferences, including
-`cloud_mcp` if set in the profile. By default, h-agent asks Claude, Codex
+`cloud_mcp` and [per-CLI preferences](profiles.md#preferences-by-cli) under
+`providers` when saved. A run's `provider` selects that profile section.
+An explicit `model` or `effort` takes precedence for the turn. Capabilities
+report each hosted CLI's startup model preference and the startup Claude
+tool list. By default, h-agent asks Claude, Codex
 and Grok to disable provider-managed connectors. Set `cloud_mcp` to `true`
 to keep the CLI's native discovery behavior. The separate `AGENT_MCP`
 setting controls whether h-agent loads its own registry.

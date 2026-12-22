@@ -119,7 +119,7 @@ Environment:
                           ${XDG_CONFIG_HOME:-~/.config}/h-agent/profiles/<name>.json;
                           sets model, effort, memory, subagents, web search and the
                           auto-compact target (600000) unless given natively, and
-                          optionally a local provider_url for its model. Unless
+                          optional providers.<cli> overrides or a local provider_url. Unless
                           cloud_mcp is true, it also asks claude, codex and grok
                           not to load account-managed MCP connectors
   AGENT_NAME              instance label recorded as "name" in each log entry
@@ -335,7 +335,7 @@ probe_provider() {
                 probe_provider_usage >&2
                 return 2
             fi
-            hap_resolve_launch_profile || return 2
+            hap_resolve_launch_profile "" || return 2
             if [ -z "$hap_provider_url" ]; then
                 echo "error: launch profile '$AGENT_LAUNCH_PROFILE' has no provider_url" >&2
                 return 2
@@ -1295,7 +1295,10 @@ profile_dir=${BASH_SOURCE[0]%/*}
 if [ "$run" = 1 ] || interactive_launch "$@"; then
     # shellcheck source=h-app/h-agent-launch-profile.sh
     . "$profile_dir/h-agent-launch-profile.sh" || exit 2
-    hap_resolve_launch_profile || exit 2
+    hap_resolve_launch_profile "$cli" || exit 2
+    if [[ $cli = claude && -n $hap_tools && ! ${AGENT_CLAUDE_TOOLS+x} ]]; then
+        tools=$hap_tools
+    fi
     profile=1
 fi
 
@@ -1442,9 +1445,10 @@ flags=(${local_flags[@]+"${local_flags[@]}"})
 case "$cli" in
     claude)
         [ "$skip" = "1" ] && flags+=(--dangerously-skip-permissions)
-        # Shell splitting is intentional: each tool is a separate argument.
-        # shellcheck disable=SC2206
-        [ -n "$tools" ] && flags+=(--tools $tools)
+        if [ -n "$tools" ] && ! has_option --tools "$@"; then
+            read -r -a tool_names <<<"$tools"
+            flags+=(--tools "${tool_names[@]}")
+        fi
         # Idle compaction: off by default, AGENT_IDLE_COMPACTION=1 turns it on.
         # Passed per launch via --settings (beats settings.json), merged into
         # the capture settings so claude gets a single --settings argument.
@@ -1514,6 +1518,9 @@ case "$cli" in
         [ "$skip" = "1" ] && flags+=(--always-approve)
         [ -n "$effort" ] && flags+=(--reasoning-effort "$effort")
         if [ "$profile" = 1 ]; then
+            if [ -n "$hap_tools" ] && ! has_option --tools "$@"; then
+                flags+=(--tools "${hap_tools// /,}")
+            fi
             if [ -n "$hap_model" ] && [ -z "${GROK_DEFAULT_MODEL+x}" ] && ! has_option '-m --model' "$@"; then
                 flags+=(--model "$hap_model")
             fi

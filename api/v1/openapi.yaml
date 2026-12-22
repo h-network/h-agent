@@ -620,12 +620,31 @@
         "properties": {"error":{"type":"object","required":["code"],"properties":{"code":{"type":"string"}}}}
       },
       "Health": {"type":"object","required":["ok"],"properties":{"ok":{"const":true}}},
+      "ProviderPreferences": {
+        "type": "object",
+        "description": "Saved per-CLI overrides. Named built-in tools apply to Claude and Grok. agy accepts only model and effort.",
+        "properties": {
+          "model": {"type":"string"},
+          "effort": {"type":"string"},
+          "memory": {"type":"boolean"},
+          "subagents": {"type":"boolean"},
+          "web_search": {"type":"boolean"},
+          "cloud_mcp": {"type":"boolean"},
+          "tools": {"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string"}}
+        },
+        "additionalProperties": false
+      },
       "Profile": {
         "type": "object",
         "required": ["name","local","history"],
         "properties": {
           "name": {"type":"string"},
           "local": {"type":"boolean"},
+          "providers": {
+            "type":"object",
+            "propertyNames":{"enum":["claude","codex","grok","agy"]},
+            "additionalProperties":{"$ref":"#/components/schemas/ProviderPreferences"}
+          },
           "history": {"type":"object","required":["turns"],"properties":{"turns":{"type":"integer","minimum":0}}},
           "model": {"type":"string"},
           "effort": {"type":"string"},

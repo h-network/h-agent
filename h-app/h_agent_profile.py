@@ -8,11 +8,16 @@ import re
 import stat
 import sys
 
+# Levels the native CLI documents; "" hands the choice to the CLI's default.
+EFFORTS = {"claude": ["low", "medium", "high", "xhigh", "max"],
+           "codex": ["minimal", "low", "medium", "high", "xhigh"],
+           "grok": ["low", "medium", "high"], "agy": ["low", "medium", "high"]}
+MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}")
 PROFILE_RE = re.compile(r"[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,199}")
 URL_RE = re.compile(r"https?://([a-zA-Z0-9_][a-zA-Z0-9._-]*|\[[a-fA-F0-9:]*:[a-fA-F0-9:]+\])"
                     r"(:([0-9]{1,5}))?(/[a-zA-Z0-9._~%/-]*)?")
 PROFILE_BOOLS = ("skip_permissions", "memory", "subagents", "web_search", "cloud_mcp")
-PROFILE_DETAIL = ("model", "effort", "auto_compact", "context_window") + PROFILE_BOOLS
+PROFILE_DETAIL = ("model", "effort", "auto_compact", "context_window", "providers") + PROFILE_BOOLS
 
 
 def _directory(env):
@@ -28,6 +33,38 @@ def profile_names(env):
         return []
 
 
+def _valid_overrides(cli, options, local):
+    if cli not in EFFORTS or not isinstance(options, dict):
+        return False
+    for key, value in options.items():
+        if key == "model":
+            if local or not isinstance(value, str) or not MODEL_RE.fullmatch(value) or ".." in value:
+                return False
+        elif key == "effort":
+            if value != "" and value not in EFFORTS[cli]:
+                return False
+        elif key == "tools" and cli in ("claude", "grok"):
+            if not isinstance(value, list) or not value or not all(
+                    isinstance(t, str) and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,99}", t) for t in value):
+                return False
+            if len(set(value)) != len(value):
+                return False
+        elif cli != "agy" and key in ("memory", "subagents", "web_search", "cloud_mcp"):
+            if type(value) is not bool:
+                return False
+        else:
+            return False
+    return True
+
+
+def preferences(profile, cli):
+    """Resolve shared fields and then only the selected CLI's preferences."""
+    fields = dict(profile or {})
+    overrides = fields.pop("providers", {})
+    fields.update(overrides.get(cli, {}))
+    return fields
+
+
 def _valid_profile(data):
     if not isinstance(data, dict):
         return False
@@ -37,6 +74,9 @@ def _valid_profile(data):
             ok = ok and (key != "provider_url" or bool(value))
         elif key in ("auto_compact", "context_window"):
             ok = (type(value) in (int, float) and 0 < value <= 999999999 and value == int(value))
+        elif key == "providers":
+            ok = isinstance(value, dict) and all(
+                _valid_overrides(cli, options, "provider_url" in data) for cli, options in value.items())
         elif key in PROFILE_BOOLS:
             ok = type(value) is bool
         else:
@@ -98,9 +138,11 @@ def check_profiles(env, name=None):
 
 def main(args):
     usage = "usage: h-agent profile list [--json] | check [NAME] [--json]"
-    if len(args) == 2 and args[0] == "--resolve":
+    if len(args) == 3 and args[0] == "--resolve":
         # Only known, validated keys and single-line values reach the shell.
-        for key, value in (read_profile(args[1], os.environ) or {}).items():
+        for key, value in preferences(read_profile(args[1], os.environ), args[2]).items():
+            if key == "tools":
+                value = " ".join(value)
             print(key + "=" + (value if isinstance(value, str) else str(int(value))))
         return 0
     args = args[1:]

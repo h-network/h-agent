@@ -66,7 +66,7 @@ hap_save_provider_profile() (
 hap_resolve_launch_profile() {
     local name=${AGENT_LAUNCH_PROFILE:-default} file values line
     file=$(hap_profile_path "$name") || return 2
-    hap_provider_url='' hap_model='' hap_effort=high hap_skip_permissions=1
+    hap_provider_url='' hap_model='' hap_tools='' hap_effort=high hap_skip_permissions=1
     hap_memory=0 hap_subagents=0 hap_web_search=0 hap_cloud_mcp=0
     hap_auto_compact=600000 hap_context_window=''
 
@@ -77,7 +77,7 @@ hap_resolve_launch_profile() {
         fi
         local dir=${BASH_SOURCE[0]%/*}
         [ "$dir" != "${BASH_SOURCE[0]}" ] || dir=.
-        values=$(python3 -I -B "$dir/h_agent_profile.py" --resolve "$name") || return 2
+        values=$(python3 -I -B "$dir/h_agent_profile.py" --resolve "$name" "${1:-}") || return 2
         while IFS= read -r line; do
             [[ -z $line ]] || printf -v "hap_${line%%=*}" '%s' "${line#*=}"
         done <<<"$values"

@@ -21,7 +21,8 @@ import subprocess
 import sys
 
 from h_agent_account import account_dir, account_names
-from h_agent_profile import PROFILE_DETAIL, PROFILE_RE, URL_RE, profile_names, read_profile
+from h_agent_profile import (EFFORTS, MODEL_RE, PROFILE_DETAIL, PROFILE_RE, URL_RE,
+                             preferences, profile_names, read_profile)
 
 HERE = Path(__file__).resolve().parent
 LAUNCHER = str(HERE / "h-agent")
@@ -30,14 +31,9 @@ GROUPS = ("read", "log", "accounts", "probe", "mcp", "host")
 # What each runner adapter emits for assistant text.
 STREAMING = {"claude": "delta+message", "codex": "message", "grok": "delta+message", "agy": "delta"}
 MODEL_FLAG = {"claude": "--model", "agy": "--model", "codex": "-m", "grok": "-m"}
-# Levels the native CLI documents; "" hands the choice to the CLI's default.
-EFFORTS = {"claude": ["low", "medium", "high", "xhigh", "max"],
-           "codex": ["minimal", "low", "medium", "high", "xhigh"],
-           "grok": ["low", "medium", "high"], "agy": ["low", "medium", "high"]}
 HISTORY_TURNS = 3
 STATUS_TIMEOUT = 20
 MAX_LOG_LIMIT = 200
-MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}")
 ACCOUNT_RE = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,254}")
 MCP_NAME_RE = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 SELECTORS = ("provider", "model", "effort", "account", "profile")
@@ -240,7 +236,9 @@ def selectors(data, env):
 def _settings(env, profile, local):
     def flag(name, default):
         return env.get(name, default) != "0"
-    tools = env.get("AGENT_CLAUDE_TOOLS", "Bash Read Write Edit Glob Grep")
+    tools = preferences(profile, "claude").get("tools", ["Bash", "Read", "Write", "Edit", "Glob", "Grep"])
+    if "AGENT_CLAUDE_TOOLS" in env:
+        tools = env["AGENT_CLAUDE_TOOLS"].split() or None
     # An explicitly empty override resets the launcher to its built-in default.
     skip = (profile or {}).get("skip_permissions", True)
     if "AGENT_SKIP_PERMISSIONS" in env:
@@ -248,7 +246,7 @@ def _settings(env, profile, local):
     return {"skip_permissions": skip,
             "mcp_injection": flag("AGENT_MCP", "1"), "capture": flag("AGENT_CAPTURE", "1"),
             "idle_compaction": env.get("AGENT_IDLE_COMPACTION", "0") == "1",
-            "claude_tools": tools.split() if tools else None,
+            "claude_tools": tools,
             "local_endpoint": bool(local),
             "startup_profile": env.get("AGENT_LAUNCH_PROFILE") or "default"}
 
@@ -304,7 +302,7 @@ def capabilities(env):
         if local:
             entry["model"] = {"fixed": local[1]}
         else:
-            preferred = (startup or {}).get("model")
+            preferred = preferences(startup, cli).get("model")
             entry["model"] = {"allowed": None, "preferences": [{"model": preferred}] if preferred else []}
         providers[cli] = entry
     enabled = groups(env)
