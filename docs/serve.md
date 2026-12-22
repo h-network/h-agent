@@ -173,6 +173,22 @@ testing only, set it to a loopback HTTP Bot API stub for both commands and
 use fake tokens. This override is never saved. In an h-ui checkout,
 `python3 -s tools/demo_telegram.py` runs a separate scripted preview.
 
+### Follow-ups in Telegram
+
+The bundled client keeps incoming text in memory while its own turn runs.
+It confirms how many messages are waiting. As each turn ends, it combines
+the oldest two with a blank line, or sends a lone message immediately.
+Five follow-ups produce three more turns. Each successful turn saves one
+exchange. Commands still work while waiting. Stop cancels the current turn
+and lets the next batch start. Wait for the queue to drain before changing
+the model, provider or memory settings.
+
+If another client wins the job slot, the bot keeps a rejected batch.
+After a rejected or uncertain submission, check the chat and `/history`
+before sending another message to resume waiting inputs. The bot never
+replays a submission whose outcome is unknown. Unsent messages are lost if
+the client exits. Other API clients own their own queues.
+
 ### Spoken replies
 
 Use the [bundled Telegram client](#install-the-client) and your existing
@@ -250,7 +266,7 @@ an account on the host.
 | Stop a run | `POST /runs/ID/cancel` | Empty body. Read the terminal event. |
 | `--model`, `--effort`, `--account`, `AGENT_LAUNCH_PROFILE` | `model`, `effort`, `account`, `profile` | Per turn. Discover choices with capabilities, `GET /accounts` and `GET /profiles`. |
 | `--session`, new conversation | `conversation_id` | First successful commit creates the transcript. Omit for startup session. |
-| `--input-format json -` | `history` with `prompt` | Caller owns history. `store:false` alone is a one-shot. |
+| `--input-format json -` | `history` with `prompt` or `messages` | Caller owns history. `store:false` alone is a one-shot. |
 | `--history-turns`, `--history-bytes`, `--history-age` | `history_turns`, `history_budget_bytes`, `history_age` | HTTP uses integer bytes and bounded limits. |
 | `session list [--json]`, `session forget [--] NAME` | `GET /sessions`, `DELETE /sessions/ID` | Only served transcripts. |
 | Read, rename or copy a transcript | `GET /sessions/ID/history`, `POST /sessions/ID/rename` or `/fork` | Independent of native CLI session IDs. |
@@ -294,7 +310,13 @@ session. Switching provider, model or account can disclose recalled text to
 another service. Choose a new ID when the trust boundary changes. A later
 prompt-only request still uses the original provider and startup session.
 
-Use a nonblank prompt without NUL. The decoded prompt and encoded JSON
+Pass either `prompt` or `messages`, for example
+`{"messages":["Use area 10.","Show the changes."]}`. The server accepts one
+or two messages per run (`limits.messages`). It joins them in order with
+two newlines before applying the prompt limit, streaming and saving one
+turn. Each string must be nonblank and free of NUL.
+
+The decoded prompt and encoded JSON
 have separate size limits. Use UTF-8 JSON with a known Content-Length.
 Do not send duplicate fields or use chunked request bodies.
 
@@ -650,7 +672,7 @@ with a different inherited vendor configuration directory. These return
 inherited vendor directories. The server rejects these errors before
 creating a job, so there is no run ID or event stream to follow.
 
-Only one job runs per server. There is no queue or submission
+Only one job runs per server. The server has no queue or submission
 deduplication. Never automatically repeat a lost POST. After eight seconds
 without confirmed startup the server signals the runner, but a lock release
 can race that signal. A timeout does not prove that nothing ran.

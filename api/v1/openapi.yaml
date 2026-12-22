@@ -690,8 +690,9 @@
           "providers": {"type":"object","additionalProperties":{"$ref":"#/components/schemas/ProviderInfo"}},
           "limits": {
             "type": "object",
-            "required": ["prompt_bytes","body_bytes","history"],
+            "required": ["messages","prompt_bytes","body_bytes","history"],
             "properties": {
+              "messages": {"const":2},
               "prompt_bytes": {"type":"integer","minimum":0},
               "body_bytes": {"type":"integer","minimum":0},
               "history": {
@@ -794,8 +795,13 @@
       },
       "RunRequest": {
         "type": "object",
-        "required": ["prompt"],
+        "oneOf": [{"required":["prompt"]},{"required":["messages"]}],
         "properties": {
+          "messages": {
+            "description": "One turn. Join the messages with two newlines before applying the prompt byte limit.",
+            "type": "array", "minItems": 1, "maxItems": 2,
+            "items": {"type":"string","pattern":"\\S","not":{"pattern":"\\u0000"}}
+          },
           "prompt": {
             "type": "string",
             "not": {"pattern":"\\u0000"},

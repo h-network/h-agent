@@ -13,6 +13,7 @@ import time
 from urllib.parse import parse_qsl, unquote
 
 from h_agent_context import ServedSessions, _external, _validate_name
+from h_agent_messages import BATCH_SIZE, prompt_text
 from h_agent_serve_options import Launch, RequestError, capabilities, manage, selectors
 
 
@@ -174,12 +175,13 @@ def unique_object(pairs):
 
 
 def prompt_run(server, data):
-    if data.keys() - SELECTORS - LIMIT_FLAGS.keys() - {"prompt", "conversation_id", "store", "history"}:
+    if data.keys() - SELECTORS - LIMIT_FLAGS.keys() - {"prompt", "messages", "conversation_id", "store", "history"}:
         raise ValueError
-    prompt = data.get("prompt")
-    if not isinstance(prompt, str) or not prompt.strip() or "\0" in prompt:
-        raise RequestError(400, "invalid_prompt")
-    stdin = prompt.encode()
+    try:
+        prompt = prompt_text(data)
+        stdin = prompt.encode()
+    except ValueError:
+        raise RequestError(400, "invalid_prompt") from None
     if len(stdin) > MAX_PROMPT:
         raise RequestError(413, "prompt_too_large")
 
@@ -370,7 +372,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
             return 200, {**capabilities(server.child_env.copy()), "session": server.session,
                          "provider": server.provider, "limits": {
-                             "prompt_bytes": MAX_PROMPT, "body_bytes": MAX_BODY, "history": HISTORY}}
+                             "messages": BATCH_SIZE, "prompt_bytes": MAX_PROMPT, "body_bytes": MAX_BODY, "history": HISTORY}}
         if self.command == "POST" and path == "/api/v1/runs":
             return prompt_run(server, data)
         match = re.fullmatch(r"/api/v1/runs/([0-9a-f]{32})(/cancel|/events)?", path)

@@ -242,6 +242,29 @@ All supplied pairs are included unless you set limits.
 The caller owns persistence. Plain input remains text even if it looks
 like JSON.
 
+### Follow-ups during a run
+
+`--stream` streams output. Each process reads its input once. A caller
+such as h-mesh can keep incoming messages in its own queue and submit
+the oldest **one or two** when the current run finishes.
+
+```sh
+h-agent run codex --input-format json --stream - <<'REQUEST'
+{"messages":["Use area 10.","Show the updated configuration."],"history":[]}
+REQUEST
+```
+
+Use exactly one of `prompt` and `messages`. Each message must be a nonblank
+string without NUL. The runner joins them with a blank line and returns
+one answer and one run ID. There is no wait for a second message.
+No server is required. The caller still owns its queue and history.
+
+For in-process Python callers, the installed `h_agent_messages.MessageBuffer`
+has `add(id, text)`, `peek()` (IDs and text in arrival order) and
+`acknowledge(ids)`. Use a separate buffer per conversation under the
+caller's lock. Keep durable queue entries until delivery is confirmed.
+Check uncertain outcomes before retrying to avoid repeating actions.
+
 ## Grok Build
 
 Sign in to the selected Grok directory with `h-agent grok login`.

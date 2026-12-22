@@ -39,12 +39,17 @@ UI_REVISION = "3761eaac6b4bff3ec52c41fb58a79c1b558d1a6a"
 # installation or site-packages, never through cwd or PYTHONPATH.
 CLIENT_BOOT = (
     "import importlib.util, runpy, sys\n"
-    "root, mode = sys.argv[1:3]\n"
+    "root, mode, helpers = sys.argv[1:4]\n"
     "del sys.argv[1:]\n"
     "if root: sys.path.insert(0, root)\n"
+    "name = %r + ('.voice' if mode == 'check-voice' else '')\n"
     "if mode != 'run':\n"
-    "    name = %r + ('.voice' if mode == 'check-voice' else '')\n"
     "    sys.exit(0 if importlib.util.find_spec(name) else 1)\n"
+    # An operator-supplied standalone client may expose only its own entry point.
+    "if importlib.util.find_spec(name + '.surface') and importlib.util.find_spec('h_ui.core'):\n"
+    "    sys.path.insert(0, helpers)\n"
+    "    from h_agent_telegram import main\n"
+    "    sys.exit(main())\n"
     "runpy.run_module(%r, run_name='__main__', alter_sys=True)\n" % (CLIENT_MODULE, CLIENT_MODULE))
 # Secrets for the API and the client never reach the CLI the service runs.
 WITHHELD = ("H_AGENT_SERVE_TOKEN", "BACKEND_URL", "BACKEND_TOKEN", "TELEGRAM_BOT_TOKEN",
@@ -154,7 +159,7 @@ def client_command(mode):
         bundled = Path(__file__).resolve().parents[1] / "lib" / "h-agent" / "h-ui" / UI_REVISION
         if bundled.is_dir():
             root = str(bundled)
-    return [sys.executable, "-I", "-B", "-c", CLIENT_BOOT, root, mode]
+    return [sys.executable, "-I", "-B", "-c", CLIENT_BOOT, root, mode, str(Path(__file__).resolve().parent)]
 
 
 def client_installed(mode="check"):
