@@ -124,6 +124,21 @@ class Selectors(Base):
 
 
 class Discovery(Base):
+    def test_auto_compaction_discovery_and_selection(self):
+        self.profile("default", {"auto_compact": False})
+        self.profile("mixed", {"providers": {"claude": {"auto_compact": False}}})
+        settings = capabilities(dict(self.env, AGENT_IDLE_COMPACTION="1"))
+        self.assertFalse(settings["settings"]["idle_compaction"])
+        self.assertTrue(settings["providers"]["claude"]["available"])
+        for cli in ("codex", "grok"):
+            self.assertEqual(settings["providers"][cli]["reason"], "auto_compact_off_unsupported")
+            self.raises(409, "provider_unavailable", selectors, {"provider": cli}, self.env)
+            self.assertEqual(selectors({"provider": cli, "profile": "mixed"}, self.env)[0], cli)
+            self.assertTrue(capabilities(dict(self.env, AGENT_AUTO_COMPACT="1"))["providers"][cli]["available"])
+        self.raises(409, "provider_unavailable", selectors, {}, dict(self.env, DISABLE_AUTO_COMPACT="0"))
+        self.raises(409, "provider_unavailable", selectors, {}, dict(self.env, AGENT_AUTO_COMPACT="bad"))
+
+
     def test_effective_profile_settings_and_precedence(self):
         self.profile("default", {"skip_permissions": False, "model": "m", "provider_url": "http://localhost:9"})
         self.profile("hosted", {"model": "other"})

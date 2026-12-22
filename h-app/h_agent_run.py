@@ -313,14 +313,15 @@ def run(argv):
 
 
 SESSION_USAGE = ("usage: h-agent session list [--json]\n       h-agent session forget [--] NAME\n"
+                 "       h-agent session export CLI ID [--account NAME] [--cwd DIR] [--json]\n"
                  "       h-agent session info CLI [--account NAME] [--cwd DIR] [--session-id ID] [--pid PID] [--json]\n")
 
 
 def session(argv):
     """Inspect native CLI usage or manage local h-agent run conversations."""
-    if argv[:1] == ["info"]:
+    if argv[:1] in (["info"], ["export"]):
         from h_agent_session_info import main
-        return main(argv[1:])
+        return main(argv[1:], export=argv[0] == "export")
     if argv in (["-h"], ["--help"], ["help"]):
         sys.stdout.write(SESSION_USAGE)
         return 0

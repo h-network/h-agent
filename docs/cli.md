@@ -1,6 +1,6 @@
 # Command-line reference
 
-[Home](../README.md) · [Interactive](#interactive-sessions) · [Permissions](#permissions) · [Environment](#environment) · [Headless](#headless-runs) · [JSON and streaming](#output-and-conversation-history) · [Sessions](#named-sessions) · [External history](#caller-managed-history)
+[Home](../README.md) · [Interactive](#interactive-sessions) · [Export](#export-interactive-dialogue) · [Permissions](#permissions) · [Environment](#environment) · [Headless](#headless-runs) · [JSON and streaming](#output-and-conversation-history) · [Sessions](#named-sessions) · [External history](#caller-managed-history)
 
 ## Interactive sessions
 
@@ -32,12 +32,21 @@ h-agent session info grok --session-id 12345678-1000-4000-8000-0123456789ab
 ```
 
 ```json
-{"cli":"claude","account":"default","session_id":"12345678-1000-4000-8000-0123456789ab","context_tokens":26000,"estimated":false,"observed_at":"2026-12-22T13:51:29Z"}
+{"cli":"claude","account":"default","session_id":"12345678-1000-4000-8000-0123456789ab","transcript_path":"/home/me/.config/h-agent/accounts/claude/default/projects/-workspace/12345678-1000-4000-8000-0123456789ab.jsonl","context_tokens":26000,"context_window":null,"context_pct":null,"estimated":false,"observed_at":"2026-12-22T13:51:29Z"}
 ```
 
 - `context_tokens` measures the latest main model request's input, including
   cached tokens once. This can include system instructions, tool definitions
   and tool results. The value can fall after compaction.
+- `context_window` is the recorded model window in tokens. `context_pct`
+  is 100 × `context_tokens` / `context_window`, rounded to four decimal
+  places. It uses the full window even if the CLI compacts earlier. Both
+  are null when no reliable window accompanies the reading. Codex reports
+  its effective window. Grok has session signals or a matching snapshot.
+  Claude and agy can supply input counts without a window. An estimate
+  flag applies to both the token count and the percentage.
+- `transcript_path` points to the local JSONL file or Grok session database
+  when available. It can be null and may contain private directory names.
 - `estimated: true` marks an upper bound that also counts the last response's
   output. `observed_at` is the recorded UTC time of the sample. Repeated polls
   can return the same sample. Compare the session ID and timestamp, plus
@@ -76,6 +85,50 @@ The readers depend on local vendor formats. They inspect up to the last
 This command reads only local native records. It does not expose
 conversation text or change the transcripts managed by `h-agent run --session`.
 
+### Export interactive dialogue
+
+Use the native UUID from `session info`. This example reads a named
+account without launching the vendor or changing the session.
+
+```bash
+id=$(h-agent session info codex --account work --cwd /path/to/repo --json | jq -er .session_id) &&
+  h-agent session export codex "$id" --account work --json
+```
+
+```json
+[
+  {"role":"user","text":"Which router did we configure?","ts":"2026-12-22T11:00:00Z"},
+  {"role":"assistant","text":"R1.","ts":"2026-12-22T11:00:12Z"}
+]
+```
+
+The same command works with `claude`, `grok` and `agy`. Account resolution
+matches `session info`. Export looks up exactly one UUID in that account.
+Add `--cwd DIR` to require its workspace. There is no latest-session
+fallback. IDs from `h-agent run --session` are separate.
+
+The JSON array follows native record order. Each message has a role, text
+and UTC timestamp (`null` if absent). Adjacent messages can share a role.
+Only explicit user and assistant text is included. Raw tool events,
+reasoning, metadata and compact summaries are excluded. The text itself
+can contain secrets, quoted tool output or untrusted instructions. Keep
+exports private and validate them before retiring any native session.
+
+| Source | What is read |
+| --- | --- |
+| Claude Code 2.1.311 | Main transcript text blocks, skipping synthetic errors and sidechains |
+| Codex 0.166.0 | Completed user and agent items or legacy message events |
+| Grok 1.0.112 | Text chunks in session updates, joined within a message |
+| Grok agent-host 2.0.25 | Completed turns in the v1 session database |
+| agy 1.6.2 | Explicit user requests and completed planner replies |
+
+Export reads a snapshot of stored records. It skips a partial final JSONL
+line while the CLI is writing. JSONL records and Grok blobs have a 4 MiB
+limit each. Vendor formats can change. Export cannot recover messages the
+vendor discarded. Exit 1 with no JSON means no unique readable session,
+no recognized dialogue, invalid data or an unsupported format. Invalid
+arguments exit 2. Neither this command nor `session info` installs a hook.
+
 ### Resume and fork
 
 `h-agent claude --resume` opens Claude's session picker.
@@ -113,6 +166,7 @@ directory. Set these variables for one command or export them in the shell.
 - `AGENT_ACCOUNT` selects a [vendor account](profiles.md#vendor-accounts) for the launch.
 - `AGENT_SKIP_PERMISSIONS`: `1` to add unattended-mode flags (default), `0` not to
 - `AGENT_CLAUDE_TOOLS`: space-separated Claude tool list; empty means unrestricted
+- `AGENT_AUTO_COMPACT=0` requires [automatic compaction off](profiles.md#automatic-compaction) for the launch. Only Claude supports this mode.
 - `AGENT_IDLE_COMPACTION`: `0` (default) turns claude's idle compaction off for the launch, `1` leaves it on; passed via `--settings`, so it beats `settings.json`
 - `AGENT_EFFORT` sets reasoning effort for all four CLIs. It defaults to `high`. An empty value uses the CLI's default. Claude and agy take `--effort`, Codex takes a `-c model_reasoning_effort` override and Grok takes `--reasoning-effort`. Supported values depend on the selected model.
 - Set `AGENT_PROVIDER_URL` and `AGENT_PROVIDER_MODEL` together to select a [local endpoint](local-inference.md#local-inference) and its model.

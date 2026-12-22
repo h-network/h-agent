@@ -162,3 +162,5 @@ as usable, up to 258400 tokens. This limit applies to the tested setup.
 to 600000 tokens where supported. The CLI may compact earlier. A successful
 launch with this target does not verify that the model can accept that many
 tokens. Codex uses `model_auto_compact_token_limit` for this setting.
+See [automatic compaction](profiles.md#automatic-compaction) for Claude's
+opt-out and the other providers' limits.

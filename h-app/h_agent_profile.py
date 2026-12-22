@@ -33,6 +33,10 @@ def profile_names(env):
         return []
 
 
+def _count(value):
+    return type(value) in (int, float) and 0 < value <= 999999999 and value == int(value)
+
+
 def _valid_overrides(cli, options, local):
     if cli not in EFFORTS or not isinstance(options, dict):
         return False
@@ -42,6 +46,9 @@ def _valid_overrides(cli, options, local):
                 return False
         elif key == "effort":
             if value != "" and value not in EFFORTS[cli]:
+                return False
+        elif key == "auto_compact" and cli == "claude":
+            if value is not False and not _count(value):
                 return False
         elif key == "tools" and cli in ("claude", "grok"):
             if not isinstance(value, list) or not value or not all(
@@ -73,7 +80,7 @@ def _valid_profile(data):
             ok = isinstance(value, str) and not re.search(r"[\x00-\x1f\x7f\ud800-\udfff]", value)
             ok = ok and (key != "provider_url" or bool(value))
         elif key in ("auto_compact", "context_window"):
-            ok = (type(value) in (int, float) and 0 < value <= 999999999 and value == int(value))
+            ok = _count(value) or (key == "auto_compact" and value is False)
         elif key == "providers":
             ok = isinstance(value, dict) and all(
                 _valid_overrides(cli, options, "provider_url" in data) for cli, options in value.items())

@@ -26,6 +26,7 @@ usage: h-agent [claude|agy|codex|grok] [args...]
        h-agent probeProvider [--cli claude|codex|grok] <url> [model-id] [--save-profile NAME]
        h-agent --log [agent-name]
        h-agent session list [--json] | forget [--] NAME
+       h-agent session export CLI ID [--account NAME] [--cwd DIR] [--json]
        h-agent session info CLI [--account NAME] [--cwd DIR] [--session-id ID] [--pid PID] [--json]
        h-agent setup telegram [NAME]
        h-agent setup voice [edge]
@@ -85,7 +86,7 @@ usage: h-agent [claude|agy|codex|grok] [args...]
            terminal by 'h-agent serve --consent ID' run there (--requests
            lists, --deny refuses); serve neither tracks nor stops it
   session  list or forget local 'run --session' conversations. Use
-           'session info CLI' to read native interactive context as JSON.
+           'session info CLI' to read native context or 'session export CLI ID' for dialogue JSON.
   --log    print the capture log (AGENT_CAPTURE_FILE); optionally filtered
            to one CLI, AGENT_NAME label, or session id
 
@@ -105,6 +106,7 @@ Environment:
                           "Bash Read Write Edit Glob Grep"; empty = unrestricted)
   AGENT_EFFORT            reasoning effort for all CLIs (default: high)
                           empty = CLI default. Supported levels vary by model.
+  AGENT_AUTO_COMPACT      0 requires native auto-compaction off (Claude only)
   AGENT_IDLE_COMPACTION   0 (default) turns claude's idle compaction off; 1 on
   AGENT_CAPTURE           1 (default) logs agent hook events; 0 disables
                           (grok needs the hooks install.sh seeds in its root).
@@ -1296,6 +1298,24 @@ if [ "$run" = 1 ] || interactive_launch "$@"; then
     # shellcheck source=h-app/h-agent-launch-profile.sh
     . "$profile_dir/h-agent-launch-profile.sh" || exit 2
     hap_resolve_launch_profile "$cli" || exit 2
+    case "${AGENT_AUTO_COMPACT-}" in
+        0) hap_auto_compact=0 ;;
+        1) [ "$hap_auto_compact" != 0 ] || hap_auto_compact=600000 ;;
+        '') ;;
+        *) echo "error: AGENT_AUTO_COMPACT must be 0 or 1" >&2; exit 2 ;;
+    esac
+    # A threshold would still allow native compaction during external rollover.
+    if [ "$hap_auto_compact" = 0 ]; then
+        if [ "$cli" != claude ]; then
+            echo "error: $cli has no supported auto-compaction off switch" >&2
+            exit 2
+        fi
+        if [ "${DISABLE_AUTO_COMPACT-1}" != 1 ] || has_option --autocompact "$@"; then
+            echo "error: conflicting Claude auto-compaction options" >&2
+            exit 2
+        fi
+        export DISABLE_AUTO_COMPACT=1
+    fi
     if [[ $cli = claude && -n $hap_tools && ! ${AGENT_CLAUDE_TOOLS+x} ]]; then
         tools=$hap_tools
     fi
@@ -1453,7 +1473,7 @@ case "$cli" in
         # Passed per launch via --settings (beats settings.json), merged into
         # the capture settings so claude gets a single --settings argument.
         idle_json=false
-        [ "${AGENT_IDLE_COMPACTION:-0}" = "1" ] && idle_json=true
+        [ "${AGENT_IDLE_COMPACTION:-0}" = "1" ] && [ "${DISABLE_AUTO_COMPACT:-}" != 1 ] && idle_json=true
         if [ -n "$capture_settings" ]; then
             claude_settings="${capture_settings%\}},\"idleCompaction\":$idle_json}"
         else
@@ -1484,7 +1504,8 @@ case "$cli" in
             # The auto-compact window includes Claude's 33,000-token reserve,
             # so a 633,000 window compacts at about 600,000 tokens. A flag
             # leaves /autocompact free to change it during the session.
-            if positive_int "$hap_auto_compact" && [ -z "${CLAUDE_CODE_AUTO_COMPACT_WINDOW+x}" ] &&
+            if positive_int "$hap_auto_compact" && [ "${DISABLE_AUTO_COMPACT:-}" != 1 ] &&
+                [ -z "${CLAUDE_CODE_AUTO_COMPACT_WINDOW+x}" ] &&
                 ! has_option --autocompact "$@" && [ $((hap_auto_compact + 33000)) -ge 100000 ] &&
                 fits_window $((hap_auto_compact + 33000)); then
                 flags+=(--autocompact "$((hap_auto_compact + 33000))")

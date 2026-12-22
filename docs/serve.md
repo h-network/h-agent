@@ -287,6 +287,8 @@ an account on the host.
 | `--history-turns`, `--history-bytes`, `--history-age` | `history_turns`, `history_budget_bytes`, `history_age` | HTTP uses integer bytes and bounded limits. |
 | `session list [--json]`, `session forget [--] NAME` | `GET /sessions`, `DELETE /sessions/ID` | Only served transcripts. |
 | [`session info CLI`](cli.md#check-interactive-context) | Host only | Reads native interactive session metrics for a local account and workspace. |
+| [`session export CLI ID`](cli.md#export-interactive-dialogue) | Host only | Native dialogue stays separate from served session history. |
+| [`AGENT_AUTO_COMPACT`](profiles.md#automatic-compaction) | Startup or selected launch profile | An unsupported off request yields `409 provider_unavailable`. Discovery reports `auto_compact_off_unsupported` for affected installed providers at startup. |
 | Read, rename or copy a transcript | `GET /sessions/ID/history`, `POST /sessions/ID/rename` or `/fork` | Independent of native CLI session IDs. |
 | `account list PROVIDER` | `GET /accounts` | Shows names and preparation state for all providers. |
 | `account prepare`, `account status` | `POST /accounts/PROVIDER/NAME/prepare`, `GET /accounts/PROVIDER/NAME/status` | Requires `accounts`. Output is limited to state. |

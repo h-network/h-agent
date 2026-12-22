@@ -138,9 +138,23 @@ def _run_env(env, local):
     return child_env
 
 
-def _unavailable(cli, env, local, account=None):
+def _compact_off(cli, env, profile):
+    override = env.get("AGENT_AUTO_COMPACT")
+    if override:
+        return override == "0"
+    return preferences(profile, cli).get("auto_compact") is False
+
+
+def _unavailable(cli, env, local, account=None, profile=None):
     if not installed(cli, env):
         return "not_installed"
+    if env.get("AGENT_AUTO_COMPACT", "") not in ("", "0", "1"):
+        return "invalid_auto_compact"
+    if _compact_off(cli, env, profile):
+        if cli != "claude":
+            return "auto_compact_off_unsupported"
+        if env.get("DISABLE_AUTO_COMPACT", "1") != "1":
+            return "auto_compact_conflict"
     if local and not local[1]:
         return "local_endpoint_incomplete"
     if local and cli == "agy":
@@ -209,7 +223,7 @@ def selectors(data, env):
     account = data.get("account")
     if account is not None:
         _name(account, ACCOUNT_RE)
-    reason = _unavailable(provider, child_env, local, account)
+    reason = _unavailable(provider, child_env, local, account, profile)
     if reason in ("account_missing", "account_conflict"):
         raise RequestError(409, reason)
     if reason:
@@ -245,7 +259,9 @@ def _settings(env, profile, local):
         skip = (env["AGENT_SKIP_PERMISSIONS"] or "1") == "1"
     return {"skip_permissions": skip,
             "mcp_injection": flag("AGENT_MCP", "1"), "capture": flag("AGENT_CAPTURE", "1"),
-            "idle_compaction": env.get("AGENT_IDLE_COMPACTION", "0") == "1",
+            "idle_compaction": (env.get("AGENT_IDLE_COMPACTION", "0") == "1"
+                                and env.get("DISABLE_AUTO_COMPACT") != "1"
+                                and not _compact_off("claude", env, profile)),
             "claude_tools": tools,
             "local_endpoint": bool(local),
             "startup_profile": env.get("AGENT_LAUNCH_PROFILE") or "default"}
@@ -299,7 +315,7 @@ def capabilities(env):
                 for n, p in list_profiles(env)]
     providers = {}
     for cli in PROVIDERS:
-        reason = profile_error or _unavailable(cli, child_env, local)
+        reason = profile_error or _unavailable(cli, child_env, local, profile=startup)
         entry = {"installed": installed(cli, env), "available": reason is None,
                  "streaming": STREAMING[cli], "efforts": [""] + EFFORTS[cli],
                  "accounts": list_accounts(cli, env),
