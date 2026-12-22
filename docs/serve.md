@@ -397,6 +397,13 @@ including age `0` or `"0"`. A stored turn still commits. Recall selects
 whole recent pairs. The budget counts headings, role labels, quoted
 continuations and text, excluding the current prompt. Inspect
 `history_turns_included` and `history_truncated` when present.
+The terminal SSE event and its copy in the run result also report
+`history_bytes_included` for the selected, quoted history and
+`rendered_prompt_bytes` for the full rendered prompt, both in UTF-8.
+Optional `context_tokens` measures input to the last main model request
+including cached tokens once. Treat missing values as unknown. A vendor's
+turn-wide `usage` can sum several requests.
+See [headless measurements](cli.md#measuring-a-headless-turn).
 
 ### Manage transcripts
 

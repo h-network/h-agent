@@ -182,6 +182,30 @@ running three seconds later. A cancelled run adds no session row. Once the
 commit starts, a late signal does not undo it. A plain run without these
 options execs the CLI directly, so signals reach the CLI itself.
 
+### Measuring a headless turn
+
+Read these fields from the JSON result or the final stream event. The byte
+counts work across all four CLIs once h-agent has prepared the prompt.
+
+| Field | What it measures |
+| --- | --- |
+| `history_bytes_included` | UTF-8 bytes of the selected history prefix, including headings, quotes, separators and role labels. Zero when no history was added. |
+| `rendered_prompt_bytes` | UTF-8 bytes of that prefix plus the current prompt, including any separator between paired messages. Excludes vendor transport framing, tools and system instructions. |
+| `context_tokens` | Input to the last main model request when available. Includes cached input once and excludes output. This can include system instructions and tool results. |
+
+```sh
+h-agent run claude --session demo --json 'Remember R1.'
+h-agent run codex --session demo --stream 'Which router?' |
+  jq 'select(.type == "run.completed") | {history_bytes_included, rendered_prompt_bytes, context_tokens}'
+```
+
+Claude, Grok and agy can supply a per-response count. Codex 0.166.0
+`exec --ephemeral` supplies only a turn total, so `context_tokens` is
+omitted there. Treat an absent reading as unknown. A single turn can
+make several model requests, even without visible tool events. Keep
+the original `usage` object for vendor accounting. The byte counts
+describe the prompt h-agent prepared even if a subsequent launch fails.
+
 ## Named sessions
 
 Set up the CLIs you want to use with [provider setup](profiles.md#vendor-accounts).

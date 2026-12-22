@@ -29,6 +29,44 @@ def claude_api_error(category, status, result_status=None, *, is_error=True):
     return run(Claude(), line, result)
 
 
+class RequestContext(unittest.TestCase):
+    def test_latest_input_with_cache_and_no_output(self):
+        usage = {"input_tokens": 6000, "cache_read_input_tokens": 19000,
+                 "cache_creation_input_tokens": 1000, "output_tokens": 900}
+        total = {"input_tokens": 46000}
+        first = {"input_tokens": 20000}
+        def assistant(u, **extra):
+            return dict(type="assistant", message={"usage": u, "content": []}, **extra)
+        claude = run(Claude(), assistant(first), assistant(usage),
+                     assistant(first, parent_tool_use_id="sub"), assistant(first, isSidechain=True),
+                     {"type": "result", "subtype": "success", "is_error": False,
+                      "usage": total, "result": "ok"})
+        grok = run(Grok(), {"type": "usage", "usage": first}, {"type": "text", "data": "ok"},
+                   {"type": "usage", "usage": usage},
+                   {"type": "end", "stopReason": "end_turn", "usage": total})
+        def step(u):
+            return {"event": "step_update", "step_update": {"step_type": "agent_response",
+                    "state": "DONE", "usage": u}}
+        agy = run(Agy(), step(first), step({"input_tokens": 6000, "cache_read_tokens": 20000}),
+                  {"event": "result", "result": {"status": "SUCCESS", "response": "ok", "usage": total}})
+        for result in (claude, grok, agy):
+            self.assertEqual(result["context_tokens"], 26000)
+            self.assertEqual(result["usage"], total)
+
+    def test_aggregate_or_invalid_usage_is_unknown(self):
+        result = run(Codex(), {"type": "item.completed", "item": {"type": "agent_message", "text": "ok"}},
+                     {"type": "turn.completed", "usage": {"input_tokens": 46000}})
+        self.assertNotIn("context_tokens", result)
+        for bad in (None, {}, {"input_tokens": 0}, {"input_tokens": True},
+                    {"input_tokens": 9, "cache_read_input_tokens": -1}, {"input_tokens": "9"}):
+            result = run(Grok(), {"type": "usage", "usage": {"input_tokens": 42}},
+                         {"type": "usage", "usage": bad}, {"type": "end", "stopReason": "end_turn"})
+            self.assertNotIn("context_tokens", result)
+        for tail in ({"type": "text", "data": "new"}, {"type": "tool_call", "toolCallId": "t"}):
+            self.assertNotIn("context_tokens", run(Grok(), {"type": "usage", "usage": {"input_tokens": 42}},
+                                                   tail, {"type": "end", "stopReason": "end_turn"}))
+
+
 class ClaudeErrors(unittest.TestCase):
     def test_matching_category_and_status(self):
         for category, status, code in (("rate_limit", 429, "rate_limited"),
