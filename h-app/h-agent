@@ -17,6 +17,8 @@ usage() {
   h-network/h-agent // unattended launcher for claude · codex · agy · grok
 
 usage: h-agent [claude|agy|codex|grok] [args...]
+       h-agent --profile NAME [cli|run|fork|serve|probeProvider] ...
+       h-agent profile list [--json] | check [NAME] [--json]
        h-agent run [claude|agy|codex|grok] [run options] [native options] <prompt|->
        h-agent fork [claude|codex|grok] [session-id]
        h-agent mcp <add|list|remove> ...      (h-agent's MCP registry)
@@ -41,7 +43,7 @@ usage: h-agent [claude|agy|codex|grok] [args...]
   run      one answer with the same launch preferences, then exit. The last
            argument is the prompt; - reads it from stdin. Run options:
              --json | --stream    one JSON result | JSON Lines events
-             --input-format json  read {"prompt", "history"} from stdin
+             --input-format json  prompt or messages (1–2) with optional history
              --session NAME       keep a local conversation (--history-turns,
                                   --history-bytes, --history-age limit recall)
              --effort LEVEL       reasoning effort for this run
@@ -49,6 +51,8 @@ usage: h-agent [claude|agy|codex|grok] [args...]
            All but --effort and --account need python3 3.8+ (a named
            account needs it too). Use 'h-agent <cli> ...' for
            the CLI's own output formats.
+  profile  list saved launch profiles or check one or all without starting a CLI
+           --profile NAME before the command overrides AGENT_LAUNCH_PROFILE
   fork     fork a session into a new one, leaving the original untouched;
            with a session id forks that one, otherwise the most recent
   mcp      register MCP servers once; every launch injects them into
@@ -115,7 +119,7 @@ Environment:
                           ${XDG_CONFIG_HOME:-~/.config}/h-agent/profiles/<name>.json;
                           sets model, effort, memory, subagents, web search and the
                           auto-compact target (600000) unless given natively, and
-                          optionally a local provider_url for its model. Unless
+                          optional providers.<cli> overrides or a local provider_url. Unless
                           cloud_mcp is true, it also asks claude, codex and grok
                           not to load account-managed MCP connectors
   AGENT_NAME              instance label recorded as "name" in each log entry
@@ -331,7 +335,7 @@ probe_provider() {
                 probe_provider_usage >&2
                 return 2
             fi
-            hap_resolve_launch_profile || return 2
+            hap_resolve_launch_profile "" || return 2
             if [ -z "$hap_provider_url" ]; then
                 echo "error: launch profile '$AGENT_LAUNCH_PROFILE' has no provider_url" >&2
                 return 2
@@ -689,6 +693,28 @@ apply_mcp() {
         mcp_claude_flags+=(--mcp-config "$(jq -c '{mcpServers: .}' <<<"$claude_servers")")
     return 0
 }
+
+# A prefix keeps a native option such as 'codex --profile' unambiguous.
+case "${1:-}" in
+    --profile|--profile=*)
+        if [ "$1" = --profile ]; then
+            shift
+            AGENT_LAUNCH_PROFILE=${1:-}
+        else
+            AGENT_LAUNCH_PROFILE=${1#*=}
+        fi
+        if [[ ! $AGENT_LAUNCH_PROFILE =~ ^[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,199}$ || $AGENT_LAUNCH_PROFILE = *..* ]]; then
+            echo 'error: --profile needs a valid launch profile name' >&2
+            exit 2
+        fi
+        export AGENT_LAUNCH_PROFILE
+        shift ;;
+    profile)
+        shift
+        profile_dir=${BASH_SOURCE[0]%/*}
+        [ "$profile_dir" != "${BASH_SOURCE[0]}" ] || profile_dir=.
+        exec python3 -I -B "$profile_dir/h_agent_profile.py" profile "$@" ;;
+esac
 
 if [ "${1:-}" = probeProvider ] || [ "${1:-}" = probe-provider ]; then
     shift
@@ -1269,7 +1295,10 @@ profile_dir=${BASH_SOURCE[0]%/*}
 if [ "$run" = 1 ] || interactive_launch "$@"; then
     # shellcheck source=h-app/h-agent-launch-profile.sh
     . "$profile_dir/h-agent-launch-profile.sh" || exit 2
-    hap_resolve_launch_profile || exit 2
+    hap_resolve_launch_profile "$cli" || exit 2
+    if [[ $cli = claude && -n $hap_tools && ! ${AGENT_CLAUDE_TOOLS+x} ]]; then
+        tools=$hap_tools
+    fi
     profile=1
 fi
 
@@ -1416,9 +1445,10 @@ flags=(${local_flags[@]+"${local_flags[@]}"})
 case "$cli" in
     claude)
         [ "$skip" = "1" ] && flags+=(--dangerously-skip-permissions)
-        # Shell splitting is intentional: each tool is a separate argument.
-        # shellcheck disable=SC2206
-        [ -n "$tools" ] && flags+=(--tools $tools)
+        if [ -n "$tools" ] && ! has_option --tools "$@"; then
+            read -r -a tool_names <<<"$tools"
+            flags+=(--tools "${tool_names[@]}")
+        fi
         # Idle compaction: off by default, AGENT_IDLE_COMPACTION=1 turns it on.
         # Passed per launch via --settings (beats settings.json), merged into
         # the capture settings so claude gets a single --settings argument.
@@ -1488,6 +1518,9 @@ case "$cli" in
         [ "$skip" = "1" ] && flags+=(--always-approve)
         [ -n "$effort" ] && flags+=(--reasoning-effort "$effort")
         if [ "$profile" = 1 ]; then
+            if [ -n "$hap_tools" ] && ! has_option --tools "$@"; then
+                flags+=(--tools "${hap_tools// /,}")
+            fi
             if [ -n "$hap_model" ] && [ -z "${GROK_DEFAULT_MODEL+x}" ] && ! has_option '-m --model' "$@"; then
                 flags+=(--model "$hap_model")
             fi

@@ -184,6 +184,15 @@ check "$out" "r['provider'] == 'grok'"
 FAKE_STREAM="$tmp/codex.jsonl" "$root/h-agent" run codex --effort=medium --json hi >/dev/null
 grep -qx 'model_reasoning_effort="medium"' "$tmp/out/argv" || fail 'codex effort'
 
+# h-mesh can combine two leased inputs with its own history in one stream.
+out=$(FAKE_STREAM="$tmp/claude.jsonl" "$root/h-agent" run claude --input-format json --stream - <<'EOF'
+{"messages":["one","two"],"history":[{"role":"user","content":"old"},{"role":"assistant","content":"answer"}]}
+EOF
+)
+check "$(tail -n 1 <<<"$out")" "r['type'] == 'run.completed' and r['history_turns_included'] == 1"
+printf 'Prior conversation (quoted history)\n[user] old\n[assistant] answer\n\nCurrent user message\none\n\ntwo' |
+    cmp - "$tmp/out/stdin" || fail 'paired messages lost order or history'
+
 # Neither a standalone prompt nor caller-supplied history starts a local session.
 "$root/h-agent" run claude 'one shot' >/dev/null
 [ ! -e "$HOME/.h-agent/sessions" ] || fail 'standalone run created a session store'

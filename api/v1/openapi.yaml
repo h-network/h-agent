@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "h-agent loopback API",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "description": "One server per agent. One active job across all conversations. Never automatically resubmit an uncertain POST. See docs/serve.md."
   },
   "servers": [
@@ -16,6 +16,7 @@
     "/healthz": {
       "get": {
         "operationId": "health",
+        "tags": ["Discovery"],
         "summary": "Check process liveness",
         "responses": {
           "200": {
@@ -29,6 +30,7 @@
     "/api/v1/capabilities": {
       "get": {
         "operationId": "capabilities",
+        "tags": ["Discovery"],
         "summary": "Discover startup defaults, limits and enabled operations",
         "responses": {
           "200": {
@@ -43,6 +45,7 @@
     "/api/v1/runs": {
       "post": {
         "operationId": "submit",
+        "tags": ["Runs and streaming"],
         "summary": "Start one turn in the default or selected conversation",
         "description": "Checks the effective profile and account before admission. Omitted selectors inherit host defaults. A missing profile returns 404 profile_not_found and a malformed profile returns 422 invalid_profile. Missing or conflicting accounts return 409 account_missing or account_conflict. These refusals create no job.",
         "responses": {
@@ -71,6 +74,7 @@
     "/api/v1/runs/{run_id}": {
       "get": {
         "operationId": "status",
+        "tags": ["Runs and streaming"],
         "summary": "Read the job and its terminal event if available",
         "responses": {
           "200": {
@@ -87,6 +91,7 @@
     "/api/v1/runs/{run_id}/events": {
       "get": {
         "operationId": "events",
+        "tags": ["Runs and streaming"],
         "summary": "Replay newer events and follow until the terminal event",
         "responses": {
           "200": {
@@ -121,6 +126,7 @@
     "/api/v1/runs/{run_id}/cancel": {
       "post": {
         "operationId": "cancel",
+        "tags": ["Runs and streaming"],
         "summary": "Request cancellation with an empty body",
         "responses": {
           "202": {
@@ -139,6 +145,7 @@
     "/api/v1/sessions": {
       "get": {
         "operationId": "sessions",
+        "tags": ["Sessions"],
         "summary": "List committed conversations in this scope",
         "responses": {
           "200": {
@@ -154,6 +161,7 @@
     "/api/v1/sessions/{id}/history": {
       "get": {
         "operationId": "history",
+        "tags": ["Sessions"],
         "summary": "Read a page of exchanges in chronological order",
         "responses": {
           "200": {
@@ -192,6 +200,7 @@
     "/api/v1/sessions/{id}": {
       "delete": {
         "operationId": "forget",
+        "tags": ["Sessions"],
         "summary": "Forget the transcript only",
         "responses": {
           "200": {
@@ -217,6 +226,7 @@
     "/api/v1/sessions/{id}/fork": {
       "post": {
         "operationId": "fork",
+        "tags": ["Sessions"],
         "summary": "Copy the transcript to an unused ID",
         "responses": {
           "200": {
@@ -250,6 +260,7 @@
     "/api/v1/sessions/{id}/rename": {
       "post": {
         "operationId": "rename",
+        "tags": ["Sessions"],
         "summary": "Move the transcript to an unused ID",
         "responses": {
           "200": {
@@ -283,6 +294,7 @@
     "/api/v1/accounts": {
       "get": {
         "operationId": "accounts",
+        "tags": ["Accounts"],
         "summary": "List account roots without authenticating",
         "responses": {
           "200": {
@@ -297,6 +309,7 @@
     "/api/v1/profiles": {
       "get": {
         "operationId": "profiles",
+        "tags": ["Launch profiles"],
         "summary": "List profiles with extra details when read is enabled",
         "responses": {
           "200": {
@@ -308,9 +321,31 @@
         }
       }
     },
+    "/api/v1/profiles/check": {
+      "get": {
+        "operationId": "checkProfiles",
+        "tags": ["Launch profiles"],
+        "summary": "Check saved launch profiles without starting a CLI (read)",
+        "description": "Omit name for all saved profiles. An absent named profile is invalid. An absent default uses the built-in settings.",
+        "parameters": [
+          {"in":"query","name":"name","schema":{"type":"string","pattern":"^(?!.*\\.\\.)[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,199}$"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "Names and validation results only",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/ProfileChecks"}}}
+          },
+          "400": {"$ref":"#/components/responses/Error400"},
+          "401": {"$ref":"#/components/responses/Error401"},
+          "403": {"$ref":"#/components/responses/Error403"},
+          "503": {"$ref":"#/components/responses/Error503"}
+        }
+      }
+    },
     "/api/v1/accounts/{provider}/{name}/prepare": {
       "post": {
         "operationId": "prepare",
+        "tags": ["Accounts"],
         "summary": "Prepare an account directory (accounts)",
         "responses": {
           "200": {
@@ -352,6 +387,7 @@
     "/api/v1/accounts/{provider}/{name}/status": {
       "get": {
         "operationId": "accountStatus",
+        "tags": ["Accounts"],
         "summary": "Check bounded native login status (accounts)",
         "responses": {
           "200": {
@@ -388,6 +424,7 @@
     "/api/v1/probe": {
       "post": {
         "operationId": "probe",
+        "tags": ["Provider probes"],
         "summary": "Check an approved endpoint asynchronously (probe)",
         "responses": {
           "202": {
@@ -415,6 +452,7 @@
     "/api/v1/host-requests": {
       "post": {
         "operationId": "hostRequest",
+        "tags": ["Host requests"],
         "summary": "Ask a local operator for a single interactive action (host)",
         "responses": {
           "202": {
@@ -445,6 +483,7 @@
     "/api/v1/mcp": {
       "get": {
         "operationId": "registry",
+        "tags": ["MCP"],
         "summary": "List redacted registrations (read)",
         "responses": {
           "200": {
@@ -459,6 +498,7 @@
       },
       "post": {
         "operationId": "register",
+        "tags": ["MCP"],
         "summary": "Register a complete template (mcp)",
         "responses": {
           "200": {
@@ -486,6 +526,7 @@
     "/api/v1/mcp/templates": {
       "get": {
         "operationId": "templates",
+        "tags": ["MCP"],
         "summary": "List approved MCP templates (read)",
         "responses": {
           "200": {
@@ -502,6 +543,7 @@
     "/api/v1/mcp/native/grok": {
       "get": {
         "operationId": "nativeServers",
+        "tags": ["MCP"],
         "summary": "List Grok native servers (read)",
         "responses": {
           "200": {
@@ -519,6 +561,7 @@
     "/api/v1/mcp/{name}": {
       "delete": {
         "operationId": "remove",
+        "tags": ["MCP"],
         "summary": "Remove the registry entry (mcp)",
         "responses": {
           "200": {
@@ -546,6 +589,7 @@
     "/api/v1/mcp/native/grok/{name}": {
       "delete": {
         "operationId": "nativeRemove",
+        "tags": ["MCP"],
         "summary": "Remove a native Grok server (mcp)",
         "responses": {
           "200": {
@@ -572,6 +616,7 @@
     "/api/v1/log": {
       "get": {
         "operationId": "log",
+        "tags": ["Activity log"],
         "summary": "Read scoped capture metadata (read) and optional commands (log)",
         "responses": {
           "200": {
@@ -620,12 +665,31 @@
         "properties": {"error":{"type":"object","required":["code"],"properties":{"code":{"type":"string"}}}}
       },
       "Health": {"type":"object","required":["ok"],"properties":{"ok":{"const":true}}},
+      "ProviderPreferences": {
+        "type": "object",
+        "description": "Saved per-CLI overrides. Named built-in tools apply to Claude and Grok. agy accepts only model and effort.",
+        "properties": {
+          "model": {"type":"string"},
+          "effort": {"type":"string"},
+          "memory": {"type":"boolean"},
+          "subagents": {"type":"boolean"},
+          "web_search": {"type":"boolean"},
+          "cloud_mcp": {"type":"boolean"},
+          "tools": {"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string"}}
+        },
+        "additionalProperties": false
+      },
       "Profile": {
         "type": "object",
         "required": ["name","local","history"],
         "properties": {
           "name": {"type":"string"},
           "local": {"type":"boolean"},
+          "providers": {
+            "type":"object",
+            "propertyNames":{"enum":["claude","codex","grok","agy"]},
+            "additionalProperties":{"$ref":"#/components/schemas/ProviderPreferences"}
+          },
           "history": {"type":"object","required":["turns"],"properties":{"turns":{"type":"integer","minimum":0}}},
           "model": {"type":"string"},
           "effort": {"type":"string"},
@@ -690,8 +754,9 @@
           "providers": {"type":"object","additionalProperties":{"$ref":"#/components/schemas/ProviderInfo"}},
           "limits": {
             "type": "object",
-            "required": ["prompt_bytes","body_bytes","history"],
+            "required": ["messages","prompt_bytes","body_bytes","history"],
             "properties": {
+              "messages": {"const":2},
               "prompt_bytes": {"type":"integer","minimum":0},
               "body_bytes": {"type":"integer","minimum":0},
               "history": {
@@ -794,8 +859,13 @@
       },
       "RunRequest": {
         "type": "object",
-        "required": ["prompt"],
+        "oneOf": [{"required":["prompt"]},{"required":["messages"]}],
         "properties": {
+          "messages": {
+            "description": "One turn. Join the messages with two newlines before applying the prompt byte limit.",
+            "type": "array", "minItems": 1, "maxItems": 2,
+            "items": {"type":"string","pattern":"\\S","not":{"pattern":"\\u0000"}}
+          },
           "prompt": {
             "type": "string",
             "not": {"pattern":"\\u0000"},
@@ -1171,6 +1241,16 @@
           "status": {"type":"string","enum":["signed_in","signed_out","unknown"]},
           "reason": {"type":"string"}
         }
+      },
+      "ProfileChecks": {
+        "type":"object",
+        "required":["profiles"],
+        "properties":{"profiles":{"type":"array","items":{
+          "type":"object",
+          "required":["name","valid"],
+          "properties":{"name":{"type":"string"},"valid":{"type":"boolean"}},
+          "additionalProperties":false
+        }}}
       },
       "Profiles": {
         "type": "object",

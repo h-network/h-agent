@@ -104,6 +104,17 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"synthetic 
         with self.assertRaises(ValueError):
             service.create_server("../demo", 0, TOKEN, {})
 
+    def test_message_batch_is_one_turn(self):
+        self.assertEqual(self.request("/api/v1/capabilities")["limits"]["messages"], 2)
+        for data in ({"messages": []}, {"messages": ["x", "y", "z"]},
+                     {"prompt": "x", "messages": ["y"]}, {"messages": ["x", " "]}):
+            self.request(RUNS, data, 400)
+        self.request(RUNS, {"messages": ["x" * 65534, "y"]}, 413)
+        run_id = self.request(RUNS, {"messages": ["one", "two"]}, 202)["run_id"]
+        events = self.request(RUNS + "/" + run_id + "/events")
+        self.assertEqual(events[-1]["type"], "run.completed")
+        self.assertEqual(json.loads(self.transcript.read_text())["prompt"], "one\n\ntwo")
+
     def test_replay_history_and_failure(self):
         path = self.start("first $(literal)")
         events = self.request(path + "/events")

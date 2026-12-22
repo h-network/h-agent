@@ -6,7 +6,7 @@
 
 From a trusted working directory, install the `develop` version in `~/.local/bin`.
 Use Bash 4+, curl and Python 3.8+. Telegram needs Python 3.10+ and h-ui.
-Install jq for launch profiles, provider probes and the MCP registry.
+Install jq for provider probes and the MCP registry.
 
 ```bash
 installer=$(curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/develop/install.sh) &&
