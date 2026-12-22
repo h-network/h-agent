@@ -4,9 +4,12 @@
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
+import ipaddress
 import json
 from pathlib import Path
 import re
+import socket
+import ssl
 import subprocess
 import threading
 import time
@@ -17,6 +20,7 @@ from h_agent_messages import BATCH_SIZE, prompt_text
 from h_agent_serve_options import Launch, RequestError, capabilities, manage, selectors
 
 
+HANDSHAKE_TIMEOUT = 5
 START_TIMEOUT = 8
 MAX_BODY = 128 * 1024
 MAX_PROMPT = 64 * 1024
@@ -109,8 +113,14 @@ class Run:
         return {"run_id": self.run_id, "status": self.result["status"], "result": self.result}
 
 
+def _authorization(token):
+    if not isinstance(token, str) or not re.fullmatch(r"[!-~]+", token):
+        raise ValueError("invalid service token")
+    return "Bearer " + token
+
+
 class Server(ThreadingHTTPServer):
-    def __init__(self, session, port, token, child_env, bind="127.0.0.1"):
+    def __init__(self, session, port, token, child_env, bind="127.0.0.1", tls_context=None):
         _validate_name(session)
         self.session = session
         self.provider = child_env.get("AGENT_CLI") or "claude"
@@ -118,9 +128,15 @@ class Server(ThreadingHTTPServer):
             raise ValueError("invalid AGENT_CLI")
         if type(port) is not int or not 0 <= port <= 65535:
             raise ValueError("invalid port")
-        if not isinstance(token, str) or not re.fullmatch(r"[!-~]+", token):
-            raise ValueError("invalid service token")
-        self.authorization = "Bearer " + token
+        address = ipaddress.IPv4Address(bind)
+        if tls_context is None and not address.is_loopback:
+            raise ValueError("non-loopback listeners require TLS")
+        if tls_context is not None and not isinstance(tls_context, ssl.SSLContext):
+            raise ValueError("invalid TLS context")
+        self.tls_context = tls_context
+        self.handshakes = set()
+        self.agent = self
+        self.authorization = _authorization(token)
         self.child_env = child_env.copy()
         for key in ("H_AGENT_SERVE_TOKEN", "BACKEND_URL", "BACKEND_TOKEN", "TELEGRAM_BOT_TOKEN",
                     "TELEGRAM_ALLOWED_CHAT_IDS", "TELEGRAM_API_BASE", "_H_AGENT_SESSION_SCOPE"):
@@ -130,14 +146,43 @@ class Server(ThreadingHTTPServer):
         self.runs = {}
         self.active = None
         self.closing = False
-        super().__init__((bind, port), Handler)
+        super().__init__((str(address), port), Handler)
 
-    def loopback_listener(self):
-        """Serve the same agent on loopback for a local-only h-ui client."""
-        def dispatch(request, address, listener):
-            Handler(request, address, self)
+    def finish_request(self, request, client_address):
+        # ThreadingHTTPServer calls this in the worker, never in accept().
+        if self.tls_context is None:
+            return super().finish_request(request, client_address)
+        try:
+            with self.tls_context.wrap_socket(request, server_side=True,
+                                              do_handshake_on_connect=False) as conn:
+                conn.settimeout(HANDSHAKE_TIMEOUT)
+                with self.changed:
+                    if self.closing:
+                        return
+                    self.handshakes.add(conn)
+                try:
+                    conn.do_handshake()
+                finally:
+                    with self.changed:
+                        self.handshakes.remove(conn)
+                if self.closing:
+                    return
+                super().finish_request(conn, client_address)
+        except OSError:
+            # Failed handshake, timeout or disconnect. Never retry as HTTP.
+            return
 
-        return ThreadingHTTPServer(("127.0.0.1", self.server_port), dispatch)
+    def loopback_listener(self, token, port=0):
+        """Share agent state with the local client, keeping auth listener-specific."""
+        authorization = _authorization(token)
+        if hmac.compare_digest(authorization, self.authorization):
+            raise ValueError("loopback listener requires a distinct token")
+        if type(port) is not int or not 0 <= port <= 65535:
+            raise ValueError("invalid port")
+        listener = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        listener.agent = self
+        listener.authorization = authorization
+        return listener
 
     def start(self, launch, provider=None):
         with self.changed:
@@ -163,6 +208,11 @@ class Server(ThreadingHTTPServer):
     def server_close(self):
         with self.changed:
             self.closing = True
+            for conn in self.handshakes:
+                try:
+                    conn.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
             active = self.active
             if active:
                 active.process.terminate()
@@ -171,8 +221,8 @@ class Server(ThreadingHTTPServer):
         super().server_close()
 
 
-def create_server(session, port, token, child_env, bind="127.0.0.1"):
-    return Server(session, port, token, child_env, bind)
+def create_server(session, port, token, child_env, bind="127.0.0.1", tls_context=None):
+    return Server(session, port, token, child_env, bind, tls_context)
 
 
 def unique_object(pairs):
@@ -282,7 +332,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def events(self, run, after):
-        condition = self.server.changed
+        condition = self.server.agent.changed
         with condition:
             stale = after < run.sequence - len(run.events)
         if stale:
@@ -348,8 +398,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise RequestError(400, "invalid_query")
         elif data:
             raise RequestError(400, "invalid_query" if get else "invalid_body")
-        with self.server.changed:
-            run = self.server.runs.get(run_id)
+        with self.server.agent.changed:
+            run = self.server.agent.runs.get(run_id)
             if not run:
                 return 404, "not_found"
             if get and not action:
@@ -364,11 +414,11 @@ class Handler(BaseHTTPRequestHandler):
         return self.events(run, int(after))
 
     def dispatch(self):
-        server = self.server
+        server = self.server.agent
         if self.command == "GET" and self.path == "/healthz":
             return 200, {"ok": True}
         auth = self.headers.get_all("Authorization", [])
-        if len(auth) != 1 or not auth[0].isascii() or not hmac.compare_digest(auth[0], server.authorization):
+        if len(auth) != 1 or not auth[0].isascii() or not hmac.compare_digest(auth[0], self.server.authorization):
             return 401, "unauthorized"
         if self.command not in ("GET", "POST", "DELETE"):
             return 405, "method_not_allowed"
