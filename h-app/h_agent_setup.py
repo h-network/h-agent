@@ -18,27 +18,19 @@ from h_agent_client import load_client, save_client, telegram_api_base, validate
 from h_agent_account import account_dir, saved_token, update_token, validate_token as provider_token
 
 PROVIDERS = ("claude", "codex", "grok", "agy")
-USAGE = """usage: h-agent setup <claude|codex|grok|agy>
-       h-agent setup telegram [NAME]
-       h-agent setup voice [edge]
-       h-agent setup serve [--rotate] [--] SESSION
+USAGE = """usage: h-agent setup TARGET [OPTIONS]
+CLI    claude | codex | grok | agy (default only)
 
-Enter an account name (default, work, etc.) and an optional hidden
-Claude OAuth token, OpenAI API key or xAI API key. Enter keeps an existing
-login. You can also use native sign-in now or later. agy has one login.
-Repeat for another account, then select it with 'run --account NAME'.
+  CLI                            Set up one or more provider accounts
+  telegram [NAME]                Pair a bot with one private chat
+  voice                          Install offline speech
+  voice edge                     Test online speech with Microsoft
+  serve [--rotate] [--] SESSION  Save a bearer. Restart after rotation.
 
-Save a bot for one private chat. NAME defaults to default. Stop any other
-poller for this bot first. Enter the token at the hidden prompt, then
-pair with a one-time /start link or enter a known private chat ID.
-Run 'h-agent serve --client telegram:NAME SESSION' to use the saved bot.
-Use 'h-agent setup voice' for offline Bryce (--voice).
-Use 'h-agent setup voice edge' for online Ryan (--voice=edge). Microsoft
-receives a fixed test phrase during setup and spoken text when enabled.
-
-Save a private bearer token for 'h-agent serve SESSION'. An existing token
-is kept; --rotate replaces it, and a running service keeps the old token
-until it restarts. The token itself is never printed."""
+Examples
+  h-agent setup codex
+  h-agent setup telegram work
+  h-agent serve --client telegram:work chat"""
 PAIR_SECONDS = 120
 
 

@@ -34,6 +34,8 @@ h-agent mcp remove wiki
 h-agent grok mcp remove --scope user wiki
 ```
 
+Use `h-agent mcp remove -- NAME` for a server named `-h` or `--help`.
+
 ### Provider-managed connectors
 
 Interactive launches and `h-agent run` (including `serve` turns) ask the CLI

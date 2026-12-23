@@ -470,12 +470,13 @@ def main(argv, *, export=False):
                                      + " as JSON without launching a CLI.")
     parser.add_argument("cli", choices=READERS)
     parser.add_argument("--json", action="store_true", help="JSON is the default")
-    parser.add_argument("--account")
-    parser.add_argument("--cwd", default=None if export else os.getcwd())
+    parser.add_argument("--account", metavar="NAME", help="select a vendor login")
+    parser.add_argument("--cwd", metavar="DIR", default=None if export else os.getcwd(),
+                        help="filter by workspace directory")
     if export:
         parser.add_argument("session_id")
     else:
-        parser.add_argument("--session-id")
+        parser.add_argument("--session-id", metavar="ID", help="select a native session by UUID")
         parser.add_argument("--pid", type=int, help="native process ID (Linux)")
     args = parser.parse_args(argv)
     if args.session_id is not None and not UUID.fullmatch(args.session_id):

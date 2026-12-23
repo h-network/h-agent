@@ -263,7 +263,8 @@ def display(invite):
 
 
 def main(args):
-    parser = argparse.ArgumentParser(prog="h-agent pair", description=__doc__)
+    parser = argparse.ArgumentParser(prog="h-agent pair", description="Pair a device with a running HTTPS server.",
+                                     epilog="Try h-agent pair mobile")
     parser.add_argument("session")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--url", help="client-facing HTTPS origin")

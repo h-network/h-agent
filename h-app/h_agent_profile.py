@@ -144,7 +144,15 @@ def check_profiles(env, name=None):
 
 
 def main(args):
-    usage = "usage: h-agent profile list [--json] | check [NAME] [--json]"
+    usage = """usage: h-agent profile COMMAND
+
+  list [--json]           Show saved launch profiles
+  check [NAME] [--json]   Validate one profile or all profiles
+
+Examples
+  h-agent profile check
+  h-agent --profile local run codex "Hello"
+"""
     if len(args) == 3 and args[0] == "--resolve":
         # Only known, validated keys and single-line values reach the shell.
         for key, value in preferences(read_profile(args[1], os.environ), args[2]).items():
@@ -153,8 +161,9 @@ def main(args):
             print(key + "=" + (value if isinstance(value, str) else str(int(value))))
         return 0
     args = args[1:]
-    if args in (["--help"], ["-h"]):
-        print(usage)
+    if args in (["--help"], ["-h"]) or (
+            len(args) == 2 and args[0] in ("list", "check") and args[1] in ("-h", "--help")):
+        print(usage, end="")
         return 0
     as_json = args[-1:] == ["--json"]
     if as_json:
@@ -177,7 +186,7 @@ def main(args):
             for row in rows:
                 print(row["name"], "OK" if row["valid"] else "INVALID")
         return 0 if all(row["valid"] for row in rows) else 2
-    print(usage, file=sys.stderr)
+    print(usage, end="", file=sys.stderr)
     return 2
 
 

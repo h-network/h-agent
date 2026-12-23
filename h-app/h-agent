@@ -7,189 +7,75 @@ set -uo pipefail
 
 usage() {
     cat <<'EOF'
-  ██╗  ██╗      █████╗  ██████╗ ███████╗███╗   ██╗████████╗
-  ██║  ██║     ██╔══██╗██╔════╝ ██╔════╝████╗  ██║╚══██╔══╝
-  ███████║     ███████║██║  ███╗█████╗  ██╔██╗ ██║   ██║
-  ██╔══██║     ██╔══██║██║   ██║██╔══╝  ██║╚██╗██║   ██║
-  ██║  ██║     ██║  ██║╚██████╔╝███████╗██║ ╚████║   ██║
-  ╚═╝  ╚═╝     ╚═╝  ╚═╝ ╚═════╝ ╚══════╝╚═╝  ╚═══╝   ╚═╝
+h-network/h-agent
+usage: h-agent [--profile NAME] [CLI | COMMAND] [OPTIONS]
+CLI    claude (default) | codex | grok | agy
 
-  h-network/h-agent // unattended launcher for claude · codex · agy · grok
+Work with an agent
+  CLI [ARGS...]             Open a terminal or pass arguments to the CLI
+  run [CLI] [OPTIONS] TEXT  Ask once, or use - to read stdin
+  session                   List, fork, inspect, export or forget a conversation
+  fork [CLI] [ID]           Fork a native Claude, Codex or Grok session
+  --log [FILTER]            Show captured commands
 
-usage: h-agent [claude|agy|codex|grok] [args...]
-       h-agent --profile NAME [cli|run|fork|serve|probeProvider] ...
-       h-agent profile list [--json] | check [NAME] [--json]
-       h-agent run [claude|agy|codex|grok] [run options] [native options] <prompt|->
-       h-agent fork [claude|codex|grok] [session-id]
-       h-agent mcp <add|list|remove> ...      (h-agent's MCP registry)
-       h-agent [claude|agy|codex|grok] mcp ... (that CLI's own mcp command)
-       h-agent probeProvider [--cli claude|codex|grok] <url> [model-id] [--save-profile NAME]
-       h-agent --log [agent-name]
-       h-agent session list [--json] | forget [--] NAME
-       h-agent session fork SOURCE TARGET [--turn N | --run-id ID]
-       h-agent session export CLI ID [--account NAME] [--cwd DIR] [--json]
-       h-agent session info CLI [--account NAME] [--cwd DIR] [--session-id ID] [--pid PID] [--json]
-       h-agent setup telegram [NAME]
-       h-agent setup serve SESSION [--rotate]
-       h-agent pair SESSION [--url https://HOST:PORT | --devices | --revoke ID]
-       h-agent setup voice [edge]
-       h-agent setup <claude|codex|grok|agy>
-       h-agent serve [--bind IPv4] [--port N] [--tls-cert FILE --tls-key FILE]
-                     [--client telegram[:NAME] [--voice|--voice=edge] | web [--web-bind HOST:PORT]]
-                     [--manage GROUPS] SESSION
-       h-agent serve --requests | --consent ID | --deny ID
-       h-agent account prepare|status <claude|codex|grok|agy> NAME
-       h-agent account login <claude|codex|grok|agy> [NAME]
-       h-agent account list [claude|codex|grok|agy]
+Set up and connect
+  setup                     Configure accounts, Telegram, voice or API access
+  account                   List accounts, sign in or check status
+  profile                   List or validate launch profiles
+  probeProvider URL         Test a local model endpoint
+  mcp                       Manage shared MCP servers
+  serve [OPTIONS] SESSION   Start the API, Telegram or web UI
+  pair SESSION              Pair a native app over HTTPS
 
-  claude   --dangerously-skip-permissions, tools limited to
-           Bash/Read/Write/Edit/Glob/Grep
-  agy      --dangerously-skip-permissions
-  codex    --dangerously-bypass-approvals-and-sandbox
-  grok     Grok Build, --always-approve and --reasoning-effort
-           h-agent grok -p "Summarize this repo" --output-format streaming-json
-  run      one answer with the same launch preferences, then exit. The last
-           argument is the prompt; - reads it from stdin. Run options:
-             --json | --stream    one JSON result | JSON Lines events
-             --input-format json  read a prompt or 1–2 messages with optional
-                                  history from stdin (use - as the prompt)
-             --session NAME       keep a local conversation (--history-turns,
-                                  --history-bytes, --history-age limit recall)
-             --effort LEVEL       reasoning effort for this run
-             --account NAME       named vendor login for this run
-           Private accounts, saved profiles and structured runs need Python 3.8+.
-           Use 'h-agent <cli> ...' for the CLI's own output formats.
-  profile  list saved launch profiles or check one or all without starting a CLI
-           --profile NAME before the command overrides AGENT_LAUNCH_PROFILE
-  fork     fork a session into a new one, leaving the original untouched;
-           with a session id forks that one, otherwise the most recent
-  mcp      register MCP servers once; every launch injects them into
-           claude, codex and grok; agy keeps its own (see 'h-agent mcp --help')
-  probeProvider
-           check a local endpoint's model on the claude, codex and grok API
-           routes; --save-profile NAME saves it as a launch profile
-           (see 'h-agent probeProvider --help')
-  account  list accounts, prepare a named login, sign in with the
-           CLI's own login, or show its native sign-in status. Select one
-           per launch with AGENT_ACCOUNT=NAME or 'h-agent run --account NAME'.
-           "default" is h-agent's private login used when none is chosen;
-           agy keeps only its own
-  setup    set up one or more login profiles for a CLI (agy: default only),
-           or pair a Telegram bot with one private chat under
-           h-agent/clients/telegram/NAME.json (NAME defaults to default).
-           'setup voice' installs offline Bryce. 'setup voice edge' installs online Ryan.
-           'setup serve SESSION' saves a private API token. Use --rotate
-           and restart the service to replace that token.
-  serve    start the API on 127.0.0.1 at the first free port in 8765-8799.
-           SESSION names the conversation. AGENT_CLI selects the provider
-           for this server (default: claude).
-           --port N fixes the port. --port 0 lets the OS choose.
-           --bind IPv4 selects a local address (0.0.0.0 for all interfaces).
-           Outside loopback, supply --tls-cert and --tls-key (PEM), plus
-           H_AGENT_SERVE_TOKEN or a saved token from 'setup serve SESSION'.
-           Loopback also permits a temporary token. Managed clients always
-           get a fresh local credential.
-           --client web opens a loopback web gateway (127.0.0.1:8787).
-           --web-bind sets its fixed loopback address and port.
-           --client telegram:NAME starts h-ui
-           with a saved bot. --client telegram uses TELEGRAM_BOT_TOKEN and
-           TELEGRAM_ALLOWED_CHAT_IDS if supplied, else the saved default.
-           --voice adds a spoken note using offline Bryce. --voice=edge or
-           --voice edge SESSION sends spoken text to Microsoft for Ryan speech.
-           The server and client stop together. --manage enables
-           operator-approved API actions: read, log, accounts, probe, mcp,
-           host (comma-separated; none by default). With host, a client can
-           ask for a sign-in, TUI, fork or resume. It is only handed to a local
-           terminal by 'h-agent serve --consent ID' run there (--requests
-           lists, --deny refuses); serve neither tracks nor stops it
-  session  list, fork or forget local 'run --session' conversations.
-           Fork copies through the selected turn (count from 1) or the end. Use
-           'session info CLI' to read native context or 'session export CLI ID' for dialogue JSON.
-  --log    print the capture log (AGENT_CAPTURE_FILE); optionally filtered
-           to one CLI, AGENT_NAME label, or session id
-
-With no CLI named, starts $AGENT_CLI (default: claude).
-Any further arguments are passed straight to the chosen CLI.
-
-Environment:
-  AGENT_CLI               default CLI when none is named (default: claude)
-  AGENT_ACCOUNT           vendor login for this launch (default: h-agent's
-                          private "default" login unless CLAUDE_CONFIG_DIR,
-                          CODEX_HOME or GROK_HOME is already set); selects
-                          its private directory and optional saved token.
-                          agy keeps its own login
-  AGENT_SKIP_PERMISSIONS  1 (default) adds unattended flags. 0 defers to the
-                          CLI's native tool approval
-  AGENT_CLAUDE_TOOLS      claude's tool list (default:
-                          "Bash Read Write Edit Glob Grep"; empty = unrestricted)
-  AGENT_EFFORT            reasoning effort for all CLIs (default: high)
-                          empty = CLI default. Supported levels vary by model.
-  AGENT_AUTO_COMPACT      0 requires native auto-compaction off (Claude only)
-  AGENT_IDLE_COMPACTION   0 (default) turns claude's idle compaction off; 1 on
-  AGENT_CAPTURE           1 (default) logs agent hook events; 0 disables
-                          (grok needs the hooks install.sh seeds in its root).
-                          For codex, 1 also bypasses trust for all enabled
-                          hooks, even with AGENT_SKIP_PERMISSIONS=0
-  AGENT_CAPTURE_FILE      capture log path
-                          (default: ~/.local/state/h-agent/commands.jsonl)
-  AGENT_MCP               1 (default) injects registered MCP servers; 0 skips
-  AGENT_MCP_FILE          registry path (default: ~/.config/h-agent/mcp.json)
-  AGENT_LAUNCH_PROFILE    launch profile for interactive sessions and h-agent run
-                          (default: default), read from
-                          ${XDG_CONFIG_HOME:-~/.config}/h-agent/profiles/<name>.json;
-                          sets model, effort, memory, subagents, web search and the
-                          auto-compact target (600000) unless given natively, and
-                          optional providers.<cli> overrides or a local provider_url. Unless
-                          cloud_mcp is true, it also asks claude, codex and grok
-                          not to load account-managed MCP connectors
-  AGENT_NAME              instance label recorded as "name" in each log entry
-                          (for distinguishing agents spun up by a framework)
-
-Local inference endpoint (claude: Anthropic Messages, codex: OpenAI Responses,
-grok: OpenAI Chat Completions; agy refuses). Takes precedence, as a pair, over
-a launch profile's provider_url and model:
-  AGENT_PROVIDER_URL          endpoint base, e.g. http://10.0.0.5:8000
-                              a trailing /v1 is stripped here
-  AGENT_PROVIDER_MODEL        model id, exactly as the endpoint serves it
-  AGENT_PROVIDER_SMALL_MODEL  optional claude background model for this pair,
-                              defaults to AGENT_PROVIDER_MODEL
-  AGENT_PROVIDER_TOKEN        optional for either source, claude and codex only;
-                              if unset, claude sends a placeholder and codex none.
-                              grok refuses it and needs an endpoint without a token
-
-h-agent inherits the invoking user's environment, including HOME. Install it
-under any account; no runtime username or home directory is built in.
+Use h-agent COMMAND --help for options. Use h-agent CLI --help for vendor flags.
+Agents run tools as your OS user with unattended permissions by default.
 
 Quick start (Bash)
-  # 1. Sign in once in a trusted workspace. Agents run tools as your OS user.
-  # Replace codex with claude, grok or agy to use another provider.
+  # Sign in once, then pick one interface in a trusted workspace.
   h-agent account login codex
 
-  # 2. Pick one interface. Ctrl+C stops a server.
-  # Terminal
+  # Terminal or one question
   h-agent codex
-  # Or ask one question and exit.
   h-agent run codex "What is OSPF?"
 
-  # Telegram (Python 3.10+ and a bot from @BotFather). Run setup once.
+  # Telegram (pair once with a bot from @BotFather)
   h-agent setup telegram work &&
     AGENT_CLI=codex h-agent serve --client telegram:work chat
 
-  # Web (Python 3.10+, installed with H_AGENT_INSTALL_UI=web)
+  # Web (install with H_AGENT_INSTALL_UI=web, then open the link file)
   AGENT_CLI=codex h-agent serve --client web browser
-  # Open the link in the printed file on this computer within two minutes.
 
-  # Local REST API. On first use, look for the temporary bearer file path.
+  # Local REST API
   AGENT_CLI=codex h-agent serve api
 
-  # Mac, iPhone or iPad on your LAN. Use your server IP and matching TLS files.
+  # Native app (use your LAN IP and matching TLS files)
   h-agent setup serve mobile &&
     AGENT_CLI=codex h-agent serve --bind 192.168.1.10 \
-      --tls-cert ~/agent-tls/lan/cert.pem --tls-key ~/agent-tls/lan/key.pem mobile
-
-  # 3. Native app only. In a second terminal on the server, run
+    --tls-cert ~/agent-tls/lan/cert.pem --tls-key ~/agent-tls/lan/key.pem mobile
+  # Pair in a second terminal
   h-agent pair mobile
-  # Scan the QR (requires qrencode) or enter the details in the app.
+EOF
+}
+
+run_help() {
+    cat <<'EOF'
+usage: h-agent run [CLI] [OPTIONS] [NATIVE FLAGS] <prompt|->
+CLI    claude | codex | grok | agy
+
+  --json                  Print one JSON result
+  --stream                Stream JSON Lines events
+  --input-format TYPE     Read text or JSON from stdin with -
+  --account NAME          Choose a saved login
+  --model ID              Select a model with the CLI's native flag
+  --effort LEVEL          Set reasoning effort for this turn
+  --session NAME          Save and recall a local conversation
+  --history-turns N       Limit earlier exchanges
+  --history-bytes SIZE    Limit the history prefix
+  --history-age AGE       Limit recall by age, e.g. 2h
+
+Examples
+  h-agent run codex --session lab "Remember R1."
+  h-agent run claude --session lab --stream "Which router?"
 EOF
 }
 
@@ -226,7 +112,7 @@ show_log() {
     # given in full. With perl a prefix also matches, such as the 8 characters
     # shown after # (without the #).
     case "${1:-}" in
-        -h|--help|help) echo "usage: h-agent --log [agent-name]"; return 0 ;;
+        -h|--help|help) echo "usage: h-agent --log [CLI | AGENT_NAME | SESSION_ID]"; return 0 ;;
     esac
     if [ "$#" -gt 1 ]; then
         echo "usage: h-agent --log [agent-name]" >&2
@@ -279,31 +165,15 @@ PERL
 
 probe_provider_usage() {
     cat <<'EOF'
-usage: h-agent probeProvider [--cli claude|codex|grok] <url> [model-id] [--save-profile NAME]
-       AGENT_LAUNCH_PROFILE=NAME h-agent probeProvider [--cli claude|codex|grok]
+usage: h-agent probeProvider [OPTIONS] URL [MODEL]
+       h-agent --profile NAME probeProvider [--cli CLI]
 
-Lists the endpoint's models from /v1/models or /api/tags, then sends one
-short request for the model on each CLI's API route: claude to /v1/messages,
-codex to /v1/responses and grok to /v1/chat/completions. grok is checked
-only without a token and with a /v1/models catalog; agy is unsupported.
---cli checks one route. A passing route shows that the endpoint answers that
-API for the model, not that tools or a full session work.
+  --cli CLI              Test only claude, codex or grok
+  --save-profile NAME    Save the endpoint and model after a successful check
 
-Without a model id the first listed model is checked; with --save-profile
-an interactive terminal offers a choice, and otherwise more than one model
-needs an explicit model id. Without a URL, the launch profile named by
-AGENT_LAUNCH_PROFILE supplies its provider_url and model.
-
---save-profile NAME writes provider_url, model and, if you accept the
-model's advertised max_model_len, context_window to that launch profile,
-only after a route passes. Nothing else is ever written.
-
-Exit status: 0 if any checked route passes, 1 if none does or saving fails,
-2 for invalid usage. Requires curl and jq.
-
-Environment:
-  PROBE_TIMEOUT         seconds per API request (default: 90)
-  AGENT_PROVIDER_TOKEN  optional endpoint token, sent only to this endpoint
+Examples
+  h-agent probeProvider http://127.0.0.1:8000
+  h-agent probeProvider http://127.0.0.1:8000 --save-profile local
 EOF
 }
 
@@ -503,20 +373,23 @@ probe_provider() {
 }
 
 mcp_usage() {
-    cat <<'USAGE'
-usage: h-agent mcp add NAME --url URL [--token-file FILE | --token-env VAR]
-       h-agent mcp add NAME [--env KEY=VALUE]... -- CMD [ARGS...]
-       h-agent mcp list
-       h-agent mcp remove NAME
-       h-agent <claude|codex|agy|grok> mcp ...   (that CLI's own mcp command)
+    cat <<'EOF'
+usage: h-agent mcp COMMAND
 
-Registers an MCP server with h-agent (AGENT_MCP_FILE, default
-~/.config/h-agent/mcp.json). Requires jq. HTTP tokens are read at launch.
-Claude and Codex use per-run settings. Grok persists registrations in the
-root h-agent launches it with. agy is left alone: use 'h-agent agy mcp ...'
-for its own servers. AGENT_MCP=0 skips registration. Remove persistent Grok
-entries with its mcp remove command as well as h-agent mcp remove.
-USAGE
+  list                        Show registered servers
+  add NAME --url URL          Register an HTTP server
+    --token-env VAR           Read the bearer from an environment variable
+    --token-file FILE         Read the bearer from a file instead
+  add NAME -- CMD [ARGS...]   Register a stdio server
+    --env KEY=VALUE           Set before -- for each variable
+  remove [--] NAME            Remove a registry entry
+
+Grok keeps its native copy. Use h-agent agy mcp for agy's own servers.
+
+Examples
+  h-agent mcp list
+  h-agent mcp add lab --url https://localhost:9000/mcp --token-env LAB_TOKEN
+EOF
 }
 
 mcp_file() {
@@ -544,6 +417,10 @@ mcp_json_array() {
 mcp_registry() {
     # h-agent mcp add|list|remove ...
     local sub=${1:-} file tmp
+    if [ "$#" -eq 2 ] && [[ $sub =~ ^(add|remove|list)$ && $2 =~ ^(-h|--help)$ ]]; then
+        mcp_usage
+        return 0
+    fi
     case "$sub" in
         ""|-h|--help|help) mcp_usage; [ -n "$sub" ]; return $? ;;
     esac
@@ -563,6 +440,7 @@ mcp_registry() {
                 ""' "$file"
             ;;
         remove)
+            if [ "$#" -eq 2 ] && [ "$1" = -- ]; then shift; fi
             if [ "$#" -ne 1 ]; then mcp_usage >&2; return 2; fi
             if [ ! -s "$file" ] || ! jq -e --arg n "$1" 'has($n)' "$file" >/dev/null 2>&1; then
                 echo "error: no MCP server named '$1'" >&2
@@ -889,28 +767,29 @@ launch_with_token() {
 
 account_usage() {
     cat <<'EOF'
-usage: h-agent account list [claude|codex|grok|agy]
-       h-agent account prepare <claude|codex|grok> NAME
-       h-agent account login <claude|codex|grok|agy> [NAME] [native login options]
-       h-agent account status <claude|codex|grok|agy> NAME
+usage: h-agent account COMMAND [CLI] [NAME]
+CLI    claude | codex | grok | agy (default only)
 
-list shows the default and named accounts without checking sign-in.
-Use 'h-agent setup <cli>' for interactive setup of several accounts.
-prepare creates the private directory for a login and prints it. login
-prepares it, then runs the CLI's own sign-in with only CLAUDE_CONFIG_DIR,
-CODEX_HOME or GROK_HOME pointing there. status shows the CLI's own sign-in
-status for it. For Grok, h-agent checks only for a saved API key or a
-native sign-in file. Logins live under
-${XDG_CONFIG_HOME:-~/.config}/h-agent/accounts/<cli>/<name>/. NAME "default"
-is the one h-agent launches use when no account and no root variable is
-given; agy has only its own vendor-managed login.
-Codex uses --device-auth unless you supply native login options.
-Select one per launch with AGENT_ACCOUNT=NAME or 'h-agent run --account NAME'.
+  list [CLI]                Show accounts for all providers or one CLI
+  login CLI [NAME] [ARGS]   Sign in to default or a named account
+  status CLI NAME           Check sign-in (Grok checks saved credentials)
+  prepare CLI NAME          Create a private account directory
+
+Codex uses a device code by default. For API keys, use h-agent setup CLI.
+
+Examples
+  h-agent account list
+  h-agent account login codex
+  h-agent account login claude work
 EOF
 }
 
 account_command() {
     local action=${1:-} cli=${2:-} name=${3:-} auth
+    if [ "$#" -eq 2 ] && [[ $action =~ ^(list|login|status|prepare)$ && $cli =~ ^(-h|--help)$ ]]; then
+        account_usage
+        return 0
+    fi
     case "$action" in
         -h|--help|help) account_usage; return 0 ;;
         list) [ "$#" -le 2 ] || { account_usage >&2; return 2; }
@@ -1029,6 +908,10 @@ if [ "${1:-}" = fork ]; then
     shift
     case "${1:-}" in
         claude|codex|agy|grok) cli="$1"; shift ;;
+        -h|--help)
+            echo "usage: h-agent fork [claude|codex|grok] [SESSION_ID]"
+            echo "Fork the most recent native session or choose one by ID."
+            exit 0 ;;
     esac
     case "$cli" in
         claude|grok)
@@ -1070,7 +953,7 @@ elif [ "${1:-}" = run ]; then
     if [ "${1:-}" = --native-run ]; then native_run=1; shift; fi
     case "${1:-}" in
         claude|agy|codex|grok) cli="$1"; shift ;;
-        -h|--help|help) echo "$run_usage"; exit 0 ;;
+        -h|--help|help) run_help; exit 0 ;;
         "") echo "$run_usage" >&2; exit 2 ;;
         -*) ;;
         *)

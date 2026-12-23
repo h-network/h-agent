@@ -25,8 +25,11 @@ h-agent uses `AGENT_CLI` if set and Claude otherwise.
 
 Run `h-agent` to open the CLI selected by `AGENT_CLI` (Claude by default).
 Use the CLI name to choose another. Sign in with [provider setup](profiles.md#vendor-accounts)
-first. `h-agent --help` shows launcher options. `h-agent codex --help` shows
-Codex's own options.
+first. `h-agent --help` lists commands and quick starts for each interface.
+Use `h-agent account --help`, `h-agent run --help` or `h-agent serve --help`
+for a short reference. Use `h-agent session fork --help` to see the options
+for a specific action. `h-agent codex --help` shows Codex's own flags.
+See [Environment](#environment) for launch variables.
 
 ```bash
 h-agent claude
