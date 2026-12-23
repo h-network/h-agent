@@ -128,6 +128,8 @@ done
 AGENT_LAUNCH_PROFILE=../work expect_status 2 hap_resolve_launch_profile ""
 AGENT_LAUNCH_PROFILE=missing expect_status 2 hap_resolve_launch_profile ""
 for invalid in '{' '{} {}' '{"unknown":1}' '{"memory":0}' '{"auto_compact":0}' \
+    '{"auto_compact":true}' '{"auto_compact":"false"}' '{"context_window":false}' \
+    '{"providers":{"codex":{"auto_compact":false}}}' '{"providers":{"claude":{"auto_compact":0}}}' \
     '{"cloud_mcp":"false"}' '{"cloud_mcp":1}' '{"cloud_mcp":null}' \
     '{"context_window":1.5}' '{"auto_compact":1e30}' '{"context_window":1000000000}'; do
     echo "$invalid" >"$profiles/work.json"

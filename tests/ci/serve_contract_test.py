@@ -43,6 +43,29 @@ if cli == "agy":
     prompt = json.loads(prompt)["message"]["content"]
 with (Path.home() / "calls").open("a") as out:
     print(json.dumps([cli, sys.argv[1:], prompt]), file=out)
+if "H_AGENT_OUTBOX" in os.environ:
+    outbox = Path(os.environ["H_AGENT_OUTBOX"])
+    target = outbox / "response.txt"
+    action = prompt.splitlines()[-1]
+    if action == "return a file":
+        line = next(line for line in prompt.splitlines() if line.startswith("[attachment] "))
+        path, _ = json.JSONDecoder().raw_decode(line[len("[attachment] "):])
+        assert Path(path).read_bytes() == b"\x00binary-content-only\xff"
+        target.write_bytes(b"reply-content-only")
+    elif action == "link":
+        target.symlink_to(Path.home() / "calls")
+    elif action == "hardlink":
+        os.link(Path.home() / "calls", target)
+    elif action == "fifo":
+        os.mkfifo(target)
+    elif action == "directory":
+        target.mkdir()
+    elif action == "too-big":
+        with target.open("wb") as f:
+            f.truncate(10485761)
+    elif action == "excess":
+        for i in range(5):
+            (outbox / str(i)).write_text("reply")
 reply = "answer-" + cli
 events = {
     "claude": [{"type":"assistant","message":{"content":[],"usage":{"input_tokens":75}}},
@@ -52,6 +75,11 @@ events = {
     "grok": [{"type":"text", "data":reply}, {"type":"end", "stopReason":"end_turn"}],
     "agy": [{"event":"result", "result":{"status":"SUCCESS", "response":reply}}],
 }
+if cli == "claude" and prompt == "check the build":
+    for i in range(3):
+        print(json.dumps({"type": "assistant", "message": {"content": [{
+            "type": "tool_use", "name": "Read", "id": str(i),
+            "input": {"file_path": "fixture-secret-tool-argument"}}]}}))
 for event in events[cli]:
     print(json.dumps(event))
 '''
@@ -108,19 +136,30 @@ class Contract(unittest.TestCase):
                 self.process.wait()
             self.process.stderr.close()
 
-    def request(self, method, path, body=None, status=200, auth=True):
+    def request(self, method, path, body=None, status=200, auth=True, key=None):
         headers = {"Content-Type": "application/json"}
+        if key is not None:
+            headers["Idempotency-Key"] = key
         if auth:
             headers["Authorization"] = "Bearer " + self.token
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=12)
         try:
-            payload = None if body is None else json.dumps(body, ensure_ascii=False).encode()
+            if isinstance(body, bytes):
+                payload = body
+                headers["Content-Type"] = "application/octet-stream"
+            else:
+                payload = None if body is None else json.dumps(body, ensure_ascii=False).encode()
             conn.request(method, path, payload, headers)
             reply = conn.getresponse()
             raw = reply.read()
             self.assertFalse(self.token.encode() in raw)
             self.assertNotIn(b"fixture-secret-", raw)
             self.assertEqual(reply.status, status, (method, path))
+            if reply.getheader("Content-Disposition"):
+                self.assertEqual(reply.getheader("X-Content-Type-Options"), "nosniff")
+                self.assertEqual(reply.getheader("Cache-Control"), "no-store")
+                self.assertTrue(reply.getheader("Content-Disposition").startswith("attachment;"))
+                return raw
             if reply.getheader("Content-Type") == "text/event-stream":
                 events = []
                 for frame in raw.decode().split("\n\n"):
@@ -156,6 +195,53 @@ class Contract(unittest.TestCase):
         self.assertEqual(self.request("GET", path)["result"], events[-1])
         self.assertEqual(events[-1]["response"], "answer-" + provider)
         return events[-1]
+
+    def test_attachment_roundtrip_all_providers(self):
+        import base64
+        raw = b"\x00binary-content-only\xff"
+        path = "/api/v1/attachments"
+        for cli in PROVIDERS:
+            with self.subTest(cli=cli):
+                item = self.request("POST", path + "?filename=test%20file.bin", raw, 201)
+                self.assertEqual(item["size_bytes"], len(raw))
+                self.assertEqual(item["filename"], "test file.bin")
+                self.assertEqual(item["direction"], "in")
+                result = self.turn(dict(provider=cli, prompt="return a file",
+                                        attachment_ids=[item["attachment_id"]], return_attachments=True), cli)
+                source, reply = result["attachments"]
+                self.assertEqual(source, item)
+                self.assertEqual(reply["direction"], "out")
+                self.assertEqual(reply["filename"], "response.txt")
+                for meta, content in ((source, raw), (reply, b"reply-content-only")):
+                    link = path + "/" + meta["attachment_id"]
+                    self.assertEqual(self.request("GET", link), content)
+                history = self.request("GET", "/api/v1/sessions/research/history")["exchanges"]
+                self.assertEqual(history[-1]["attachments"], result["attachments"])
+                self.assertIn("test file.bin", history[-1]["prompt"])
+                self.assertIn("return a file", history[-1]["prompt"])
+                blobs = ((self.home / "calls").read_bytes()
+                         + (self.home / ".h-agent/sessions/research.jsonl").read_bytes()
+                         + json.dumps([history, result]).encode())
+                for marker in (b"binary-content-only", b"reply-content-only", base64.b64encode(raw)):
+                    self.assertNotIn(marker, blobs)
+        self.assertEqual(len(list(self.home.glob(".h-agent-files-*"))), 4)
+        self.stop()
+        self.assertFalse(list(self.home.glob(".h-agent-files-*")))
+
+    def test_no_attachment_fallback_to_arbitrary_paths(self):
+        item = self.request("POST", "/api/v1/attachments?filename=safe", b"safe", 201)
+        first = self.turn({"attachment_ids": [item["attachment_id"]]}, "claude")
+        self.assertEqual(first["attachments"], [item])
+        for bad in ("link", "fifo", "hardlink", "too-big", "directory"):
+            result = self.turn(dict(prompt=bad, return_attachments=True, store=False), "claude")
+            self.assertEqual(result["attachment_error"], "invalid_reply_file")
+            self.assertNotIn("attachments", result)
+        self.request("GET", "/api/v1/attachments/" + item["attachment_id"], status=404)
+        self.assertNotIn("attachments", self.request(
+            "GET", "/api/v1/sessions/research/history")["exchanges"][0])
+        result = self.turn(dict(provider="codex", prompt="excess", return_attachments=True, history=[]), "codex")
+        self.assertEqual(len(result["attachments"]), 4)
+        self.assertEqual(result["attachment_error"], "too_many_files")
 
     def test_fixed_then_rich_then_fixed(self):
         caps = self.request("GET", "/api/v1/capabilities")
@@ -194,6 +280,28 @@ class Contract(unittest.TestCase):
         self.assertNotIn("question agy", calls[-1][2])
         self.assertEqual(self.request("DELETE", "/api/v1/sessions/" + name), {"forgotten": name})
 
+    def test_retry_repetition_and_fork(self):
+        runs = "/api/v1/runs"
+        source = "/api/v1/sessions/research"
+        body = {"prompt": "check the build", "provider": "claude"}
+        first = self.request("POST", runs, body, 202, key="client-1")
+        path = runs + "/" + first["run_id"]
+        events = self.request("GET", path + "/events")
+        self.assertEqual([e["repeat_count"] for e in events if "repeat_count" in e], [3])
+        self.assertEqual(events[-1]["tool_repetition"], {"tool": "Read", "count": 3})
+        self.assertEqual(self.request("GET", path)["result"], events[-1])
+        self.assertEqual(self.request("POST", runs, body, 202, key="client-1"), first)
+        self.turn({"prompt": "original only", "provider": "codex"}, "codex")
+        self.request("POST", source + "/fork", {"conversation_id": "draft", "run_id": first["run_id"]})
+        self.turn({"prompt": "branch only", "provider": "grok", "conversation_id": "draft"}, "grok")
+        calls = [json.loads(row) for row in (self.home / "calls").read_text().splitlines()]
+        self.assertEqual([c[0] for c in calls], ["claude", "codex", "grok"])
+        self.assertIn("answer-claude", calls[-1][2])
+        self.assertNotIn("original only", calls[-1][2])
+        for name, last in (("research", "original only"), ("draft", "branch only")):
+            history = self.request("GET", "/api/v1/sessions/" + name + "/history")
+            self.assertEqual([r["prompt"] for r in history["exchanges"]], [body["prompt"], last])
+
     def test_documented_examples(self):
         examples = re.findall(r"^```json\n(.+?)\n```", GUIDE, re.M | re.S)
         turns = [body for body in map(json.loads, examples) if "prompt" in body]
@@ -209,6 +317,9 @@ class Contract(unittest.TestCase):
         for path, methods in SPEC["paths"].items():
             if path == "/healthz":
                 self.assertEqual(self.request("GET", path, auth=False), {"ok": True})
+                continue
+            if path == "/api/v1/pair":
+                self.request("POST", path, status=404, auth=False)
                 continue
             for method in methods:
                 concrete = re.sub(r"\{[^}]+\}", "a" * 32, path)
@@ -226,12 +337,12 @@ class Contract(unittest.TestCase):
             advertised.add((verb, path))
         documented = {(verb, path) for path, methods in SPEC["paths"].items()
                       if path.startswith("/api/v1/") and
-                      path.split("/")[3] not in ("capabilities", "runs", "sessions")
+                      path.split("/")[3] not in ("capabilities", "runs", "sessions", "pair", "attachments")
                       for verb in methods}
         self.assertEqual(advertised, documented)
 
         ids = {op["id"] for op in management["host_only"]}
-        self.assertTrue({"setup.provider", "setup.telegram", "setup.voice", "client.telegram",
+        self.assertTrue({"setup.provider", "setup.telegram", "setup.serve", "setup.voice", "client.telegram", "client.web",
                          "host.consent", "install", "native.options", "native.mcp", "mcp.add.custom"} <= ids)
         operations = [op for methods in SPEC["paths"].values() for op in methods.values()]
         self.assertEqual(len({op["operationId"] for op in operations}), len(operations))

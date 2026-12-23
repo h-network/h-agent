@@ -10,7 +10,7 @@
 
 # h-agent
 
-Run **Claude Code, Codex, Grok Build or agy** from one command line. Start a conversation in the terminal, switch assistants between turns and pick it up in Telegram or your own app.
+Run **Claude Code, Codex, Grok Build or agy** from one command line. Start a named conversation, switch assistants between turns and pick it up in Telegram, a browser or your own app.
 
 ## Demo
 
@@ -31,59 +31,56 @@ Both commands use `--session ospf`. h-agent saves successful exchanges locally a
 - **Choose a login or a local model.** Keep separate work and personal accounts, or probe a local endpoint and save it as a launch profile.
 - **Automate the same workflow.** Ask for plain text, one JSON result or a stream of progress and tool events.
 - **Bring your tools.** Register a local MCP command or an HTTPS server once for Claude, Codex and Grok.
-- **Connect other clients.** Stream replies over a local REST API with server-sent events, or pair a Telegram bot.
+- **Connect other clients.** Stream replies over REST with server-sent events, run a local web UI or pair a native device over HTTPS.
 
 ## Install
 
-Install from **main** in a trusted working directory with Bash 4+, curl and Python 3.8+. Use Python 3.10+ for Telegram and jq for provider probes and MCP.
+Install **main** in a trusted working directory with Bash 4+, curl and Python 3.8+. Use Python 3.10+ for Telegram or the web UI and jq for provider probes and MCP.
 
 ```bash
 installer=$(curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/main/install.sh) &&
   H_AGENT_VERSION=main bash -c "$installer"
-export PATH="$HOME/.local/bin:$PATH"
 ```
 
-The installer sets up h-agent and the four CLIs for your user account. It also tries to install h-ui for Telegram. [Already have the CLIs?](docs/install.md#install)
+The installer sets up h-agent and the four CLIs for your user account and tries to install Telegram support. If Bash can't find `h-agent`, add `~/.local/bin` to [your PATH](docs/install.md#install). [Already have the CLIs or want the web UI?](docs/install.md#choose-an-interface)
 
 **Agents run as your OS user with unattended permissions by default.** Use an isolated environment. The seeded Codex configuration allows full access. [Check permissions](docs/cli.md#permissions)
 
 ## Use
 
-In a trusted Git repository, sign in with a device code and use Codex for this shell. For API keys or multiple logins, use `h-agent setup codex`.
+In a trusted Git repository, sign in once with a device code, then ask a question. For API keys or multiple logins, use `h-agent setup codex`.
 
 ```bash
-h-agent account login codex default
-export AGENT_CLI=codex
-h-agent run "What does OSPF stand for?"
+h-agent account login codex
+h-agent run codex "What does OSPF stand for?"
 ```
 
-Run these independently. Use `h-agent setup claude` or `h-agent setup grok` before switching to that CLI.
+Pick an interface. Each server command selects Codex for that launch. Stop the server with Ctrl+C.
 
-```bash
-h-agent claude                                      # Open the native interface
-h-agent run codex --json "Summarize this project"   # One result for a script
-h-agent run grok --session ospf --stream "Recap"    # Continue the demo
-h-agent session list                                # List saved conversations
-h-agent session info codex --json                    # Inspect the current workspace's native context
-h-agent profile list                               # Show saved launch profiles
-h-agent profile check                              # Validate them without calling a provider
-h-agent probeProvider http://127.0.0.1:8000          # Test a local model server
-h-agent serve --port 8765 ospf                      # Start the API on loopback
-```
+| Interface | Command |
+| --- | --- |
+| Native terminal | `h-agent codex` |
+| [Telegram](docs/serve.md#pair-and-launch) | Pair once with `h-agent setup telegram work`, then run `AGENT_CLI=codex h-agent serve --client telegram:work ospf` |
+| [Local web UI](docs/serve.md#local-web-ui) | `AGENT_CLI=codex h-agent serve --client web ospf` · Open the link in the announced file |
+| [Local REST API](docs/serve.md#first-turn) | `AGENT_CLI=codex h-agent serve ospf` · First free loopback port starting at 8765 |
+| [Mac, iPhone or iPad](docs/pairing.md) | Start an [HTTPS listener](docs/serve.md#https-and-persistent-credentials), then run `h-agent pair ospf` in a second terminal |
 
-For Telegram, stop the API with Ctrl-C, run `h-agent setup telegram work`, then `h-agent serve --client telegram:work ospf`. The paired chat can use the agent’s tools.
+Continue the server's default conversation with `h-agent run codex --session ospf "Recap our discussion"`. The interactive terminal has its own native history.
+
+Run `h-agent --help` for copyable steps. Press [Tab](docs/cli.md#bash-completion) to complete commands and saved names.
 
 ## Documentation
 
 | Guide | What it covers |
 | --- | --- |
 | [Install and upgrade](docs/install.md) | Existing CLIs, pinned installs, private defaults and packaging |
-| [CLI reference](docs/cli.md) | Interactive launches, scripts, sessions, history limits and streaming |
+| [CLI reference](docs/cli.md) | [Interactive context](docs/cli.md#check-interactive-context), [dialogue export](docs/cli.md#export-interactive-dialogue), scripts, history limits and streaming |
 | <a name="vendor-accounts"></a><a name="launch-profiles"></a><a name="named-profiles"></a>[Accounts and profiles](docs/profiles.md) | Separate logins, model selection, effort and launch settings |
 | [Local inference](docs/local-inference.md) | Probe an endpoint, save a profile and use a local model |
 | <a name="mcp-servers"></a>[MCP and logs](docs/tools.md) | Stdio, HTTPS, provider connectors and command capture |
 | [REST and SSE](docs/serve.md) · [Feature index](docs/serve.md#cli-coverage) · [OpenAPI](api/v1/openapi.yaml) | Submit, follow and cancel runs, check profiles and manage sessions |
 | [Telegram](docs/serve.md#telegram-setup) | Pair a bot, switch CLIs, run multiple bots and try [offline Bryce or online Ryan](docs/serve.md#spoken-replies) |
+| [Web UI](docs/serve.md#local-web-ui) · [Device pairing](docs/pairing.md) | Private browser links, [Docker ports](docs/serve.md#containers-and-managed-clients), QR codes and device revocation |
 | <a name="develop"></a>[Development](docs/install.md#develop) | Test dependencies, CI and offline lab checks |
 
 ## License

@@ -10,7 +10,7 @@ fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
 
 # A representative Bash PreToolUse payload. It deliberately includes fields the
 # capture must NOT record: a prompt and a tool_response (output).
-payload='{"hook_event_name":"PreToolUse","session_id":"s1","cwd":"/work",'
+payload='{"hook_event_name":"PreToolUse","session_id":"s1","cwd":"/work","transcript_path":"/tmp/s1.jsonl",'
 payload+='"tool_name":"Bash","tool_use_id":"t1",'
 payload+='"tool_input":{"command":"echo hi"},'
 payload+='"prompt":"SECRET-PROMPT","tool_response":{"stdout":"SECRET-OUTPUT"}}'
@@ -21,7 +21,7 @@ log="$tmp/commands.jsonl"
 printf '%s' "$payload" | AGENT_NAME=researcher AGENT_CAPTURE_FILE="$log" "$cap" claude \
     || fail 'nonzero exit on valid payload'
 jq -e '.event == "PreToolUse" and .agent == "claude" and .tool_name == "Bash" and
-       .tool_use_id == "t1" and .session_id == "s1" and .cwd == "/work" and
+       .tool_use_id == "t1" and .session_id == "s1" and .cwd == "/work" and .transcript_path == "/tmp/s1.jsonl" and
        .command == "echo hi" and .name == "researcher"' "$log" >/dev/null || fail 'bash metadata not captured'
 grep -Fq 'SECRET-PROMPT' "$log" && fail 'prompt leaked into log'
 grep -Fq 'SECRET-OUTPUT' "$log" && fail 'tool output leaked into log'

@@ -5,7 +5,7 @@
 | Choose | Example | Controls |
 | --- | --- | --- |
 | Account | `--account work` | Login and provider configuration directory |
-| Launch profile | `AGENT_LAUNCH_PROFILE=review` | Preferences such as model and effort |
+| Launch profile | `h-agent --profile review …` | Preferences such as model and effort |
 | [Session](cli.md#named-sessions) | `--session ospf` | Conversation history, shared across accounts and providers |
 
 ## Vendor accounts
@@ -26,16 +26,19 @@ Add another profile? [y/N] n
 ```
 
 ```sh
-h-agent account list claude
+h-agent account list                             # all providers
+h-agent account list claude                      # one name per line
 h-agent claude                                   # default
 AGENT_ACCOUNT=work h-agent claude                 # interactive
 h-agent run claude --account work "Hello"         # one turn
-AGENT_ACCOUNT=work h-agent serve research         # server default
+AGENT_CLI=claude AGENT_ACCOUNT=work h-agent serve research
 ```
 
 Each name selects a separate CLI configuration directory. `claude/work`
 and `codex/work` have independent logins. Use `--account` to choose a
-login and `AGENT_LAUNCH_PROFILE` to choose model and behavior settings.
+login for a run and `--profile` before the command to select model and
+behavior settings. For example, `h-agent --profile review run claude --account work "Hello"`
+uses the `review` launch profile and the Claude `work` login.
 Session history still belongs to the session name and can cross accounts.
 
 | Setup command | Hidden input | Native sign-in option |
@@ -48,8 +51,9 @@ Session history still belongs to the session name and can cross accounts.
 Press Enter at the hidden prompt to keep an existing token. Without a saved
 token, choose whether to sign in now. Answering no prepares the directory
 and leaves any existing native login intact. Each account is saved separately.
-`account list` shows the implicit default and private account names without
-calling the provider or checking sign-in.
+`account list` groups names by provider. Each row starts with the implicit
+`default` account. Add a provider for one name per line. Neither form
+starts a vendor CLI or checks sign-in.
 
 Claude and Grok tokens are stored in plaintext in the selected private
 directory as `.h-agent-token` (mode `0600`). Rerun setup for the same
@@ -67,6 +71,7 @@ default account. The named-account conflict checks below still apply.
 You can also prepare an account or start the native sign-in directly.
 
 ```sh
+h-agent account login codex                      # default account
 h-agent account prepare codex work
 h-agent account login codex work
 h-agent account status codex work
@@ -76,7 +81,8 @@ h-agent run codex --account work --json "Summarize this repository"
 
 `prepare` only creates the empty directory and prints its path. It is
 safe to repeat and optional before `login`. To sign in directly, run
-`h-agent account login <cli> NAME [native login options]`. After checking
+`h-agent account login <cli> [NAME] [native login options]`. Omit `NAME` to select
+`default`, even when `AGENT_ACCOUNT` is set. After checking
 for conflicts, h-agent prepares the directory and starts the vendor's
 sign-in command. For accounts other than `default`, status and ordinary
 launches require an existing directory.
@@ -87,10 +93,10 @@ at launch without a separate status check.
 | --- | --- | --- | --- |
 | Claude Code | `CLAUDE_CONFIG_DIR` | `claude auth login` | `claude auth status` |
 | Codex | `CODEX_HOME` | `codex login --device-auth` | `codex login status` |
-| Grok | `GROK_HOME` | `grok login` | Local `auth.json` file check |
+| Grok | `GROK_HOME` | `grok login` | Saved key or local `auth.json` file check |
 | agy | Default only | `agy login` | `agy login --status` |
 
-For both `default` and named accounts, `h-agent account login codex NAME`
+For both `default` and named accounts, `h-agent account login codex [NAME]`
 uses a device code so you can sign in from a browser on another machine.
 Keep the code private. If you supply native login options, h-agent passes
 them through unchanged and omits the default flag. For example,
@@ -153,7 +159,7 @@ h-agent profile list
 h-agent profile check review
 h-agent --profile review claude
 h-agent --profile review run claude "Summarize this repository"
-h-agent --profile review serve demo
+AGENT_CLI=claude h-agent --profile review serve demo
 ```
 
 `profile list` shows saved names, including files that need repairs.
@@ -182,7 +188,7 @@ retains its legacy value of `1`.
 | `skip_permissions` | `true` for externally sandboxed sessions |
 | `memory`, `subagents`, `web_search` | `false` requests disabling each feature where supported. `true` leaves native behavior in place |
 | `cloud_mcp` | `false` requests disabling [provider-managed connectors](tools.md#provider-managed-connectors). `true` leaves native behavior in place |
-| `auto_compact` | Target 600000 tokens where supported |
+| `auto_compact` | Target 600000 tokens where supported. Boolean `false` requires [automatic compaction off](#automatic-compaction). |
 | `context_window` | Unset. Optional model capacity in tokens. See [local inference](local-inference.md#local-inference) |
 
 agy keeps its native memory, subagent and web search behavior. For hosted
@@ -195,7 +201,7 @@ and effort, booleans for switches, and token counts from 1 to 999999999 (integer
 Names use up to 200 ASCII letters, digits, underscores, hyphens and dots, with no
 leading dot or `..`. Missing named files, invalid fields and unknown keys
 stop the launch. Keep credentials out of these files. Launch profiles leave
-login directories, explicit MCP registrations, capture hooks and idle compaction settings alone.
+login directories, explicit MCP registrations and capture hooks alone.
 
 ### Preferences by CLI
 
@@ -224,12 +230,41 @@ four sections, including providers you haven't installed.
 | `model` | All four hosted CLIs. A profile with `provider_url` requires one shared model and rejects nested model choices. An environment endpoint and model override the profile. |
 | `effort` | All four accept `low`, `medium`, `high` and `""` (native default). Claude also accepts `xhigh` and `max`. Codex also accepts `minimal` and `xhigh`. Model support varies. |
 | `memory`, `web_search`, `subagents`, `cloud_mcp` | Claude, Codex and Grok use the same boolean behavior as the shared fields. |
+| `auto_compact` | Claude accepts a positive token target or `false`. |
 | `tools` | Claude and Grok accept a nonempty array of unique built-in tool names. Use the vendor's exact spelling. This sets `--tools` and leaves MCP registrations and tool approvals independent. |
 
 Explicit native options, including `--tools`, win over the profile.
 `AGENT_CLAUDE_TOOLS` overrides Claude's saved list. Selecting a different
 CLI in the same session applies its own section on that turn. Login,
 credentials and permission bypass cannot be set in a provider section.
+
+### Automatic compaction
+
+If you manage rollover yourself, use `AGENT_AUTO_COMPACT=0 h-agent claude`
+or put the following in a launch profile shared across CLIs.
+
+```json
+{"providers":{"claude":{"auto_compact":false}}}
+```
+
+This sets `DISABLE_AUTO_COMPACT=1` for Claude, omits the automatic window
+flag and disables idle compaction for that launch. Manual `/compact`
+remains available. Monitor context yourself. A full window can stop a turn.
+
+A top-level `{"auto_compact":false}` or `AGENT_AUTO_COMPACT=0` requires a
+real off switch for **every** selected CLI. Codex, Grok and agy have
+thresholds without a verified off switch. These launches fail before the
+CLI runs. Use the Claude section above to retain normal behavior elsewhere.
+JSON `0`, `true` and strings are invalid. Positive integer targets keep
+their existing meaning.
+
+`AGENT_AUTO_COMPACT=1` overrides a profile opt-out for one launch and
+restores the built-in target if no positive target was selected. Unset
+or empty uses the profile. A conflicting native `--autocompact` or
+`DISABLE_AUTO_COMPACT` value other than `1` with an explicit off request
+fails validation. h-agent leaves native authentication and management
+commands alone. These settings apply to interactive launches, fork, run
+and served prompts.
 
 ## Named profiles
 

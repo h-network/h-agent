@@ -17,17 +17,18 @@ h-agent probeProvider --cli codex http://localhost:8000 my-model
 h-agent probeProvider http://localhost:8000 --save-profile local-35b
 
 # Recheck the saved endpoint and model without changing the file.
-AGENT_LAUNCH_PROFILE=local-35b h-agent probeProvider
+h-agent --profile local-35b probeProvider
 
 # Use the profile for one launch after checking the Codex result.
-AGENT_LAUNCH_PROFILE=local-35b h-agent run codex "Summarize this repository"
+h-agent --profile local-35b run codex "Summarize this repository"
 ```
 
 With a URL, omit the model ID to check the first listed model. When
 saving from a list of several models, choose one at the terminal or pass
 its exact ID after the URL. Noninteractive saves require the ID if several
-models are listed. Without a URL, explicitly set `AGENT_LAUNCH_PROFILE`
-to a profile with a local endpoint and model. This form is read-only.
+models are listed. Without a URL, select a saved endpoint and model with
+`--profile NAME` before `probeProvider` or set `AGENT_LAUNCH_PROFILE`.
+This form is read-only.
 
 **Check the result for your CLI.** One passing route is enough to save,
 even if another fails. Use `--cli claude`, `--cli codex` or `--cli grok`
@@ -87,9 +88,13 @@ cat >"$profiles/lab.json" <<'JSON'
   "skip_permissions": false
 }
 JSON
-AGENT_LAUNCH_PROFILE=lab h-agent codex
-AGENT_LAUNCH_PROFILE=lab h-agent run codex --json "Summarize this repository"
+h-agent --profile lab codex
+h-agent --profile lab run codex --json "Summarize this repository"
 ```
+
+To serve that model through [the local API](serve.md#first-turn), use
+`AGENT_CLI=codex h-agent --profile lab serve research`. Here `lab` chooses
+the endpoint and model, and `research` names the conversation.
 
 Use an HTTP or HTTPS base URL with an optional port and path. Omit
 credentials, query strings and fragments. A trailing `/v1` is accepted.
@@ -162,3 +167,5 @@ as usable, up to 258400 tokens. This limit applies to the tested setup.
 to 600000 tokens where supported. The CLI may compact earlier. A successful
 launch with this target does not verify that the model can accept that many
 tokens. Codex uses `model_auto_compact_token_limit` for this setting.
+See [automatic compaction](profiles.md#automatic-compaction) for Claude's
+opt-out and the other providers' limits.

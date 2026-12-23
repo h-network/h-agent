@@ -1,37 +1,39 @@
 # Run h-agent over REST and server-sent events
 
 One `h-agent serve` process runs in one working directory. It can switch
-CLIs between turns and keep several conversations. **One bearer grants
+CLIs between turns and keep several conversations. **The primary bearer grants
 access to the entire served agent.** It can submit prompts, read and delete
 conversations and use any enabled management operations. Use a separate
 OS account and workspace for each trust boundary.
 
-[First turn](#first-turn) · [API feature index](#cli-coverage) · [Events](#read-the-stream) ·
+[First turn](#first-turn) · [Networking](#listening-address-and-port) · [Web UI](#local-web-ui) · [Telegram](#telegram-setup) · [Native pairing](pairing.md) · [API feature index](#cli-coverage) · [Events](#read-the-stream) ·
 [History](#control-history) · [Management](#management) ·
 [Recovery](#errors-and-recovery) · [OpenAPI 3.1](../api/v1/openapi.yaml)
 
 ## First turn
 
-Use a build containing the expanded API. From the repository root,
-`make install PREFIX="$HOME/.local"` installs the launcher and its helpers.
-Put `$HOME/.local/bin` on PATH and prepare at least one supported CLI.
-The default is Claude. Check the directory, account, profile, MCP servers,
-hooks and permission settings before starting. The launcher normally adds
-unattended flags. `AGENT_SKIP_PERMISSIONS=0` defers to the CLI's settings,
-which may themselves allow unattended actions.
+[Install h-agent](install.md#install) and [sign in](profiles.md#vendor-accounts)
+to a provider. The examples below use Codex. Replace `codex` with `claude`,
+`grok` or `agy` to choose another. The inline `AGENT_CLI` setting lasts for
+one launch. The final argument, `research`, names the conversation.
 
-In the first terminal, change into the intended workspace and start the service.
+In the first terminal, start in a trusted Git repository. This example
+disables command capture and omits the launcher's unattended flags.
+[Check the vendor's permissions](cli.md#permissions) too. The seeded
+Codex configuration grants full access.
 
-```sh
-AGENT_SKIP_PERMISSIONS=0 AGENT_CAPTURE=0 h-agent serve --port 8765 research
+```bash
+AGENT_CLI=codex AGENT_SKIP_PERMISSIONS=0 AGENT_CAPTURE=0 h-agent serve --port 8765 research
 ```
 
-Omit `--port` or pass 0 for an ephemeral port. Read the address and temporary
-token file path from stderr. In a second terminal in the same network
-namespace, use Bash, curl and jq. Enter the file path at the prompt.
-These examples use the generated token. Keep shell tracing off.
+On a fresh setup, read the address and temporary token file path from
+stderr. If you already ran `h-agent setup serve research`, use the
+[saved file](#https-and-persistent-credentials) instead. If port 8765 is
+busy, omit `--port 8765` and update `base` below to the printed address.
+In a second terminal on the same host or inside the same container,
+use Bash, curl and jq. Enter the file path at the prompt. Keep shell tracing off.
 
-```sh
+```bash
 base=http://127.0.0.1:8765
 read -r -p 'Token file path: ' token_file
 agent_api() {
@@ -46,13 +48,13 @@ agent_api /capabilities | jq .
 job=$(agent_api /runs -H 'Content-Type: application/json' \
   --data '{"prompt":"What is OSPF?"}') &&
   id=$(jq -er '.run_id' <<<"$job") &&
-  agent_api "/runs/$id/events" -N
-agent_api "/runs/$id" | jq .result
+  agent_api "/runs/$id/events" -N &&
+  agent_api "/runs/$id" | jq .result
 ```
 
 `GET /healthz` returns `{"ok":true}` without authentication. It says
 nothing about provider availability. Other paths below start at `/api/v1`.
-Send exactly one `Authorization: Bearer TOKEN` header. The function reads
+Except for [device pairing](pairing.md), send exactly one `Authorization: Bearer TOKEN` header. The function reads
 it through stdin and disables curl's config and proxies. Use `--data-binary
 @request.json` for a larger body. Stdin is already in use for the header.
 For an error body, replace `-fsS` with `-sS -i` and check the status before
@@ -65,15 +67,137 @@ in a URL, command argument, prompt, screenshot or debug trace. Stop with
 Ctrl-C or SIGTERM. A running job receives cancellation. Restarting clears
 the job cache. Committed conversations persist.
 
-### Containers and h-ui
+## Listening address and port
 
-The listener is IPv4 loopback only. In a container, run the client in the
-same container or shared network namespace, for example with
-`docker exec -it CONTAINER bash`. A second container's own `127.0.0.1`
-normally points elsewhere. Share only the credentials the client needs.
-Do not publish a port. There is no built-in TLS, browser CORS support or
-per-chat authorization. Loopback restricts incoming connections. Vendors,
-probes, MCP servers and chat clients may still make outbound requests.
+The default address is `127.0.0.1`. Each launch tries ports **8765 through
+8799** in order and keeps the first successful bind. Start two agents on
+an idle host and they use 8765 and 8766. Stop the first and the next
+launch can reuse 8765. Session names do not reserve ports.
+
+| Command | What it does |
+| --- | --- |
+| `h-agent serve ospf` | Select the first free port on loopback. |
+| `h-agent serve --port 9001 ospf` | Require port 9001. A conflict stops startup. |
+| `h-agent serve --port 0 ospf` | Let the OS assign an ephemeral port. |
+
+Omitting `--port` skips only busy ports. An unavailable address, permission
+error or exhausted range stops startup. The launcher prints the actual
+address and port on stderr. Existing scripts that need the former ephemeral
+default can pass `--port 0`.
+
+### HTTPS and persistent credentials
+
+Every address outside IPv4 loopback requires **both** a certificate and
+a persistent bearer. Startup fails before binding if either is missing.
+For a host, replace the example address with the interface to serve on.
+Use a certificate covering the host name or IP your clients will use.
+
+```sh
+h-agent setup serve ospf &&
+  AGENT_CLI=codex h-agent serve --bind 192.168.1.10 --port 8765 \
+    --tls-cert /run/secrets/fullchain.pem --tls-key /run/secrets/privkey.pem ospf
+```
+
+- Setup creates `${XDG_CONFIG_HOME:-~/.config}/h-agent/serve/ospf.token`
+  once and prints only its path. Keep the directory mode 0700 and file
+  mode 0600. Repeating setup keeps the token. Use
+  `h-agent setup serve ospf --rotate`, update clients securely and restart
+  the service. Until restart, the old token still works.
+- A nonempty `H_AGENT_SERVE_TOKEN` overrides the file, including after
+  rotation. Without either source the standalone loopback API generates a
+  temporary bearer. An unsafe or malformed saved file stops startup.
+- Supply a PEM certificate chain (leaf first) and matching unencrypted
+  PEM key. Keep the key private. TLS 1.2 or newer is required. Restart
+  after renewing. The printed SHA-256 fingerprint covers the leaf
+  certificate in DER form. Verify it out of band when pairing a pinned client.
+- Use `https://` for REST and SSE. For a private CA, set
+  `base=https://agent.example:8765` in the first-turn example, use the saved
+  token file on the client and add `--cacert /path/to/ca.pem` to both curl
+  commands. Never disable certificate verification.
+- `--bind 0.0.0.0` listens on all IPv4 interfaces. Connect to a reachable
+  address. Restrict ingress to trusted clients. Health checks are public.
+  The primary bearer includes enabled management operations. The service
+  has no browser CORS support or general request rate limit.
+
+### Pair a native device
+
+For the specific IP above, run `h-agent pair ospf` in a second terminal
+while HTTPS is running. For a wildcard bind or a published port, supply
+the reachable origin with `--url https://agent.example:8765`.
+Scan the QR or enter the certificate
+fingerprint, URL and one-time code manually. Only the pairing exchange
+has a built-in attempt limit. [Device pairing](pairing.md) covers the
+wire format, permissions, device listing and immediate revocation.
+
+### Containers and managed clients
+
+In one network namespace, keep the default loopback binding. With Docker
+port publishing, select a fixed container port ahead of time. For example,
+use an image with h-agent on PATH and mount a private configuration root
+containing `h-agent/serve/ospf.token` owned by the container user. This
+example publishes the API on the Docker host's loopback at port 9001.
+
+```sh
+docker run --rm -p 127.0.0.1:9001:8765 -e AGENT_CLI=codex \
+  -v "$PWD/agent-config:/config" -e XDG_CONFIG_HOME=/config \
+  -v "$PWD/tls:/run/tls:ro" IMAGE \
+  h-agent serve --bind 0.0.0.0 --port 8765 \
+    --tls-cert /run/tls/fullchain.pem --tls-key /run/tls/privkey.pem ospf
+```
+
+For LAN access, publish on the host's LAN address. Other containers on
+the same Docker network may also be able to reach port 8765. A second
+container can reuse 8765 internally with a different published port and
+its own configuration.
+
+Managed clients connect over HTTP on `127.0.0.1` with a fresh random
+bearer for each launch. The default local client mode uses just that
+credential and ignores any saved API token. An HTTPS listener, another bind address or an
+explicit environment bearer causes the launcher to start a second,
+ephemeral loopback listener for the client. The two listeners reject each
+other's credentials and share conversations, jobs, streams and the busy
+limit. Only the API port needs publishing. The launcher passes the private
+URL and token in the child's environment. Processes running under the
+same OS user can still read that user's files.
+
+## Local web UI
+
+Use Python 3.10+ and [install the web package](install.md#choose-an-interface)
+once. With a checkout and existing vendor CLIs, you can also install from
+the repository root with this command.
+
+```sh
+H_AGENT_INSTALL_URL="file://$PWD/h-app/h-agent" H_AGENT_INSTALL_CLIS=0 \
+  H_AGENT_INSTALL_UI=web bash ./install.sh
+```
+
+In the workspace you want the agent to use, start the browser gateway.
+
+```bash
+AGENT_CLI=codex h-agent serve --client web ospf
+```
+
+The web install includes Telegram and three browser assets from the
+same h-ui commit. It has a separate `<revision>-web/` directory, so a
+later Telegram-only install keeps the web client available. For offline
+installation, use the [snapshot below](#install-the-client). An absolute
+`H_AGENT_UI_PATH` overrides installed packages for either client.
+
+The gateway listens on `127.0.0.1:8787`. To choose another fixed browser
+port, use `--web-bind 127.0.0.1:8788` or `--web-bind '[::1]:8788'`.
+`--client webui` is an alias for `--client web`. Pick one client per launch.
+The gateway stays on loopback even when you enable external HTTPS for
+API consumers. The API's `--bind` and `--port` are independent of this
+browser address. An occupied web port stops startup.
+
+Once the gateway reports ready, h-agent prints the path to a private
+mode-0600 file. Open the **URL inside that file** in a browser on the
+same host. The link can be used once within 120 seconds. It gives the
+browser a session with the gateway. Neither API bearer goes to the
+browser. Keep the link out of logs, screenshots and shared terminals.
+The file is removed after two minutes or when the service stops. Restart
+to get another link. Client state lives in
+`${XDG_STATE_HOME:-~/.local/state}/h-agent/web/SESSION`.
 
 ## Telegram setup
 
@@ -84,13 +208,13 @@ messages even when inference runs locally.
 
 ### Install the client
 
-A normal online `install.sh` run tries to install h-ui. For a checkout of
-this branch with the vendor CLIs already available, run this from its root.
+A normal [online install](install.md#choose-an-interface) tries to install
+h-ui. Skip this step if you already have Telegram or the web package.
+With a checkout and existing vendor CLIs, run this from the repository root.
 
 ```sh
 H_AGENT_INSTALL_URL="file://$PWD/h-app/h-agent" H_AGENT_INSTALL_CLIS=0 \
   H_AGENT_INSTALL_UI=1 bash ./install.sh
-export PATH="$HOME/.local/bin:$PATH"
 ```
 
 Online installs of `main` and `develop` follow the matching h-ui branch over
@@ -119,8 +243,8 @@ Stop other pollers for this bot first. From the directory where you want
 the agent to run, configure a bot called `work` and start the `ospf` session.
 
 ```sh
-h-agent setup telegram work
-h-agent serve --client telegram:work ospf
+h-agent setup telegram work &&
+  AGENT_CLI=codex h-agent serve --client telegram:work ospf
 ```
 
 1. Enter the token at the hidden terminal prompt. Setup verifies the bot
@@ -136,6 +260,7 @@ h-agent serve --client telegram:work ospf
    Repeating setup asks before replacing an existing configuration.
    A failed check, cancellation or blank confirmation leaves it unchanged.
 
+On subsequent launches, run just `AGENT_CLI=codex h-agent serve --client telegram:work ospf`.
 Each bot has one allowed private chat. A saved file contains `bot_token`
 and `allowed_chat_id` in plaintext at
 `${XDG_CONFIG_HOME:-$HOME/.config}/h-agent/clients/telegram/NAME.json`.
@@ -156,13 +281,13 @@ session name to keep the transcripts separate. A bot name does not select
 an account, profile or session. Reusing the same session shares its history.
 
 ```sh
-h-agent setup telegram personal
-h-agent serve --client telegram:personal research
+h-agent setup telegram personal &&
+  AGENT_CLI=codex h-agent serve --client telegram:personal research
 ```
 
-Each launcher picks a free loopback port by default, generates a backend
-bearer unless supplied, and starts h-ui as a separate process. h-ui polls
-Telegram outbound. Do not publish a port. Use one poller per bot. Stop the
+Each launcher picks a free loopback port in 8765–8799 by default, generates a backend
+bearer for the client, and starts h-ui as a separate process. h-ui polls
+Telegram outbound. Telegram alone needs no published port. Use one poller per bot. Stop the
 server and client together with Ctrl-C. The server withholds its bearer
 and Telegram settings from agent runs. Processes under the same OS identity
 can still read the saved configuration.
@@ -206,8 +331,8 @@ Piper, FFmpeg and the English Bryce Medium model (about 425 MiB installed).
 It checks the model files and renders a test phrase locally.
 
 ```sh
-h-agent setup voice
-h-agent serve --client telegram:work --voice ospf
+h-agent setup voice &&
+  AGENT_CLI=codex h-agent serve --client telegram:work --voice ospf
 ```
 
 **Online Ryan** uses [edge-tts](https://github.com/rany2/edge-tts) and the
@@ -218,8 +343,8 @@ fixed test phrase to Microsoft. It needs internet access and no API key.
 If Microsoft takes longer than 20 seconds, the bot skips the voice note.
 
 ```sh
-h-agent setup voice edge
-h-agent serve --client telegram:work --voice=edge ospf
+h-agent setup voice edge &&
+  AGENT_CLI=codex h-agent serve --client telegram:work --voice=edge ospf
 ```
 
 You can also write `--voice edge ospf` for Ryan in session `ospf`.
@@ -242,14 +367,17 @@ transcribe incoming voice messages.
 
 ## CLI coverage
 
-The [OpenAPI 3.1 reference](../api/v1/openapi.yaml) groups 25 operations
-by feature. The API prefix remains `/api/v1`. Only `GET /healthz` is
-unprefixed and public. All other calls require the server's bearer token.
+The [OpenAPI 3.1 reference](../api/v1/openapi.yaml) groups 29 operations
+by feature. `GET /healthz` is public and unprefixed. The remaining operations
+use `/api/v1`. The HTTPS pairing exchange uses a one-time code. All other
+prefixed operations require a bearer.
 
 | Feature | How to use it |
 | --- | --- |
+| Pairing | `POST /pair` exchanges a host invitation for a revocable device bearer over HTTPS. |
 | Discovery | `GET /healthz` checks liveness. `GET /capabilities` describes this instance. |
 | [Runs and streaming](#read-the-stream) | Submit, read status, follow SSE and cancel. Probes and host requests share this lifecycle. |
+| [Attachments](#send-and-receive-files) | Upload a file, give the agent its path and download reply files. |
 | [Sessions](#manage-transcripts) | List conversations, page through history, rename, copy or delete. |
 | [Accounts and launch profiles](#accounts-and-profiles) | List, prepare and check accounts. Discover launch preferences, validate files and select a profile per turn. |
 | [Provider probes](#probe-a-local-provider) | Test a permitted endpoint, save a launch profile or recheck one. |
@@ -291,8 +419,10 @@ an account on the host.
 | `--history-turns`, `--history-bytes`, `--history-age` | `history_turns`, `history_budget_bytes`, `history_age` | HTTP uses integer bytes and bounded limits. |
 | `session list [--json]`, `session forget [--] NAME` | `GET /sessions`, `DELETE /sessions/ID` | Only served transcripts. |
 | [`session info CLI`](cli.md#check-interactive-context) | Host only | Reads native interactive session metrics for a local account and workspace. |
-| Read, rename or copy a transcript | `GET /sessions/ID/history`, `POST /sessions/ID/rename` or `/fork` | Independent of native CLI session IDs. |
-| `account list PROVIDER` | `GET /accounts` | Shows names and preparation state for all providers. |
+| [`session export CLI ID`](cli.md#export-interactive-dialogue) | Host only | Native dialogue stays separate from served session history. |
+| [`AGENT_AUTO_COMPACT`](profiles.md#automatic-compaction) | Startup or selected launch profile | An unsupported off request yields `409 provider_unavailable`. Discovery reports `auto_compact_off_unsupported` for affected installed providers at startup. |
+| Read, rename or [fork a transcript](cli.md#fork-a-saved-conversation) | `GET /sessions/ID/history`, `POST /sessions/ID/rename` or `/fork` | A fork accepts `turn` or `run_id` like `session fork`. Native CLI session IDs are separate. |
+| `account list [PROVIDER]` | `GET /accounts` | Shows names and preparation state for all providers. |
 | `account prepare`, `account status` | `POST /accounts/PROVIDER/NAME/prepare`, `GET /accounts/PROVIDER/NAME/status` | Requires `accounts`. Output is limited to state. |
 | `probeProvider` or `probe-provider`, `--cli`, URL, model, `--save-profile` | `POST /probe` | Requires `probe`. A job checks selected API routes. |
 | `mcp list`, `add`, `remove` | `GET /mcp`, `GET /mcp/templates`, `POST /mcp`, `DELETE /mcp/NAME` | Read summaries or select an approved template. |
@@ -303,7 +433,10 @@ an account on the host.
 | Other `<cli> mcp …`, arbitrary vendor flags, login options, raw command or credential bindings | Use the corresponding CLI directly on the host | Unrestricted arguments would expose program execution, files or credentials. |
 | `setup PROVIDER`, `setup telegram [NAME]` | Host only | Save provider credentials or pair each private chat locally. |
 | `setup voice [edge]`, `serve --client telegram[:NAME] [--voice\|--voice=edge]` | Host only | Select the bot and speech engine at startup. `/voice on` and `/voice off` are chat commands. SSE carries text events. |
-| Server port, session binding, management groups, cwd, account roots, installation and seeding | Host only | See `management.host_only` for local commands and reasons. |
+| `pair SESSION [--url URL]`, `--devices`, `--revoke ID` | Host only | Only invitation redemption uses HTTPS via [`POST /pair`](pairing.md). |
+| `setup serve SESSION [--rotate]`, TLS certificate and key | Host only | Change the API bearer or certificate and restart the service. |
+| `serve --client web [--web-bind HOST:PORT]` | Host only | Start a loopback browser gateway and issue a one-time link. |
+| Bind address, port, session binding, management groups, cwd, account roots, installation and seeding | Host only | See `management.host_only` for local commands and reasons. |
 
 ### Switch CLI without losing the conversation
 
@@ -334,7 +467,7 @@ session. Switching provider, model or account can disclose recalled text to
 another service. Choose a new ID when the trust boundary changes. A later
 prompt-only request still uses the original provider and startup session.
 
-Pass either `prompt` or `messages`, for example
+For text, pass either `prompt` or `messages`, for example
 `{"messages":["Use area 10.","Show the changes."]}`. The server accepts one
 or two messages per run (`limits.messages`). It joins them in order with
 two newlines before applying the prompt limit, streaming and saving one
@@ -376,6 +509,73 @@ the host's `AGENT_CLI`, `AGENT_ACCOUNT`, `AGENT_LAUNCH_PROFILE`,
 
 These are launcher choices. A particular model may support fewer levels.
 Use the running server's capabilities when versions differ.
+
+## Send and receive files
+
+Use the [first turn](#first-turn) shell helper. Upload bytes separately, then
+refer to the upload in a run. Only the relative workspace path, type, size
+and caption enter the prompt and saved conversation. An agent can still use
+tools to read or quote file contents. Treat filenames, file contents and
+downloads as untrusted.
+
+```bash
+printf 'router R1\n' > router.txt
+file=$(agent_api '/attachments?filename=router.txt' -H 'Content-Type: text/plain' \
+  --data-binary @router.txt | jq -er .attachment_id) &&
+body=$(jq -nc --arg id "$file" '{attachment_ids:[$id],prompt:"Make an uppercase copy as a reply file.",return_attachments:true}') &&
+job=$(agent_api /runs -H 'Content-Type: application/json' --data "$body" | jq -er .run_id) &&
+agent_api "/runs/$job/events" -N
+reply=$(agent_api "/runs/$job" | jq -er '.result.attachments[]? | select(.direction=="out") | .attachment_id' | head -1)
+if [ -n "$reply" ]; then
+  agent_api "/attachments/$reply" -o uppercase.txt
+fi
+```
+
+1. `POST /attachments?filename=NAME` takes raw bytes with `Content-Length`.
+   URL-encode a printable UTF-8 basename of at most 200 bytes. No surrounding
+   whitespace, leading dot or dash, path separators or control characters.
+   `Content-Type` defaults to `application/octet-stream`. The server validates
+   its syntax and drops parameters. It does not inspect the file format.
+   A `201` returns `attachment_id` (32 lowercase hex characters), `direction`
+   (`in`), `filename`, `mime_type` and `size_bytes`.
+2. `POST /runs` accepts `attachment_ids` in display order. Omit both `prompt`
+   and `messages` for a file-only turn. Every ID must be distinct and belong
+   to the submitting bearer. The 65,536-byte prompt budget includes the file
+   notices. Use the same [idempotency key](#recover-a-lost-submission) and
+   identical body to recover an uncertain run. A busy refusal leaves uploads
+   available. `run.started` claims them once, even if the run later fails.
+   A new submission with a claimed ID gets `404 attachment_not_found`.
+3. Set `return_attachments:true` to give the agent a per-run outbox, even on
+   text-only requests. The prompt names the folder and the CLI receives its
+   absolute path in `H_AGENT_OUTBOX`. The agent needs workspace write access.
+   At successful completion the server snapshots up to four files directly
+   in that folder. It checks the first four directory entries, skips invalid
+   files, and reports `attachment_error` (`invalid_reply_file`, `too_many_files`
+   or `outbox_unavailable`) without discarding the answer. Only regular,
+   user-owned, single-link files qualify. Reply MIME types come from extensions
+   with a binary fallback.
+4. The terminal SSE event and `GET /runs/ID` result include `attachments`
+   when present. Input metadata comes first, then `out` files ready to download.
+   No file contents or partial file events go over SSE. `GET /attachments/ID`
+   returns the raw snapshot with `Content-Disposition: attachment`, `nosniff`
+   and `no-store`. Choose a safe local destination on the client.
+
+`GET /capabilities` advertises `limits.attachment_bytes` (10 MiB maximum,
+one byte minimum), `attachments` (four per direction), `attachment_pending`
+(16 uploads across the server, `429 attachment_quota`) and `attachment_ttl_s`
+(900 seconds for unclaimed uploads). Only the uploading bearer can fetch
+a pending file or discard it with `DELETE /attachments/ID` (`200` with
+`deleted` equal to the ID). Repeating an upload creates an independent ID.
+Orphans expire automatically.
+
+Once claimed, all clients authorized for this agent can download the files.
+Deletion then returns `409 attachment_claimed`. Metadata also appears on
+matching history exchanges while the job is retained. The server requires
+a writable working directory and removes its private per-run folders
+on eviction from the four-job cache or normal shutdown. Retained jobs are
+independent of session deletion. Saved paths can outlive their files.
+After a crash check for leftover folders named `.h-agent-files-` followed
+by 32 hex characters in the served workspace.
 
 ## Control history
 
@@ -437,7 +637,25 @@ page, then URL-encode `next_cursor` as `before` to walk backwards.
 The default page size is 20 (1–100). A page holds up to 256 KiB of compact
 exchanges or one larger exchange up to 4 MiB.
 
-Fork copies the transcript. Rename moves it. Both return the destination
+To branch from an earlier exchange, provide one optional selector on
+`POST /sessions/ID/fork`. Use `turn` to count from 1 at the beginning
+of the entire saved conversation, or `run_id` from the history response
+to pick a specific exchange. Both include the selected prompt and reply.
+For example, after the two `routing` turns above, try this in a fresh scope.
+
+```sh
+agent_api /sessions/routing/fork -H 'Content-Type: application/json' \
+  --data '{"conversation_id":"alternative","turn":1}'
+agent_api /sessions/alternative/history
+```
+
+Omitting both selectors copies the entire transcript. Run IDs and timestamps
+are preserved even after job eviction. A missing exchange returns HTTP 404
+`turn_not_found`. Invalid or conflicting selectors return HTTP 400. Neither
+case publishes a destination. To continue the copy, set `conversation_id`
+to its name in the next run. Recall limits apply normally.
+
+Rename moves the full transcript. Both operations return the destination
 `conversation_id` and refuse to overwrite an existing destination.
 A subsequent turn at the old name after rename starts fresh. DELETE
 returns `{"forgotten":"review"}`. It cannot revoke retained job results,
@@ -475,7 +693,7 @@ data: {"run_id":"0123456789abcdef0123456789abcdef","provider":"claude","sequence
 | `run.started` | Record the job ID and provider. Sequences start at 1. |
 | `assistant.delta` | Append `text` to the current draft. |
 | `assistant.message` | Render a complete text segment. Avoid duplicating already streamed text. |
-| `tool.started`, `tool.completed` | Match by `call_id` when available. `tool` may be absent. Completion has `outcome` of `success`, `failed`, `denied` or `unknown`. No arguments or tool output. |
+| `tool.started`, `tool.completed` | Match by `call_id` when available. `tool` may be absent. A start can include `repeat_count` from the third identical call onward. Completion has `outcome` of `success`, `failed`, `denied` or `unknown`. No arguments or tool output. |
 | `action.progress` | Display the management step or state. See management below. |
 | `run.completed` | Replace the draft with `response` for a prompt. Management actions return a structured `result`. |
 | `run.failed` | Show a safe message from `error.code` and `error.message`. Optional `exit_code` describes the child. Discard drafts. |
@@ -489,6 +707,41 @@ progress event or tool outcome. Use terminal `duration_ms` and optional
 `vendor_session_id`, `model` and `usage`. Usage keys follow the vendor.
 A missing counter is unknown. `usage_is_incomplete:true` signals partial
 accounting. A failure may retain metadata. See [runner error codes](cli.md#output-and-conversation-history).
+
+For [repeated tool calls](cli.md#repeated-tool-calls), show a warning
+when `repeat_count` reaches 3. The run continues unless a client cancels
+it. The terminal event and `GET /runs/ID` result carry the longest streak
+in `tool_repetition` with `tool` and `count`, including on failure or
+cancellation. Identical inputs can also indicate normal polling.
+
+### Recover a lost submission
+
+If `GET /capabilities` includes `limits.idempotency_key_bytes`, generate a
+fresh key for each intended `POST /runs`. Keep it with the original body
+until you have the run ID. Using the [first turn](#first-turn) shell helper,
+run this example to submit the same request twice.
+
+```bash
+key=$(python3 -c 'import uuid; print(uuid.uuid4())') &&
+  for attempt in 1 2; do
+    agent_api /runs -H "Idempotency-Key: $key" -H 'Content-Type: application/json' \
+      --data '{"prompt":"What is OSPF?"}' | jq -r .run_id
+  done
+```
+
+Both responses carry the same run ID. A repeat with the same bearer, key
+and JSON body returns the original HTTP 202 even after completion or
+cancellation. Read `GET /runs/ID` for current status. Object field order
+and whitespace outside strings do not matter. Changing any input, including
+the conversation, profile or history, returns HTTP 409 `idempotency_conflict`.
+Send one key of 1–128 ASCII letters, digits or `._:-` characters. Invalid
+or repeated headers return HTTP 400 `invalid_idempotency_key`.
+
+The server reserves a key during startup and retains it with the job in
+the shared four-job cache. Validation failures and busy refusals consume
+no key. After eviction, restart or a bearer change the same request can
+start new work. If unsure, check history before retrying. This protection
+applies only to keyed prompt submissions. Management actions are separate.
 
 ### Reconnect or stop
 
@@ -521,9 +774,12 @@ reader can lose the connection. Plan for recovery even on loopback.
 | `host` | Request a decision from a local operator. |
 
 Start with only the groups you need, for example
-`h-agent serve --manage read,accounts --port 8765 research`. Every
-bearer holder gains those rights. `GET /capabilities` lists enabled groups,
-operations and host-only guidance. Disabled actions return HTTP 403.
+`AGENT_CLI=codex h-agent serve --manage read,accounts --port 8765 research`.
+The primary bearer and a managed client's private bearer grant these
+rights. [Paired devices](pairing.md) receive no management groups and
+cannot inspect or cancel management jobs. They can still run prompts
+and manage served conversations. `GET /capabilities` lists the groups
+and operations available to the caller. Disabled actions return HTTP 403.
 An operation with a null group is always enabled. A host-only item
 has no HTTP route. The following examples show HTTP request bodies. Substitute approved
 names and addresses from your own setup.
@@ -679,17 +935,19 @@ status and error separately.
 | HTTP | Meaning and next step |
 | --- | --- |
 | 200 | Read the JSON response or SSE stream. |
+| 201 | Upload staged or device paired. Store a device bearer securely. |
 | 202 | Job admitted or cancellation requested. Follow the handle. |
 | 400 | Invalid JSON, duplicate keys, unknown fields, invalid name, prompt, selector, query or cursor. Correct the request. |
-| 401 | Missing, duplicate or wrong bearer. Check the current server's token. |
+| 401 | Missing, duplicate or wrong bearer. For `POST /pair`, check the [one-time code](pairing.md). |
 | 403 | Management disabled, unsafe destination or origin outside policy. Ask the operator. |
 | 404 | Unknown route, missing scoped object or expired job lookup. Check the identifier. |
 | 405 | Unsupported HTTP method. |
-| 409 | Server busy, job finished, name collision or selector conflict. Read the error code. |
-| 410 | Replay expired. Fetch the job. |
-| 413 | Prompt exceeds 65,536 UTF-8 bytes, JSON body exceeds 131,072 bytes including escaping, or a history exchange is too large. |
+| 409 | Server busy, job finished, name collision, changed input for an existing key or selector conflict. Read the error code. |
+| 410 | For expired SSE replay, fetch the job. For a spent pairing code, request a fresh invitation. |
+| 413 | Attachment exceeds 10 MiB, prompt exceeds 65,536 UTF-8 bytes, JSON body exceeds 131,072 bytes including escaping, pairing body exceeds 1,024 bytes, or a history exchange is too large. |
 | 415 | Use `application/json` for JSON requests. |
 | 422 | Invalid launch profile. Correct the file on the host. |
+| 429 | Pending upload quota reached or pairing throttled. Discard unused uploads or wait for expiry. |
 | 500 | Registry write failed. Inspect registry state locally. |
 | 503 | For submissions, startup failed, timed out or is stopping. Treat the outcome as uncertain. On session reads, `history_unavailable` means unsafe or unreadable storage. Inspect permissions and transcript integrity. Other reads may report unavailable logs, templates or vendor state. |
 
@@ -713,8 +971,9 @@ with a different inherited vendor configuration directory. These return
 inherited vendor directories. The server rejects these errors before
 creating a job, so there is no run ID or event stream to follow.
 
-Only one job runs per server. The server has no queue or submission
-deduplication. Never automatically repeat a lost POST. After eight seconds
+Only one job runs per server. The server has no queue. Use
+[keyed submissions](#recover-a-lost-submission) for lost prompt responses.
+Never blindly repeat a lost POST. After eight seconds
 without confirmed startup the server signals the runner, but a lock release
 can race that signal. A timeout does not prove that nothing ran.
 
@@ -729,6 +988,6 @@ Renaming or forking a transcript does not switch the chat to the new ID.
 
 When migrating from the archived API at `22e6230`, use the service root
 as the client base URL. Retain the `/api/v1` prefix exactly once.
-Do not assume archived scopes, idempotency keys, queueing or error
+Do not assume archived scopes, retention, queueing or error
 statuses. Discover limits again. A new server loses retained events
 even when it reopens the same transcript.

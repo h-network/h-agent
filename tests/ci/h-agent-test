@@ -15,6 +15,7 @@ printf 'BASE=%s\n' "${ANTHROPIC_BASE_URL-}"
 printf 'OPUS=%s\n' "${ANTHROPIC_DEFAULT_OPUS_MODEL-}"
 printf 'HAIKU=%s\n' "${ANTHROPIC_DEFAULT_HAIKU_MODEL-}"
 printf 'MCPTOK=%s\n' "${HAGENT_MCP_TOKEN_hb-}"
+printf 'NOCOMPACT=%s\n' "${DISABLE_AUTO_COMPACT-unset}"
 printf 'NOMEM=%s\n' "${CLAUDE_CODE_DISABLE_AUTO_MEMORY-}"
 printf 'CLAUDEAI=%s\n' "${ENABLE_CLAUDEAI_MCP_SERVERS-unset}"
 printf 'GROKMCP=%s,%s\n' "${GROK_MANAGED_MCPS_ENABLED-unset}" "${GROK_MANAGED_MCP_GATEWAY_TOOLS_ENABLED-unset}"
@@ -41,7 +42,7 @@ unset AGENT_PROVIDER_URL AGENT_PROVIDER_MODEL AGENT_PROVIDER_SMALL_MODEL AGENT_P
     CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_OAUTH_TOKEN \
     GROK_MODELS_BASE_URL GROK_MODELS_LIST_URL GROK_AUTH_PROVIDER_COMMAND \
     AGENT_ACCOUNT CLAUDE_CONFIG_DIR CODEX_HOME GROK_HOME GROK_API_KEY GROK_AUTH_PATH
-unset AGENT_LAUNCH_PROFILE XDG_CONFIG_HOME CLAUDE_CODE_DISABLE_AUTO_MEMORY CLAUDE_CODE_AUTO_COMPACT_WINDOW \
+unset AGENT_AUTO_COMPACT DISABLE_AUTO_COMPACT AGENT_LAUNCH_PROFILE XDG_CONFIG_HOME CLAUDE_CODE_DISABLE_AUTO_MEMORY CLAUDE_CODE_AUTO_COMPACT_WINDOW \
     AGY_CLI_AUTO_COMPACT_OVERRIDE GROK_AUTO_COMPACT_THRESHOLD_PERCENT GROK_MEMORY GROK_SUBAGENTS GROK_DEFAULT_MODEL \
     ENABLE_CLAUDEAI_MCP_SERVERS GROK_MANAGED_MCPS_ENABLED GROK_MANAGED_MCP_GATEWAY_TOOLS_ENABLED
 
@@ -315,6 +316,33 @@ assert_has "$output" 'AGYAC='
 
 profiles="$HOME/.config/h-agent/profiles"
 (umask 077 && mkdir -p "$profiles")
+# An explicit off request must not silently turn into a delayed threshold.
+echo '{"auto_compact":false}' >"$profiles/no-compact.json"
+echo '{"providers":{"claude":{"auto_compact":false}}}' >"$profiles/claude-off.json"
+for launch in "claude" "run claude hello" "fork claude"; do
+    read -r -a words <<<"$launch"
+    output=$(AGENT_AUTO_COMPACT=0 AGENT_IDLE_COMPACTION=1 "$root/h-agent" "${words[@]}")
+    assert_has "$output" 'NOCOMPACT=1'
+    assert_lacks "$output" '--autocompact'
+    assert_has_sub "$output" '"idleCompaction":false'
+done
+assert_has "$("$root/h-agent" --profile no-compact claude)" 'NOCOMPACT=1'
+assert_has "$("$root/h-agent" --profile claude-off claude)" 'NOCOMPACT=1'
+assert_has "$("$root/h-agent" --profile claude-off codex)" 'ARG=model_auto_compact_token_limit=600000'
+assert_has "$(AGENT_AUTO_COMPACT=1 "$root/h-agent" --profile no-compact claude)" 'ARG=633000'
+assert_has "$(AGENT_AUTO_COMPACT=0 "$root/h-agent" claude auth status)" 'NOCOMPACT=unset'
+assert_lacks "$(DISABLE_AUTO_COMPACT=1 "$root/h-agent" claude)" '--autocompact'
+for vendor in agy grok codex; do
+    rc=0
+    AGENT_AUTO_COMPACT=0 "$root/h-agent" "$vendor" >"$tmp/refused" 2>/dev/null || rc=$?
+    [[ $rc == 2 && ! -s "$tmp/refused" ]] || fail "unsupported auto-compaction off reached $vendor"
+done
+if AGENT_AUTO_COMPACT=0 "$root/h-agent" claude --autocompact 300k >/dev/null 2>&1 ||
+    DISABLE_AUTO_COMPACT=0 "$root/h-agent" --profile no-compact claude >/dev/null 2>&1 ||
+    AGENT_AUTO_COMPACT=typo "$root/h-agent" claude >/dev/null 2>&1; then
+    fail "invalid or conflicting compaction options accepted"
+fi
+
 echo '{"context_window":1048576,"model":"lab-model","effort":"low"}' >"$profiles/lab.json"
 assert_has "$(AGENT_LAUNCH_PROFILE=missing "$root/h-agent" --profile lab claude)" 'ARG=lab-model'
 assert_has "$("$root/h-agent" --profile=lab run grok hi)" 'ARG=lab-model'
@@ -776,7 +804,34 @@ for args in '' 'prepare codex' 'status codex a b' 'remove codex a' 'login nope a
 done
 unset XDG_CONFIG_HOME
 
-# --help shows the banner.
-assert_has_sub "$("$root/h-agent" --help 2>&1)" 'h-network/h-agent'
+# Launcher help is a compact reference. It must not depend on vendor access.
+output=$("$root/h-agent" --help)
+assert_has_sub "$output" 'h-network/h-agent'
+assert_has_sub "$output" 'unattended permissions'
+assert_has_sub "$output" 'Quick start (Bash)'
+awk 'length > 80 {exit 1}' <<<"$output" || fail 'wide top-level help'
+quick=$(sed '1,/^Quick start (Bash)$/d' <<<"$output")
+bash -n <<<"$quick" || fail 'quick start shell syntax'
+assert_lacks "$quick" 'export '
+for sample in 'account login codex' 'h-agent codex' 'serve --client web' \
+        'serve --client telegram:' 'serve api' 'pair mobile'; do
+    assert_has_sub "$quick" "$sample"
+done
+help_home=$tmp/help
+mkdir "$help_home"
+for command in account 'account login' 'account list' run setup 'setup telegram' \
+        pair serve fork session 'session list' 'session fork' 'session export' \
+        'session info' profile 'profile list' mcp 'mcp add' probeProvider --log; do
+    read -r -a words <<<"$command"
+    output=$(HOME="$help_home" COLUMNS=80 "$root/h-agent" "${words[@]}" --help) || fail "help: $command"
+    assert_has_sub "$output" "usage: h-agent ${words[0]}"
+    assert_lacks "$output" 'ARG='
+    awk 'length > 80 {exit 1}' <<<"$output" || fail "wide help: $command"
+done
+[ -z "$(ls -A "$help_home")" ] || fail 'help created configuration'
+output=$("$root/h-agent" account --help)
+assert_has_sub "$output" 'login CLI [NAME]'
+assert_has_sub "$output" 'list [CLI]'
+[ "$(wc -l <<<"$output")" -le 15 ] || fail 'account help no longer fits on one screen'
 
 printf 'ok - h-agent behavior\n'

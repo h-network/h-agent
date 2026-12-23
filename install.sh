@@ -162,7 +162,8 @@ install_ui() {
     fi
     # Only an HTTPS branch download may select a new revision. Local
     # archives and snapshot installs must match the built-in package hash.
-    python3 -I -B - "$archive" "${destdir}${prefix%/}/lib/h-agent/h-ui" "$pin" "$branch" <<'PYTHON'
+    python3 -I -B - "$archive" "${destdir}${prefix%/}/lib/h-agent/h-ui" "$pin" "$branch" \
+        "${H_AGENT_INSTALL_UI:-}" <<'PYTHON'
 import gzip
 from hashlib import sha256
 import io
@@ -173,8 +174,12 @@ import sys
 import tarfile
 import tempfile
 
-source, base, pin, branch = sys.argv[1:]
+source, base, pin, branch, mode = sys.argv[1:]
 expected = "df07cce498892835a67335a3c47274a94e532861285523cdeb85c8ef657c1596"
+assets = set()
+if mode == "web":
+    expected = "d10cc8a98375ad92f719e06cc81f759dbea2647b3a1ad8d4781bf8792299f410"
+    assets = {"h_ui/surfaces/web/static/" + name for name in ("app.js", "app.css", "index.html")}
 limit = 32 * 1024 * 1024
 
 
@@ -198,12 +203,14 @@ def package(source):
             if (path.is_absolute() or ".." in path.parts or item.issparse()
                     or not (item.isdir() or item.isreg())):
                 sys.exit("unsafe h-ui archive entry")
-            if item.isdir() or path.suffix != ".py":
+            if item.isdir():
                 continue
             parts = path.parts if path.parts[0] == "h_ui" else path.parts[1:]
             if not parts or parts[0] != "h_ui":
                 continue
             name = "/".join(parts)
+            if path.suffix != ".py" and name not in assets:
+                continue
             if name in files:
                 sys.exit("duplicate h-ui archive entry")
             files[name] = tar.extractfile(item).read()
@@ -214,7 +221,9 @@ def package(source):
         sys.exit("h-ui package does not match the pinned revision")
     if branch:
         required = {"h_ui/__init__.py", "h_ui/core/__init__.py", "h_ui/surfaces/telegram/__main__.py"}
-        if not required <= files.keys():
+        if assets:
+            required.add("h_ui/surfaces/web/__main__.py")
+        if not (required | assets) <= files.keys():
             sys.exit("incomplete h-ui branch package")
     return revision, files
 
@@ -256,8 +265,10 @@ def select(directory, client, name):
 try:
     revision, files = package(source)
     directory = Path(base)
-    target = directory / revision
+    target = directory / (revision + ("-web" if assets else ""))
     publish(files, target)
+    if assets:
+        select(directory, "web", target.name)
     select(directory, "telegram", target.name)
 except (OSError, EOFError, ValueError, tarfile.TarError):
     sys.exit("cannot read the h-ui source archive or install its package")
@@ -443,9 +454,9 @@ profilelib_url=${H_AGENT_PROFILELIB_URL:-$base_download_url/h-agent-profile-lib.
 launchprofile_url=${H_AGENT_LAUNCHPROFILE_URL:-$base_download_url/h-agent-launch-profile.sh}
 capture_url=${H_AGENT_CAPTURE_URL:-$base_download_url/h-agent-capture}
 
-python_modules=(h_agent_run.py h_agent_adapters.py h_agent_context.py h_agent_session_info.py h_agent_account.py
+python_modules=(h_agent_run.py h_agent_adapters.py h_agent_context.py h_agent_session_info.py h_agent_dialogue.py h_agent_account.py
     h_agent_client.py h_agent_setup.py h_agent_voice.py h_agent_messages.py h_agent_telegram.py h_agent_profile.py
-    h_agent_serve.py h_agent_serve_cli.py h_agent_serve_options.py h_agent_manage.py)
+    h_agent_attachments.py h_agent_serve.py h_agent_serve_cli.py h_agent_serve_options.py h_agent_manage.py h_agent_pair.py)
 
 download_verified() {
     local from=$1 to=$2 expected=${3:-'#!/usr/bin/env bash'}
@@ -462,6 +473,7 @@ download_verified "$setupconfigdir_url" "$tmpdir/setupConfigDir"
 download_verified "$profilelib_url" "$tmpdir/h-agent-profile-lib.sh"
 download_verified "$launchprofile_url" "$tmpdir/h-agent-launch-profile.sh"
 download_verified "$capture_url" "$tmpdir/h-agent-capture"
+download_verified "$base_download_url/h-agent-completion.bash" "$tmpdir/h-agent-completion.bash"
 
 for module in "${python_modules[@]}"; do
     download_verified "$base_download_url/$module" "$tmpdir/$module" \
@@ -471,7 +483,7 @@ done
 # Keep file-only and staging installs offline unless h-ui is requested.
 case ${H_AGENT_INSTALL_UI:-} in
     0) ;;
-    1) install_ui ;;
+    1|web) install_ui ;;
     "")
         if [ -n "${H_AGENT_UI_ARCHIVE:-}" ]; then
             install_ui
@@ -480,7 +492,7 @@ case ${H_AGENT_INSTALL_UI:-} in
                 echo 'warning: h-ui unavailable. Supply the pinned H_AGENT_UI_ARCHIVE or set H_AGENT_UI_PATH for Telegram.' >&2
             fi
         fi ;;
-    *) echo 'error: H_AGENT_INSTALL_UI must be 0 or 1' >&2; exit 2 ;;
+    *) echo 'error: H_AGENT_INSTALL_UI must be 0, 1 or web' >&2; exit 2 ;;
 esac
 
 # Create private parents before a vendor can create ~/.config with its own umask.
@@ -509,6 +521,9 @@ install -m 0755 "$tmpdir/setupConfigDir" "$bindir/setupConfigDir"
 install -m 0755 "$tmpdir/h-agent-profile-lib.sh" "$bindir/h-agent-profile-lib.sh"
 install -m 0755 "$tmpdir/h-agent-launch-profile.sh" "$bindir/h-agent-launch-profile.sh"
 install -m 0755 "$tmpdir/h-agent-capture" "$bindir/h-agent-capture"
+completiondir=${destdir}${prefix%/}/share/bash-completion/completions
+install -d "$completiondir"
+install -m 0644 "$tmpdir/h-agent-completion.bash" "$completiondir/h-agent"
 
 echo "installed h-agent to $bindir/h-agent"
 if [ -z "$destdir" ]; then

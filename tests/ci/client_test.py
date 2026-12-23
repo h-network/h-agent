@@ -12,7 +12,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "h-app"))
-from h_agent_client import client_path, load_client, save_client, telegram_api_base, validate_name  # noqa: E402
+from h_agent_client import (client_path, load_client, load_serve_token, save_client, save_serve_token,  # noqa: E402
+                             serve_token_path, telegram_api_base, validate_name)
 
 
 WORK = {"bot_token": "42:SYNTHETIC_sample", "allowed_chat_id": 123}
@@ -145,6 +146,124 @@ class ClientStorage(unittest.TestCase):
         self.assertEqual(list(self.root.iterdir()), [path])
         save_client("telegram", "work", OTHER, replace=True)
         self.assertEqual(load_client("telegram", "work"), OTHER)
+
+
+class ServeTokens(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        env = patch.dict(os.environ, {"HOME": tmp.name, "XDG_CONFIG_HOME": ""})
+        env.start()
+        self.addCleanup(env.stop)
+        self.root = self.home / ".config/h-agent/serve"
+
+    def test_create_keep_rotate_and_lookup(self):
+        path = self.root / "demo.token"
+        self.assertEqual(serve_token_path("demo"), path)
+        self.assertIsNone(load_serve_token("demo"))
+        self.assertFalse((self.home / ".config").exists())
+        self.assertEqual(save_serve_token("demo"), (path, "created"))
+        token = load_serve_token("demo")
+        self.assertRegex(token, r"^[A-Za-z0-9_-]{43}$")
+        self.assertEqual(path.read_text(), token + "\n")
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        for directory in (self.root, self.root.parent):
+            self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
+        before = path.stat()
+        self.assertEqual(save_serve_token("demo"), (path, "kept"))
+        self.assertEqual(load_serve_token("demo"), token)
+        after = path.stat()
+        self.assertEqual((before.st_ino, before.st_mtime_ns), (after.st_ino, after.st_mtime_ns))
+        self.assertEqual(save_serve_token("demo", rotate=True), (path, "rotated"))
+        self.assertNotEqual(load_serve_token("demo"), token)
+        self.assertEqual(save_serve_token("other"), (self.root / "other.token", "created"))
+        self.assertNotEqual(load_serve_token("other"), load_serve_token("demo"))
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["demo.token", "other.token"])
+        os.environ["XDG_CONFIG_HOME"] = str(self.home / "custom config")
+        self.assertIsNone(load_serve_token("demo"))
+        self.assertEqual(save_serve_token("demo")[0], self.home / "custom config/h-agent/serve/demo.token")
+
+    def test_session_names(self):
+        self.assertEqual(save_serve_token("a" * 200)[1], "created")
+        self.assertEqual(save_serve_token("-x.y_z")[1], "created")
+        for name in ("", None, ".hidden", "a..b", "a/b", "a:b", "å", "a" * 201, "a b"):
+            for call in (serve_token_path, load_serve_token, save_serve_token):
+                with self.assertRaises(ValueError, msg=(call.__name__, name)):
+                    call(name)
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["-x.y_z.token", "a" * 200 + ".token"])
+
+    def test_malformed_tokens_need_rotate(self):
+        path = self.root / "demo.token"
+        save_serve_token("demo")
+        for body in (b"", b"\n", b"short\n", b"a" * 43, b"a" * 43 + b"\n\n", b"a" * 43 + b"\nb" * 43 + b"\n",
+                     b"a" * 20 + b" " + b"a" * 22 + b"\n", b"a" * 43 + b"\r\n", b"a" * 257 + b"\n",
+                     "é".encode() * 22 + b"\n"):
+            path.write_bytes(body)
+            with self.assertRaises(ValueError, msg=body):
+                load_serve_token("demo")
+            with self.assertRaises(ValueError, msg=body):
+                save_serve_token("demo")
+            self.assertEqual(path.read_bytes(), body)
+        self.assertEqual(save_serve_token("demo", rotate=True)[1], "rotated")
+        self.assertRegex(load_serve_token("demo"), r"^[A-Za-z0-9_-]{43}$")
+        path.write_bytes(b"x" * 32 + b"\n")
+        self.assertEqual(load_serve_token("demo"), "x" * 32)
+
+    def test_unsafe_files_and_directories(self):
+        path = self.root / "demo.token"
+        save_serve_token("demo")
+        token = load_serve_token("demo")
+        outside = self.home / "outside"
+        outside.write_text("y" * 43 + "\n")
+        outside.chmod(0o600)
+        path.unlink()
+        path.symlink_to(outside)
+        for call in (load_serve_token, save_serve_token, lambda n: save_serve_token(n, rotate=True)):
+            with self.assertRaises(OSError):
+                call("demo")
+        self.assertTrue(path.is_symlink())
+        self.assertEqual(outside.read_text(), "y" * 43 + "\n")
+        path.unlink()
+        os.mkfifo(path, 0o600)
+        with self.assertRaises(OSError):
+            load_serve_token("demo")  # never blocks on a FIFO
+        with self.assertRaises(OSError):
+            save_serve_token("demo", rotate=True)
+        path.unlink()
+        path.write_text(token + "\n")
+        for mode in (0o644, 0o640, 0o400):
+            path.chmod(mode)
+            with self.assertRaises(PermissionError, msg=oct(mode)):
+                load_serve_token("demo")
+            with self.assertRaises(PermissionError, msg=oct(mode)):
+                save_serve_token("demo", rotate=True)
+        path.chmod(0o600)
+        os.link(path, self.home / "second-link")
+        with self.assertRaises(PermissionError):
+            load_serve_token("demo")
+        (self.home / "second-link").unlink()
+        self.assertEqual(load_serve_token("demo"), token)
+        self.root.chmod(0o755)
+        with self.assertRaises(PermissionError):
+            load_serve_token("demo")
+        self.root.chmod(0o700)
+        self.root.rename(self.home / "real-serve")
+        self.root.symlink_to(self.home / "real-serve")
+        for call in (load_serve_token, save_serve_token):
+            with self.assertRaises(PermissionError):
+                call("demo")
+
+    def test_concurrent_creation_yields_one_token(self):
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(lambda _: save_serve_token("demo")[1], range(8)))
+        self.assertEqual(sorted(results), ["created"] + ["kept"] * 7)
+        self.assertEqual([p.name for p in self.root.iterdir()], ["demo.token"])
+        token = load_serve_token("demo")
+        with patch("os.replace", side_effect=OSError("interrupted")), self.assertRaises(OSError):
+            save_serve_token("demo", rotate=True)
+        self.assertEqual(load_serve_token("demo"), token)
+        self.assertEqual([p.name for p in self.root.iterdir()], ["demo.token"])
 
 
 if __name__ == "__main__":

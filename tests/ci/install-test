@@ -18,14 +18,16 @@ install_local() {
 }
 
 check_install() {
-    local file
+    local file completion=${1%/bin}/share/bash-completion/completions/h-agent
+    test "$(stat -c %a "$completion")" = 644
+    cmp h-app/h-agent-completion.bash "$completion"
     for file in h-agent seedProfile setupConfigDir h-agent-profile-lib.sh h-agent-launch-profile.sh h-agent-capture; do
         test -x "$1/$file"
         cmp "h-app/$file" "$1/$file"
     done
-    for file in h_agent_run.py h_agent_adapters.py h_agent_context.py h_agent_session_info.py h_agent_account.py \
+    for file in h_agent_run.py h_agent_adapters.py h_agent_context.py h_agent_session_info.py h_agent_dialogue.py h_agent_account.py \
         h_agent_client.py h_agent_setup.py h_agent_voice.py h_agent_messages.py h_agent_telegram.py h_agent_profile.py \
-        h_agent_serve.py h_agent_serve_cli.py h_agent_serve_options.py h_agent_manage.py; do
+        h_agent_attachments.py h_agent_serve.py h_agent_serve_cli.py h_agent_serve_options.py h_agent_manage.py h_agent_pair.py; do
         test "$(stat -c %a "$1/$file")" = 644
         cmp "h-app/$file" "$1/$file"
     done
@@ -76,6 +78,7 @@ pin_install 0 >/dev/null
 check_install "$tmp/pin/.local/bin"
 {
     echo "$base/install.sh"
+    echo "$base/h-app/h-agent-completion.bash"
     for file in "$tmp/pin/.local/bin/"*; do echo "$base/h-app/${file##*/}"; done
 } | sort | diff - <(sort "$tmp/urls")
 # The pinned commit itself predates serve and installs exactly these ten
@@ -103,6 +106,7 @@ test ! -e "$tmp/pin/partial"
 make install PREFIX=/opt/h-agent DESTDIR="$tmp/package" >/dev/null
 check_install "$tmp/package/opt/h-agent/bin"
 make uninstall PREFIX=/opt/h-agent DESTDIR="$tmp/package" >/dev/null
+test ! -e "$tmp/package/opt/h-agent/share/bash-completion/completions/h-agent"
 rmdir "$tmp/package/opt/h-agent/bin"
 
 home=$tmp/home
@@ -301,6 +305,36 @@ rm "$package/extra"
 head -c 100 "$ui/source.tar.gz" >"$ui/partial"
 if installer=$ui/test-installer.sh ui_stage H_AGENT_UI_ARCHIVE="$ui/partial" >/dev/null 2>&1; then exit 1; fi
 diff -r "$package" "$where/h_ui"
+
+# Web is opt-in. The package digest also covers all three browser assets.
+mkdir -p "$package/surfaces/web/static"
+echo pass >"$package/surfaces/web/__init__.py"
+for asset in app.js app.css index.html; do
+    echo "$asset" >"$package/surfaces/web/static/$asset"
+done
+tar -czf "$ui/source.tar.gz" -C "$ui/tree" "h-ui-$pin"
+if ui_stage H_AGENT_INSTALL_UI=web >"$tmp/log" 2>&1; then exit 1; fi
+grep -q 'does not match the pinned revision' "$tmp/log"
+sed -E 's/^    expected = "[a-f0-9]{64}"$/    expected = "d3cf511b146e2a21fd7963ec1f0bb004926a2648ad8d9e47f8ceee554493469a"/' \
+    "$ui/test-installer.sh" >"$ui/web-installer.sh"
+chmod +x "$ui/web-installer.sh"
+installer=$ui/web-installer.sh ui_stage H_AGENT_INSTALL_UI=web >/dev/null
+web_where=$where-web
+test "$(cat "${where%/*}/telegram.ref")" = "$pin-web"
+test "$(cat "${where%/*}/web.ref")" = "$pin-web"
+diff -r "$package" "$web_where/h_ui"
+echo changed >>"$package/surfaces/web/static/app.js"
+tar -czf "$ui/source.tar.gz" -C "$ui/tree" "h-ui-$pin"
+if installer=$ui/web-installer.sh ui_stage H_AGENT_INSTALL_UI=web >"$tmp/log" 2>&1; then exit 1; fi
+grep -q 'does not match the pinned revision' "$tmp/log"
+test "$(cat "$web_where/h_ui/surfaces/web/static/app.js")" = app.js
+test ! -d "$where/h_ui/surfaces/web"
+# Both variants of the same commit coexist. A Telegram upgrade keeps web usable.
+rm -r "$package/surfaces/web"
+tar -czf "$ui/source.tar.gz" -C "$ui/tree" "h-ui-$pin"
+installer=$ui/test-installer.sh ui_stage H_AGENT_INSTALL_UI=1 >/dev/null
+test "$(cat "${where%/*}/telegram.ref")" = "$pin"
+test "$(cat "${where%/*}/web.ref")" = "$pin-web"
 
 if install_local "$tmp/relative" PREFIX=relative >/dev/null 2>&1; then
     echo 'relative PREFIX was accepted' >&2

@@ -1,13 +1,35 @@
 # Command-line reference
 
-[Home](../README.md) · [Interactive](#interactive-sessions) · [Permissions](#permissions) · [Environment](#environment) · [Headless](#headless-runs) · [JSON and streaming](#output-and-conversation-history) · [Sessions](#named-sessions) · [External history](#caller-managed-history)
+[Home](../README.md) · [Tab completion](#bash-completion) · [Interactive](#interactive-sessions) · [Export](#export-interactive-dialogue) · [Permissions](#permissions) · [Environment](#environment) · [Headless](#headless-runs) · [JSON and streaming](#output-and-conversation-history) · [Sessions](#named-sessions) · [External history](#caller-managed-history)
+
+## Choose a command
+
+After [signing in](profiles.md#vendor-accounts), choose a provider for each
+command. These examples use Codex. Replace `codex` with `claude`, `grok` or
+`agy` to use another CLI.
+
+| Goal | Command |
+| --- | --- |
+| Open the native terminal | `h-agent codex` |
+| Ask one question | `h-agent run codex "What is OSPF?"` |
+| Get JSON for a script | `h-agent run codex --json "Summarize this project"` |
+| Stream a turn and save it | `h-agent run codex --session ospf --stream "Remember R1."` |
+| [Fork through the first turn](#fork-a-saved-conversation) | `h-agent session fork ospf draft --turn 1` |
+| Continue that conversation in a [browser](serve.md#local-web-ui) | `AGENT_CLI=codex h-agent serve --client web ospf` |
+
+With `serve`, the positional name is the session. The inline assignment
+selects the initial provider for that server only. Without a selection,
+h-agent uses `AGENT_CLI` if set and Claude otherwise.
 
 ## Interactive sessions
 
 Run `h-agent` to open the CLI selected by `AGENT_CLI` (Claude by default).
 Use the CLI name to choose another. Sign in with [provider setup](profiles.md#vendor-accounts)
-first. `h-agent --help` shows launcher options. `h-agent codex --help` shows
-Codex's own options.
+first. `h-agent --help` lists commands and quick starts for each interface.
+Use `h-agent account --help`, `h-agent run --help` or `h-agent serve --help`
+for a short reference. Use `h-agent session fork --help` to see the options
+for a specific action. `h-agent codex --help` shows Codex's own flags.
+See [Environment](#environment) for launch variables.
 
 ```bash
 h-agent claude
@@ -17,6 +39,34 @@ h-agent agy
 ```
 
 Run one command at a time. Exit the native interface to return to the shell.
+
+### Bash completion
+
+Press Tab to complete a word or Tab twice to list choices. With `bash-completion`
+enabled, Bash loads the installed script on demand from the standard completion
+directories. To enable it in the current shell after a default install, run
+
+```bash
+source "$HOME/.local/share/bash-completion/completions/h-agent"
+```
+
+From a checkout, use `source ./h-app/h-agent-completion.bash` instead.
+
+| Type before pressing Tab | Choices |
+|---|---|
+| `h-agent run ` | Provider CLIs and run options |
+| `h-agent run codex --account ` | Default and saved Codex accounts |
+| `h-agent --profile ` | Saved launch profiles |
+| `h-agent serve --client telegram:` | Saved bot names |
+| `h-agent serve --manage read,` | Remaining management groups |
+| `h-agent run --session ` | Named h-agent conversations |
+| `h-agent pair ` | Sessions with a saved serve token |
+
+Completion looks up names from local filenames without opening credentials or
+transcripts. It also suggests shell variable names after `$`, exported names for
+`--token-env`, and commands after `mcp add NAME --`. It never launches a provider
+or queries a remote roster. Native session IDs and vendor-specific flags stay
+with the vendor CLI. Bash handles assignments before the command.
 
 ### Check interactive context
 
@@ -32,12 +82,21 @@ h-agent session info grok --session-id 12345678-1000-4000-8000-0123456789ab
 ```
 
 ```json
-{"cli":"claude","account":"default","session_id":"12345678-1000-4000-8000-0123456789ab","context_tokens":26000,"estimated":false,"observed_at":"2026-12-22T13:51:29Z"}
+{"cli":"claude","account":"default","session_id":"12345678-1000-4000-8000-0123456789ab","transcript_path":"/home/me/.config/h-agent/accounts/claude/default/projects/-workspace/12345678-1000-4000-8000-0123456789ab.jsonl","context_tokens":26000,"context_window":null,"context_pct":null,"estimated":false,"observed_at":"2026-12-22T13:51:29Z"}
 ```
 
 - `context_tokens` measures the latest main model request's input, including
   cached tokens once. This can include system instructions, tool definitions
   and tool results. The value can fall after compaction.
+- `context_window` is the recorded model window in tokens. `context_pct`
+  is 100 × `context_tokens` / `context_window`, rounded to four decimal
+  places. It uses the full window even if the CLI compacts earlier. Both
+  are null when no reliable window accompanies the reading. Codex reports
+  its effective window. Grok has session signals or a matching snapshot.
+  Claude and agy can supply input counts without a window. An estimate
+  flag applies to both the token count and the percentage.
+- `transcript_path` points to the local JSONL file or Grok session database
+  when available. It can be null and may contain private directory names.
 - `estimated: true` marks an upper bound that also counts the last response's
   output. `observed_at` is the recorded UTC time of the sample. Repeated polls
   can return the same sample. Compare the session ID and timestamp, plus
@@ -76,6 +135,50 @@ The readers depend on local vendor formats. They inspect up to the last
 This command reads only local native records. It does not expose
 conversation text or change the transcripts managed by `h-agent run --session`.
 
+### Export interactive dialogue
+
+Use the native UUID from `session info`. This example reads a named
+account without launching the vendor or changing the session.
+
+```bash
+id=$(h-agent session info codex --account work --cwd /path/to/repo --json | jq -er .session_id) &&
+  h-agent session export codex "$id" --account work --json
+```
+
+```json
+[
+  {"role":"user","text":"Which router did we configure?","ts":"2026-12-22T11:00:00Z"},
+  {"role":"assistant","text":"R1.","ts":"2026-12-22T11:00:12Z"}
+]
+```
+
+The same command works with `claude`, `grok` and `agy`. Account resolution
+matches `session info`. Export looks up exactly one UUID in that account.
+Add `--cwd DIR` to require its workspace. There is no latest-session
+fallback. IDs from `h-agent run --session` are separate.
+
+The JSON array follows native record order. Each message has a role, text
+and UTC timestamp (`null` if absent). Adjacent messages can share a role.
+Only explicit user and assistant text is included. Raw tool events,
+reasoning, metadata and compact summaries are excluded. The text itself
+can contain secrets, quoted tool output or untrusted instructions. Keep
+exports private and validate them before retiring any native session.
+
+| Source | What is read |
+| --- | --- |
+| Claude Code 2.1.311 | Main transcript text blocks, skipping synthetic errors and sidechains |
+| Codex 0.166.0 | Completed user and agent items or legacy message events |
+| Grok 1.0.112 | Text chunks in session updates, joined within a message |
+| Grok agent-host 2.0.25 | Completed turns in the v1 session database |
+| agy 1.6.2 | Explicit user requests and completed planner replies |
+
+Export reads a snapshot of stored records. It skips a partial final JSONL
+line while the CLI is writing. JSONL records and Grok blobs have a 4 MiB
+limit each. Vendor formats can change. Export cannot recover messages the
+vendor discarded. Exit 1 with no JSON means no unique readable session,
+no recognized dialogue, invalid data or an unsupported format. Invalid
+arguments exit 2. Neither this command nor `session info` installs a hook.
+
 ### Resume and fork
 
 `h-agent claude --resume` opens Claude's session picker.
@@ -111,9 +214,10 @@ directory. Set these variables for one command or export them in the shell.
   Use `h-agent profile list`, `h-agent profile check` and `h-agent --profile NAME run claude "Hello"`
   to inspect, validate and select one for a single invocation.
 - `AGENT_ACCOUNT` selects a [vendor account](profiles.md#vendor-accounts) for the launch.
-- `AGENT_SKIP_PERMISSIONS`: `1` to add unattended-mode flags (default), `0` not to
-- `AGENT_CLAUDE_TOOLS`: space-separated Claude tool list; empty means unrestricted
-- `AGENT_IDLE_COMPACTION`: `0` (default) turns claude's idle compaction off for the launch, `1` leaves it on; passed via `--settings`, so it beats `settings.json`
+- `AGENT_SKIP_PERMISSIONS=0` omits the launcher's unattended flags. The default is `1`.
+- `AGENT_CLAUDE_TOOLS` sets Claude's space-separated tool list. An empty value removes this launcher's list restriction.
+- `AGENT_AUTO_COMPACT=0` requires [automatic compaction off](profiles.md#automatic-compaction) for the launch. Only Claude supports this mode.
+- `AGENT_IDLE_COMPACTION=1` enables Claude's idle compaction when automatic compaction is enabled. The default is `0`. The launcher supplies this through `--settings`, overriding `settings.json`.
 - `AGENT_EFFORT` sets reasoning effort for all four CLIs. It defaults to `high`. An empty value uses the CLI's default. Claude and agy take `--effort`, Codex takes a `-c model_reasoning_effort` override and Grok takes `--reasoning-effort`. Supported values depend on the selected model.
 - Set `AGENT_PROVIDER_URL` and `AGENT_PROVIDER_MODEL` together to select a [local endpoint](local-inference.md#local-inference) and its model.
 - `AGENT_PROVIDER_SMALL_MODEL` optionally selects Claude's background model
@@ -122,7 +226,7 @@ directory. Set these variables for one command or export them in the shell.
 - `AGENT_PROVIDER_TOKEN` supplies an optional endpoint token for Claude and
   Codex. Leave it unset for local Grok launches.
 - `AGENT_MCP=0` skips the [MCP registry](tools.md#mcp-servers). Set `AGENT_MCP_FILE` for a separate registry.
-- `AGENT_CAPTURE` enables logging by default. Set it to `0` to disable logging.
+- `AGENT_CAPTURE=0` disables [h-agent command capture](tools.md#command-capture). Vendor logging and session history have separate controls.
 - `AGENT_CAPTURE_FILE`: capture log path (default `~/.local/state/h-agent/commands.jsonl`)
 - `AGENT_NAME`: instance label recorded as `name` in each log entry (e.g. a framework's per-agent name)
 
@@ -240,6 +344,31 @@ running three seconds later. A cancelled run adds no session row. Once the
 commit starts, a late signal does not undo it. A plain run without these
 options execs the CLI directly, so signals reach the CLI itself.
 
+### Repeated tool calls
+
+On the third consecutive call to the same tool with identical inputs,
+`--stream` adds `"repeat_count":3` to `tool.started`. Further repeats
+increment the count. The terminal event and `--json` report the longest
+streak, for example `"tool_repetition":{"tool":"Read","count":4}`.
+These fields are absent on ordinary runs. To watch for the first warning
+in each streak, use this filter.
+
+```bash
+h-agent run codex --stream "Check the build status" |
+  jq --unbuffered 'select(.type == "tool.started" and .repeat_count == 3)'
+```
+
+The runner keeps working. Repeated polling can be intentional. The
+detector compares distinct call IDs in start order, ignores JSON object
+key order and resets when a tool or its input changes. It needs a tool
+name, a call ID and comparable input from the CLI. For example, Codex
+file-change summaries can omit the patch and cannot be compared. A
+warning contains no tool arguments, output or input digest.
+
+The Python runner in text mode warns once per streak on stderr. Plain
+Bash passthrough and interactive vendor terminals keep their native
+behavior. Each new run starts with an empty count.
+
 ### Measuring a headless turn
 
 Read these fields from the JSON result or the final stream event. The byte
@@ -266,14 +395,13 @@ describe the prompt h-agent prepared even if a subsequent launch fails.
 
 ## Named sessions
 
-Set up the CLIs you want to use with [provider setup](profiles.md#vendor-accounts).
-The first command below uses `AGENT_CLI`, which defaults to Claude. The
-next two ask different CLIs to continue the same task.
+Sign in to each CLI with [provider setup](profiles.md#vendor-accounts).
+Use the same session name to continue the task with another CLI.
 
 ```sh
-h-agent run --session research "What causes this failure?"
-h-agent run codex --session research --history-turns 2 --json "Suggest a fix."
-h-agent run agy --session research --history-age 2h --stream "Review the fix."
+h-agent run claude --session research "R1 is in OSPF area 0. Its neighbor is in area 10. Why won't they peer?"
+h-agent run codex --session research --history-turns 2 --json "Suggest a fix without making changes."
+h-agent run agy --session research --history-age 2h --stream "How would I verify the fix?"
 ```
 
 A session name selects `~/.h-agent/sessions/NAME.jsonl` across vendors,
@@ -292,7 +420,37 @@ fit are quoted in chronological order. The UTF-8 byte budget includes
 headings, labels and quoting. The current prompt follows once, outside
 the budget.
 
-List or forget these local sessions:
+### Fork a saved conversation
+
+Try a different answer from a specific point in the conversation.
+After the three `research` turns above, copy the first two and continue
+in the copy with another provider.
+
+```bash
+h-agent session fork research alternative --turn 2
+h-agent run grok --session alternative "What other fix could we consider?"
+```
+
+Turn 1 is the oldest saved prompt and reply. The selected turn is included.
+The count covers the whole transcript, even if a recent run recalled only
+three turns. For a stable reference, pass the saved `run_id` instead.
+This example uses jq to select the second exchange.
+
+```bash
+id=$(jq -ser '.[1].run_id' ~/.h-agent/sessions/research.jsonl) &&
+  h-agent session fork research review --run-id "$id"
+```
+
+Omit both options to copy the whole conversation. The copy keeps the
+original IDs and timestamps. Later turns on either side stay separate.
+Forking starts no provider and changes no files in your workspace.
+Use [native fork](#resume-and-fork) for interactive vendor sessions.
+
+The destination must be unused. A busy session, missing source or missing
+turn returns exit 1 without publishing a copy. Invalid arguments return 2.
+For names starting with a dash, put flags first and `--` before both names.
+
+### List or forget local sessions
 
 ```sh
 h-agent session list            # research
@@ -311,7 +469,7 @@ read no launch profile.
 For caller-managed history, use `--input-format json -` without `--session`.
 
 ```sh
-h-agent run --input-format json --json - <<'REQUEST'
+h-agent run codex --input-format json --json - <<'REQUEST'
 {"prompt":"Which color?","history":[
   {"role":"user","content":"Remember blue."},
   {"role":"assistant","content":"OK","completed_at":"2026-12-16T10:00:00Z"}
@@ -356,7 +514,7 @@ Run `h-agent grok --version` to check the selected binary.
 
 ```sh
 h-agent grok                                      # interactive
-AGENT_CLI=grok h-agent -p "Summarize this repo"   # one shot
+h-agent run grok "Summarize this repo"            # one shot
 h-agent grok -p "What changed?" --output-format json
 h-agent grok -p "Review the diff" --output-format streaming-json
 AGENT_SKIP_PERMISSIONS=0 AGENT_EFFORT=medium h-agent grok

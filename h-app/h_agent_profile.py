@@ -33,6 +33,10 @@ def profile_names(env):
         return []
 
 
+def _count(value):
+    return type(value) in (int, float) and 0 < value <= 999999999 and value == int(value)
+
+
 def _valid_overrides(cli, options, local):
     if cli not in EFFORTS or not isinstance(options, dict):
         return False
@@ -42,6 +46,9 @@ def _valid_overrides(cli, options, local):
                 return False
         elif key == "effort":
             if value != "" and value not in EFFORTS[cli]:
+                return False
+        elif key == "auto_compact" and cli == "claude":
+            if value is not False and not _count(value):
                 return False
         elif key == "tools" and cli in ("claude", "grok"):
             if not isinstance(value, list) or not value or not all(
@@ -73,7 +80,7 @@ def _valid_profile(data):
             ok = isinstance(value, str) and not re.search(r"[\x00-\x1f\x7f\ud800-\udfff]", value)
             ok = ok and (key != "provider_url" or bool(value))
         elif key in ("auto_compact", "context_window"):
-            ok = (type(value) in (int, float) and 0 < value <= 999999999 and value == int(value))
+            ok = _count(value) or (key == "auto_compact" and value is False)
         elif key == "providers":
             ok = isinstance(value, dict) and all(
                 _valid_overrides(cli, options, "provider_url" in data) for cli, options in value.items())
@@ -137,7 +144,15 @@ def check_profiles(env, name=None):
 
 
 def main(args):
-    usage = "usage: h-agent profile list [--json] | check [NAME] [--json]"
+    usage = """usage: h-agent profile COMMAND
+
+  list [--json]           Show saved launch profiles
+  check [NAME] [--json]   Validate one profile or all profiles
+
+Examples
+  h-agent profile check
+  h-agent --profile local run codex "Hello"
+"""
     if len(args) == 3 and args[0] == "--resolve":
         # Only known, validated keys and single-line values reach the shell.
         for key, value in preferences(read_profile(args[1], os.environ), args[2]).items():
@@ -146,8 +161,9 @@ def main(args):
             print(key + "=" + (value if isinstance(value, str) else str(int(value))))
         return 0
     args = args[1:]
-    if args in (["--help"], ["-h"]):
-        print(usage)
+    if args in (["--help"], ["-h"]) or (
+            len(args) == 2 and args[0] in ("list", "check") and args[1] in ("-h", "--help")):
+        print(usage, end="")
         return 0
     as_json = args[-1:] == ["--json"]
     if as_json:
@@ -170,7 +186,7 @@ def main(args):
             for row in rows:
                 print(row["name"], "OK" if row["valid"] else "INVALID")
         return 0 if all(row["valid"] for row in rows) else 2
-    print(usage, file=sys.stderr)
+    print(usage, end="", file=sys.stderr)
     return 2
 
 

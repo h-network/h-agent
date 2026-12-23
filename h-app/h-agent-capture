@@ -85,6 +85,11 @@ $out{event} = $event if defined $event;
 my $sid = defined $d->{session_id} ? $d->{session_id} : $d->{conversationId};
 $out{session_id} = $sid if defined $sid && !ref $sid;
 
+# Optional path metadata only. Never open a path supplied by a hook.
+my $path = $d->{transcript_path};
+$out{transcript_path} = $path if defined $path && !ref $path
+    && length($path) <= 4096 && $path =~ m{\A/[^\x00-\x1f\x7f]+\.jsonl\z};
+
 # Tool name: claude/codex "tool_name", agy "toolCall.name".
 my $tc = $d->{toolCall};
 my $tool = $d->{tool_name};
