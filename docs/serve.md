@@ -923,7 +923,8 @@ The job uses `provider:"h-agent"` and `action:"host"`. A
 hex request ID and `expires_in` seconds. Success reports
 `{"request_id":"0123456789abcdef","handed_off":true}` inside the terminal
 `result`. This confirms handoff only. The API cannot report the vendor
-exit code or whether login succeeded. Cancellation racing handoff can
+exit code or whether login succeeded. Cancelling a pending request removes
+its local request and lock files. If handoff wins the race, cancellation can
 include a `detail` warning. Denial and expiry produce failed jobs.
 
 ## Errors and recovery
