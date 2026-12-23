@@ -440,6 +440,7 @@ download_verified "$setupconfigdir_url" "$tmpdir/setupConfigDir"
 download_verified "$profilelib_url" "$tmpdir/h-agent-profile-lib.sh"
 download_verified "$launchprofile_url" "$tmpdir/h-agent-launch-profile.sh"
 download_verified "$capture_url" "$tmpdir/h-agent-capture"
+download_verified "$base_download_url/h-agent-completion.bash" "$tmpdir/h-agent-completion.bash"
 
 for module in "${python_modules[@]}"; do
     download_verified "$base_download_url/$module" "$tmpdir/$module" \
@@ -487,6 +488,9 @@ install -m 0755 "$tmpdir/setupConfigDir" "$bindir/setupConfigDir"
 install -m 0755 "$tmpdir/h-agent-profile-lib.sh" "$bindir/h-agent-profile-lib.sh"
 install -m 0755 "$tmpdir/h-agent-launch-profile.sh" "$bindir/h-agent-launch-profile.sh"
 install -m 0755 "$tmpdir/h-agent-capture" "$bindir/h-agent-capture"
+completiondir=${destdir}${prefix%/}/share/bash-completion/completions
+install -d "$completiondir"
+install -m 0644 "$tmpdir/h-agent-completion.bash" "$completiondir/h-agent"
 
 echo "installed h-agent to $bindir/h-agent"
 if [ -z "$destdir" ]; then

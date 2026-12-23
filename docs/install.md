@@ -15,6 +15,9 @@ export PATH="$HOME/.local/bin:$PATH"
 h-agent --help
 ```
 
+See [Bash completion](cli.md#bash-completion) for Tab setup and examples.
+Both installers put the script at `$PREFIX/share/bash-completion/completions/h-agent`.
+
 The URL selects the installer. `H_AGENT_VERSION` selects the files it downloads.
 For the older release, use the [instructions on main](https://github.com/h-network/h-agent/blob/main/README.md#install).
 To keep your own CLIs and require Telegram support, use
