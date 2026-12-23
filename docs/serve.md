@@ -93,20 +93,24 @@ H_AGENT_INSTALL_URL="file://$PWD/h-app/h-agent" H_AGENT_INSTALL_CLIS=0 \
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-The installer verifies the Python files from
-[h-ui at 3761eaa](https://github.com/h-network/h-ui/tree/3761eaac6b4bff3ec52c41fb58a79c1b558d1a6a)
-and places them under `$PREFIX/lib/h-agent/h-ui/<revision>/`. The default
-prefix is `~/.local`. The optional download warns on failure. Set
-`H_AGENT_INSTALL_UI=1` to require success or `0` to skip it. File-based
-installs, staging with `DESTDIR` and `H_AGENT_INSTALL_CLIS=0` skip the
-download by default. For offline use, set `H_AGENT_UI_ARCHIVE` to a local
-`.tar.gz` source archive of the pinned h-ui commit. Supplying an archive
-requires a verified install unless explicitly disabled.
+Online installs of `main` and `develop` follow the matching h-ui branch over
+HTTPS. The installer stores the resolved package under
+`$PREFIX/lib/h-agent/h-ui/<revision>/` and records the local selection in
+`telegram.ref`. The default prefix is `~/.local`. Restart the client after
+an upgrade. Set `H_AGENT_INSTALL_UI=1` to require success or `0` to skip it.
+File-based installs, staging with `DESTDIR` and `H_AGENT_INSTALL_CLIS=0`
+skip the optional download by default.
+
+For an offline install, set `H_AGENT_UI_ARCHIVE` to a local `.tar.gz` of
+[h-ui at 906dc07](https://github.com/h-network/h-ui/tree/906dc071602d8767b3dfb798e25efff7d946f42f).
+This installer checks the package contents against its fixed SHA-256 digest
+for local archives and h-agent refs other than `main` or `develop`. An explicit
+archive must pass verification unless UI installation is disabled.
 
 `make install` installs h-agent only. At launch, a trusted absolute checkout
 in `H_AGENT_UI_PATH` takes precedence over the bundled version. Without either,
 the isolated Python interpreter uses its installed packages. The launcher
-runs [`h_ui.surfaces.telegram`](https://github.com/h-network/h-ui/blob/3761eaac6b4bff3ec52c41fb58a79c1b558d1a6a/docs/TELEGRAM.md).
+runs [`h_ui.surfaces.telegram`](https://github.com/h-network/h-ui/blob/906dc071602d8767b3dfb798e25efff7d946f42f/docs/TELEGRAM.md).
 Existing bot pairings and h-agent session history continue to work after upgrading.
 
 ### Pair and launch

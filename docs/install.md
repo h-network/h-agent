@@ -15,7 +15,12 @@ export PATH="$HOME/.local/bin:$PATH"
 h-agent --help
 ```
 
-The URL selects the installer. `H_AGENT_VERSION` selects the files it downloads.
+The URL selects the installer. `H_AGENT_VERSION` selects the files it downloads
+and defaults to `main` in this script. When installing h-ui, `main` follows
+h-ui `main` and `develop` follows h-ui `develop`. Each install records the
+resolved commit. Launching a client uses that local copy without checking
+GitHub. Rerun the same installer to pick up later changes.
+Other refs and offline archives use the installer’s fixed h-ui package checksum.
 To try unreleased changes, follow the [instructions on develop](https://github.com/h-network/h-agent/blob/develop/README.md#install).
 To keep your own CLIs and require Telegram support, use
 `H_AGENT_INSTALL_CLIS=0 H_AGENT_INSTALL_UI=1 H_AGENT_VERSION=main bash -c "$installer"`
@@ -112,7 +117,7 @@ With that option or `make install`, the first private default launch creates
 the directory if needed and leaves initial configuration to the CLI.
 
 A normal online `install.sh` run also tries to install
-the pinned h-ui package for Telegram. Set `H_AGENT_INSTALL_UI=1` to require
+the matching h-ui package for Telegram. Set `H_AGENT_INSTALL_UI=1` to require
 it or `H_AGENT_INSTALL_UI=0` to skip it. The default skips h-ui with
 `H_AGENT_INSTALL_CLIS=0`, a `file:` launcher source or `DESTDIR`. For an
 offline h-ui archive, see [Telegram setup](serve.md#telegram-setup).
