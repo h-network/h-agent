@@ -267,34 +267,24 @@ def host(job, data):
     request_id = secrets.token_hex(8)
     expires = time.time() + CONSENT_SECONDS
     base = folder / request_id
-    lock = os.open(f"{base}.lock", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    fcntl.flock(lock, fcntl.LOCK_EX)
     pending = Path(f"{base}.pending")
+    lock = os.open(f"{base}.lock", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
         fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w") as handle:
             json.dump({"id": request_id, "request": sealed, "expires": expires}, handle)
         job.emit("action.progress", state="pending_consent", request_id=request_id,
                  expires_in=CONSENT_SECONDS, summary=summary(sealed))
         try:
-            while True:
-                for state in ("claimed", "denied"):
-                    if Path(f"{base}.{state}").exists():
-                        break
-                else:
-                    state = None
-                if state == "claimed":
-                    # Handed to the operator's terminal; whether it then ran
-                    # or succeeded is not known here.
-                    return job.done({"request_id": request_id, "handed_off": True})
-                if state == "denied":
-                    return job.fail("consent_denied", "The local operator declined.")
-                if time.time() >= expires:
-                    # Withdraw first, so a late consent finds nothing to claim.
-                    if _withdraw(pending, base):
-                        return job.fail("consent_expired", "No local decision within the time limit.")
-                    continue
-                time.sleep(POLL)
+            # Keep polling in a separate frame. On CPython 3.14 a signal at
+            # a loop back edge can bypass the same frame's finally block.
+            state = _wait_for_decision(pending, base, expires)
+            if state == "claimed":
+                return job.done({"request_id": request_id, "handed_off": True})
+            if state == "denied":
+                return job.fail("consent_denied", "The local operator declined.")
+            return job.fail("consent_expired", "No local decision within the time limit.")
         except Cancel:
             if _withdraw(pending, base) or not Path(f"{base}.claimed").exists():
                 raise
@@ -310,6 +300,19 @@ def host(job, data):
                 pass
         os.unlink(f"{base}.lock")
         os.close(lock)
+
+
+def _wait_for_decision(pending, base, expires):
+    while True:
+        for state in ("claimed", "denied"):
+            if Path(f"{base}.{state}").exists():
+                return state
+        if time.time() >= expires:
+            # Withdraw first, so a late consent finds nothing to claim.
+            if _withdraw(pending, base):
+                return "expired"
+            continue
+        time.sleep(POLL)
 
 
 def _withdraw(pending, base):
