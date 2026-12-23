@@ -1,12 +1,12 @@
 # Run h-agent over REST and server-sent events
 
 One `h-agent serve` process runs in one working directory. It can switch
-CLIs between turns and keep several conversations. **One bearer grants
+CLIs between turns and keep several conversations. **The primary bearer grants
 access to the entire served agent.** It can submit prompts, read and delete
 conversations and use any enabled management operations. Use a separate
 OS account and workspace for each trust boundary.
 
-[First turn](#first-turn) · [API feature index](#cli-coverage) · [Events](#read-the-stream) ·
+[First turn](#first-turn) · [Networking](#listening-address-and-port) · [API feature index](#cli-coverage) · [Events](#read-the-stream) ·
 [History](#control-history) · [Management](#management) ·
 [Recovery](#errors-and-recovery) · [OpenAPI 3.1](../api/v1/openapi.yaml)
 
@@ -26,8 +26,9 @@ In the first terminal, change into the intended workspace and start the service.
 AGENT_SKIP_PERMISSIONS=0 AGENT_CAPTURE=0 h-agent serve --port 8765 research
 ```
 
-Omit `--port` or pass 0 for an ephemeral port. Read the address and temporary
-token file path from stderr. In a second terminal in the same network
+On a fresh setup, read the address and temporary token file path from stderr. If port 8765
+is busy, omit `--port 8765` and use the printed port below.
+In a second terminal in the same network
 namespace, use Bash, curl and jq. Enter the file path at the prompt.
 These examples use the generated token. Keep shell tracing off.
 
@@ -52,7 +53,7 @@ agent_api "/runs/$id" | jq .result
 
 `GET /healthz` returns `{"ok":true}` without authentication. It says
 nothing about provider availability. Other paths below start at `/api/v1`.
-Send exactly one `Authorization: Bearer TOKEN` header. The function reads
+Except for [device pairing](pairing.md), send exactly one `Authorization: Bearer TOKEN` header. The function reads
 it through stdin and disables curl's config and proxies. Use `--data-binary
 @request.json` for a larger body. Stdin is already in use for the header.
 For an error body, replace `-fsS` with `-sS -i` and check the status before
@@ -65,15 +66,130 @@ in a URL, command argument, prompt, screenshot or debug trace. Stop with
 Ctrl-C or SIGTERM. A running job receives cancellation. Restarting clears
 the job cache. Committed conversations persist.
 
-### Containers and h-ui
+## Listening address and port
 
-The listener is IPv4 loopback only. In a container, run the client in the
-same container or shared network namespace, for example with
-`docker exec -it CONTAINER bash`. A second container's own `127.0.0.1`
-normally points elsewhere. Share only the credentials the client needs.
-Do not publish a port. There is no built-in TLS, browser CORS support or
-per-chat authorization. Loopback restricts incoming connections. Vendors,
-probes, MCP servers and chat clients may still make outbound requests.
+The default address is `127.0.0.1`. Each launch tries ports **8765 through
+8799** in order and keeps the first successful bind. Start two agents on
+an idle host and they use 8765 and 8766. Stop the first and the next
+launch can reuse 8765. Session names do not reserve ports.
+
+| Command | What it does |
+| --- | --- |
+| `h-agent serve ospf` | Select the first free port on loopback. |
+| `h-agent serve --port 9001 ospf` | Require port 9001. A conflict stops startup. |
+| `h-agent serve --port 0 ospf` | Let the OS assign an ephemeral port. |
+
+Omitting `--port` skips only busy ports. An unavailable address, permission
+error or exhausted range stops startup. The launcher prints the actual
+address and port on stderr. Existing scripts that need the former ephemeral
+default can pass `--port 0`.
+
+### HTTPS and persistent credentials
+
+Every address outside IPv4 loopback requires **both** a certificate and
+a persistent bearer. Startup fails before binding if either is missing.
+For a host, replace the example address with the interface to serve on.
+Use a certificate covering the host name or IP your clients will use.
+
+```sh
+h-agent setup serve ospf
+h-agent serve --bind 192.168.1.10 --port 8765 \
+  --tls-cert /run/secrets/fullchain.pem --tls-key /run/secrets/privkey.pem ospf
+```
+
+- Setup creates `${XDG_CONFIG_HOME:-~/.config}/h-agent/serve/ospf.token`
+  once and prints only its path. Keep the directory mode 0700 and file
+  mode 0600. Repeating setup keeps the token. Use
+  `h-agent setup serve ospf --rotate`, update clients securely and restart
+  the service. Until restart, the old token still works.
+- A nonempty `H_AGENT_SERVE_TOKEN` overrides the file, including after
+  rotation. Without either source the standalone loopback API generates a
+  temporary bearer. An unsafe or malformed saved file stops startup.
+- Supply a PEM certificate chain (leaf first) and matching unencrypted
+  PEM key. Keep the key private. TLS 1.2 or newer is required. Restart
+  after renewing. The printed SHA-256 fingerprint covers the leaf
+  certificate in DER form. Verify it out of band when pairing a pinned client.
+- Use `https://` for REST and SSE. For a private CA, set
+  `base=https://agent.example:8765` in the first-turn example, use the saved
+  token file on the client and add `--cacert /path/to/ca.pem` to both curl
+  commands. Never disable certificate verification.
+- `--bind 0.0.0.0` listens on all IPv4 interfaces. Connect to a reachable
+  address. Restrict ingress to trusted clients. Health checks are public.
+  The primary bearer includes enabled management operations. The service
+  has no browser CORS support or general request rate limit.
+
+### Pair a native device
+
+Run `h-agent pair ospf --url https://agent.example:8765` in a second
+terminal while HTTPS is running. Scan the QR or enter the certificate
+fingerprint, URL and one-time code manually. Only the pairing exchange
+has a built-in attempt limit. [Device pairing](pairing.md) covers the
+wire format, permissions, device listing and immediate revocation.
+
+### Containers and managed clients
+
+In one network namespace, keep the default loopback binding. With Docker
+port publishing, select a fixed container port ahead of time. For example,
+use an image with h-agent on PATH and mount a private configuration root
+containing `h-agent/serve/ospf.token` owned by the container user. This
+example publishes the API on the Docker host's loopback at port 9001.
+
+```sh
+docker run --rm -p 127.0.0.1:9001:8765 \
+  -v "$PWD/agent-config:/config" -e XDG_CONFIG_HOME=/config \
+  -v "$PWD/tls:/run/tls:ro" IMAGE \
+  h-agent serve --bind 0.0.0.0 --port 8765 \
+    --tls-cert /run/tls/fullchain.pem --tls-key /run/tls/privkey.pem ospf
+```
+
+For LAN access, publish on the host's LAN address. Other containers on
+the same Docker network may also be able to reach port 8765. A second
+container can reuse 8765 internally with a different published port and
+its own configuration.
+
+Managed clients connect over HTTP on `127.0.0.1` with a fresh random
+bearer for each launch. The default local client mode uses just that
+credential and ignores any saved API token. An HTTPS listener, another bind address or an
+explicit environment bearer causes the launcher to start a second,
+ephemeral loopback listener for the client. The two listeners reject each
+other's credentials and share conversations, jobs, streams and the busy
+limit. Only the API port needs publishing. The launcher passes the private
+URL and token in the child's environment. Processes running under the
+same OS user can still read that user's files.
+
+## Local web UI
+
+Install the opt-in web package with Python 3.10 or later. These commands
+use the current checkout and leave installed provider CLIs in place.
+
+```sh
+H_AGENT_INSTALL_URL="file://$PWD/h-app/h-agent" H_AGENT_INSTALL_CLIS=0 \
+  H_AGENT_INSTALL_UI=web bash ./install.sh
+export PATH="$HOME/.local/bin:$PATH"
+h-agent serve --client web ospf
+```
+
+The installer checks the Python package and three static browser assets
+from [h-ui at 9eb5e64](https://github.com/h-network/h-ui/tree/9eb5e64df854764c34691558f9c925373de3bfee).
+This package also includes Telegram. To install offline, supply
+`H_AGENT_UI_ARCHIVE` with a tar.gz of that revision. An absolute
+`H_AGENT_UI_PATH` overrides installed packages for either client.
+
+The gateway listens on `127.0.0.1:8787`. To choose another fixed browser
+port, use `--web-bind 127.0.0.1:8788` or `--web-bind '[::1]:8788'`.
+`--client webui` is an alias for `--client web`. Pick one client per launch.
+The gateway stays on loopback even when you enable external HTTPS for
+API consumers. The API's `--bind` and `--port` are independent of this
+browser address. An occupied web port stops startup.
+
+Once the gateway reports ready, h-agent prints the path to a private
+mode-0600 file. Open the **URL inside that file** in a browser on the
+same host. The link can be used once within 120 seconds. It gives the
+browser a session with the gateway. Neither API bearer goes to the
+browser. Keep the link out of logs, screenshots and shared terminals.
+The file is removed after two minutes or when the service stops. Restart
+to get another link. Client state lives in
+`${XDG_STATE_HOME:-~/.local/state}/h-agent/web/SESSION`.
 
 ## Telegram setup
 
@@ -156,9 +272,9 @@ h-agent setup telegram personal
 h-agent serve --client telegram:personal research
 ```
 
-Each launcher picks a free loopback port by default, generates a backend
-bearer unless supplied, and starts h-ui as a separate process. h-ui polls
-Telegram outbound. Do not publish a port. Use one poller per bot. Stop the
+Each launcher picks a free loopback port in 8765–8799 by default, generates a backend
+bearer for the client, and starts h-ui as a separate process. h-ui polls
+Telegram outbound. Telegram alone needs no published port. Use one poller per bot. Stop the
 server and client together with Ctrl-C. The server withholds its bearer
 and Telegram settings from agent runs. Processes under the same OS identity
 can still read the saved configuration.
@@ -238,12 +354,13 @@ transcribe incoming voice messages.
 
 ## CLI coverage
 
-The [OpenAPI 3.1 reference](../api/v1/openapi.yaml) groups 25 operations
+The [OpenAPI 3.1 reference](../api/v1/openapi.yaml) groups 26 operations
 by feature. The API prefix remains `/api/v1`. Only `GET /healthz` is
-unprefixed and public. All other calls require the server's bearer token.
+unprefixed. The HTTPS pairing exchange uses a one-time code. Every other API operation requires a bearer.
 
 | Feature | How to use it |
 | --- | --- |
+| Pairing | `POST /pair` exchanges a host invitation for a revocable device bearer over HTTPS. |
 | Discovery | `GET /healthz` checks liveness. `GET /capabilities` describes this instance. |
 | [Runs and streaming](#read-the-stream) | Submit, read status, follow SSE and cancel. Probes and host requests share this lifecycle. |
 | [Sessions](#manage-transcripts) | List conversations, page through history, rename, copy or delete. |
@@ -299,7 +416,10 @@ an account on the host.
 | Other `<cli> mcp …`, arbitrary vendor flags, login options, raw command or credential bindings | Use the corresponding CLI directly on the host | Unrestricted arguments would expose program execution, files or credentials. |
 | `setup PROVIDER`, `setup telegram [NAME]` | Host only | Save provider credentials or pair each private chat locally. |
 | `setup voice [edge]`, `serve --client telegram[:NAME] [--voice\|--voice=edge]` | Host only | Select the bot and speech engine at startup. `/voice on` and `/voice off` are chat commands. SSE carries text events. |
-| Server port, session binding, management groups, cwd, account roots, installation and seeding | Host only | See `management.host_only` for local commands and reasons. |
+| `pair SESSION [--url URL]`, `--devices`, `--revoke ID` | Host only | Only invitation redemption uses HTTPS via [`POST /pair`](pairing.md). |
+| `setup serve SESSION [--rotate]`, TLS certificate and key | Host only | Change the API bearer or certificate and restart the service. |
+| `serve --client web [--web-bind HOST:PORT]` | Host only | Start a loopback browser gateway and issue a one-time link. |
+| Bind address, port, session binding, management groups, cwd, account roots, installation and seeding | Host only | See `management.host_only` for local commands and reasons. |
 
 ### Switch CLI without losing the conversation
 
@@ -677,7 +797,7 @@ status and error separately.
 | 200 | Read the JSON response or SSE stream. |
 | 202 | Job admitted or cancellation requested. Follow the handle. |
 | 400 | Invalid JSON, duplicate keys, unknown fields, invalid name, prompt, selector, query or cursor. Correct the request. |
-| 401 | Missing, duplicate or wrong bearer. Check the current server's token. |
+| 401 | Missing, duplicate or wrong bearer. For `POST /pair`, check the [one-time code](pairing.md). |
 | 403 | Management disabled, unsafe destination or origin outside policy. Ask the operator. |
 | 404 | Unknown route, missing scoped object or expired job lookup. Check the identifier. |
 | 405 | Unsupported HTTP method. |

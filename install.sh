@@ -152,13 +152,16 @@ install_grok() {
 
 install_ui() {
     local pin=3761eaac6b4bff3ec52c41fb58a79c1b558d1a6a archive=${H_AGENT_UI_ARCHIVE:-}
+    if [ "${H_AGENT_INSTALL_UI:-}" = web ]; then
+        pin=9eb5e64df854764c34691558f9c925373de3bfee
+    fi
     if [ -z "$archive" ]; then
         archive=$tmpdir/h-ui.tar.gz
         download_file "https://codeload.github.com/h-network/h-ui/tar.gz/$pin" "$archive" || return 1
     fi
     # GitHub tarballs and local git archives may have different wrappers and
     # timestamps. Pin the exact Python package paths and contents instead.
-    python3 -I -B - "$archive" "${destdir}${prefix%/}/lib/h-agent/h-ui/$pin" <<'PYTHON'
+    python3 -I -B - "$archive" "${destdir}${prefix%/}/lib/h-agent/h-ui/$pin" "${H_AGENT_INSTALL_UI:-}" <<'PYTHON'
 import gzip
 from hashlib import sha256
 import io
@@ -169,6 +172,10 @@ import tarfile
 import tempfile
 
 expected = "4349458fb98d5e8d9932ce60b8acaf2193f228358f21f0b763c544d0bf37e740"
+assets = set()
+if sys.argv[3] == "web":
+    expected = "a992589fe1b3e501092ffd02e52e42bb7739242c6b39ed4e7ee57e66bc0c39ac"
+    assets = {"h_ui/surfaces/web/static/" + name for name in ("app.js", "app.css", "index.html")}
 limit = 8 * 1024 * 1024
 
 
@@ -184,12 +191,14 @@ def package(source):
             if (path.is_absolute() or ".." in path.parts or item.issparse()
                     or not (item.isdir() or item.isreg())):
                 sys.exit("unsafe h-ui archive entry")
-            if item.isdir() or path.suffix != ".py":
+            if item.isdir():
                 continue
             parts = path.parts if path.parts[0] == "h_ui" else path.parts[1:]
             if not parts or parts[0] != "h_ui":
                 continue
             name = "/".join(parts)
+            if path.suffix != ".py" and name not in assets:
+                continue
             if name in files:
                 sys.exit("duplicate h-ui archive entry")
             files[name] = tar.extractfile(item).read()
@@ -414,7 +423,7 @@ capture_url=${H_AGENT_CAPTURE_URL:-$base_download_url/h-agent-capture}
 
 python_modules=(h_agent_run.py h_agent_adapters.py h_agent_context.py h_agent_session_info.py h_agent_account.py
     h_agent_client.py h_agent_setup.py h_agent_voice.py h_agent_messages.py h_agent_telegram.py h_agent_profile.py
-    h_agent_serve.py h_agent_serve_cli.py h_agent_serve_options.py h_agent_manage.py)
+    h_agent_serve.py h_agent_serve_cli.py h_agent_serve_options.py h_agent_manage.py h_agent_pair.py)
 
 download_verified() {
     local from=$1 to=$2 expected=${3:-'#!/usr/bin/env bash'}
@@ -440,7 +449,7 @@ done
 # Keep file-only and staging installs offline unless h-ui is requested.
 case ${H_AGENT_INSTALL_UI:-} in
     0) ;;
-    1) install_ui ;;
+    1|web) install_ui ;;
     "")
         if [ -n "${H_AGENT_UI_ARCHIVE:-}" ]; then
             install_ui
@@ -449,7 +458,7 @@ case ${H_AGENT_INSTALL_UI:-} in
                 echo 'warning: h-ui unavailable. Supply the pinned H_AGENT_UI_ARCHIVE or set H_AGENT_UI_PATH for Telegram.' >&2
             fi
         fi ;;
-    *) echo 'error: H_AGENT_INSTALL_UI must be 0 or 1' >&2; exit 2 ;;
+    *) echo 'error: H_AGENT_INSTALL_UI must be 0, 1 or web' >&2; exit 2 ;;
 esac
 
 # Create private parents before a vendor can create ~/.config with its own umask.
