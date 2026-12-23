@@ -11,9 +11,47 @@ never copied, because it can hold provider diagnostics.
 """
 
 import copy
+from hashlib import sha256
 import json
 
 METADATA = ("model", "vendor_session_id", "usage", "usage_is_incomplete", "context_tokens")
+REPEAT_THRESHOLD = 3
+
+
+class ToolCalls:
+    """Compare consecutive distinct calls within one run. Never emit their inputs."""
+
+    def __init__(self):
+        self.started = set()
+        self.reset()
+
+    def reset(self):
+        self.last = None
+        self.count = 0
+
+    def start(self, name, call_id, arguments):
+        if call_id and call_id in self.started:
+            return []
+        event = {"type": "tool.started"}
+        if call_id:
+            self.started.add(call_id)
+            event["call_id"] = call_id
+        if name:
+            event["tool"] = name
+        signature = None
+        if name and call_id and isinstance(arguments, (dict, list, str)):
+            try:
+                # Sorting ignores object key order but preserves array order.
+                data = json.dumps([name, arguments], sort_keys=True, allow_nan=False,
+                                  separators=(",", ":"))
+                signature = sha256(data.encode()).digest()
+            except (ValueError, RecursionError):
+                pass  # An unreadable input breaks the streak.
+        self.count = self.count + 1 if signature and signature == self.last else 1
+        self.last = signature
+        if self.count >= REPEAT_THRESHOLD:
+            event["repeat_count"] = self.count
+        return [event]
 
 
 def _request_input(usage, *, agy=False):
@@ -67,6 +105,7 @@ class Claude:
     def __init__(self):
         self.result = None
         self._tools = {}
+        self._calls = ToolCalls()
         self._done = set()
         self._session = None
         self._model = None
@@ -131,7 +170,9 @@ class Claude:
                 call_id, name = _text(block.get("id")), _text(block.get("name"))
                 if call_id and name:
                     self._tools[call_id] = name
-                    out.append({"type": "tool.started", "tool": name, "call_id": call_id})
+                    out.extend(self._calls.start(name, call_id, block.get("input")))
+                else:
+                    self._calls.reset()
         return out
 
     def _user(self, event):
@@ -204,6 +245,7 @@ class Codex:
     def __init__(self):
         self.result = None
         self._meta = {}
+        self._calls = ToolCalls()
         self._answer = None
         self._done = set()
         self._saw_error = False
@@ -283,6 +325,19 @@ class Codex:
             return "failed" if flagged or item.get("error") is not None else "success"
         return "success"
 
+    @staticmethod
+    def _arguments(item):
+        # Compare inputs only. An item's id, changing status and output
+        # would hide repetitions. File-change summaries omit the patch.
+        if item["type"] == "command_execution" and _text(item.get("command")):
+            return [item["command"], item.get("cwd")]
+        if item["type"] == "web_search":
+            return _text(item.get("query"))
+        if (item["type"] == "mcp_tool_call" and _text(item.get("server"))
+                and _text(item.get("tool")) and item.get("arguments") is not None):
+            return [item["server"], item["tool"], item["arguments"]]
+        return None
+
     def _item(self, kind, item):
         if not isinstance(item, dict):
             return []
@@ -291,13 +346,20 @@ class Codex:
             self._answer = item["text"]
             return [{"type": "assistant.message", "text": item["text"]}] if item["text"] else []
         # Codex also emits nonfatal warning items with type "error".
-        if name not in self.TOOLS or not call_id:
+        if name not in self.TOOLS:
+            return []
+        if not call_id:
+            self._calls.reset()
             return []
         if kind == "item.started":
-            return [{"type": "tool.started", "tool": self.TOOLS[name], "call_id": call_id}]
+            if call_id in self._done:
+                return []
+            return self._calls.start(self.TOOLS[name], call_id, self._arguments(item))
         if call_id in self._done:
             return []
         self._done.add(call_id)
+        if call_id not in self._calls.started:
+            self._calls.reset()  # Completed without an observable start.
         return [{"type": "tool.completed", "tool": self.TOOLS[name], "call_id": call_id,
                  "outcome": self._outcome(item)}]
 
@@ -314,6 +376,7 @@ class Grok:
         self._candidate = ""   # last closed response not followed by a tool
         self._input = None
         self._tools = {}       # call_id -> [name or None, completed]
+        self._calls = ToolCalls()
 
     @staticmethod
     def stdin(prompt):
@@ -358,6 +421,8 @@ class Grok:
     def _tool(self, kind, event):
         call_id = _text(event.get("toolCallId"))
         if not call_id:
+            if kind == "tool_call":
+                self._calls.reset()
             return []
         out = []
         entry = self._tools.get(call_id)
@@ -367,7 +432,7 @@ class Grok:
             # Text before a tool call is commentary, not the answer.
             self._segment = self._candidate = ""
             entry = self._tools[call_id] = [_text(event.get("toolName")), False]
-            out.append(self._event("tool.started", call_id, entry[0]))
+            out.extend(self._calls.start(entry[0], call_id, event.get("rawInput")))
         elif entry[0] is None:
             entry[0] = _text(event.get("toolName"))
         if event.get("status") in ("completed", "failed") and not entry[1]:
@@ -424,7 +489,7 @@ class Agy:
         self.result = None
         self._session = None
         self._model = None
-        self._started = set()
+        self._calls = ToolCalls()
         self._input = None
         self._done = set()
 
@@ -461,6 +526,7 @@ class Agy:
         info = step.get("tool_info") if isinstance(step.get("tool_info"), dict) else {}
         name = _text(step.get("tool_name")) or _text(info.get("name"))
         if not name:
+            self._calls.reset()
             return []
         call_id = _text(step.get("call_id")) or _text(info.get("call_id"))
         index = step.get("step_index")
@@ -470,9 +536,7 @@ class Agy:
         base = {"tool": name, **({"call_id": call_id} if call_id else {})}
         out = []
         if state in self.ACTIVE or state in self.DONE:
-            if call_id is None or call_id not in self._started:
-                self._started.add(call_id)
-                out.append({"type": "tool.started", **base})
+            out.extend(self._calls.start(name, call_id, info.get("parameters")))
         if state in self.DONE and (call_id is None or call_id not in self._done):
             self._done.add(call_id)
             # DONE looks the same for success, failure and a tool that never

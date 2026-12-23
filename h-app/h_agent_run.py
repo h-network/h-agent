@@ -22,7 +22,7 @@ import uuid
 # -I leaves the script's directory off sys.path. The modules are installed
 # beside the launcher.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from h_agent_adapters import ADAPTERS, METADATA  # noqa: E402
+from h_agent_adapters import ADAPTERS, METADATA, REPEAT_THRESHOLD  # noqa: E402
 from h_agent_context import forget_session, list_sessions, prepare_context  # noqa: E402
 
 MAX_LINE = 8 * 1024 * 1024
@@ -93,6 +93,7 @@ class Runner:
         self.output = output
         self.base = {"run_id": uuid.uuid4().hex, "provider": cli}
         self.sequence = 0
+        self.tool_repetition = None
         self.started = time.monotonic()
         self.child = None
         self.term_at = None
@@ -237,12 +238,21 @@ class Runner:
                     size += len(update["text"])
                     if size > MAX_LINE:
                         raise ValueError
+                if kind == "tool.started" and "repeat_count" in update:
+                    count = update["repeat_count"]
+                    if not self.tool_repetition or count > self.tool_repetition["count"]:
+                        self.tool_repetition = {"tool": update["tool"], "count": count}
+                    if count == REPEAT_THRESHOLD and self.output == "text":
+                        print(f"h-agent run: same tool and input {count} times in a row, continuing",
+                              file=sys.stderr, flush=True)
                 self.emit(kind, **update)
 
     def finish(self, result, ctx=None):
         terminal = {"status": result["status"],
                     "duration_ms": int(1000 * (time.monotonic() - self.started))}
         terminal.update((k, v) for k, v in result.items() if k != "status" and v is not None)
+        if self.tool_repetition:
+            terminal["tool_repetition"] = self.tool_repetition
         for name in ("history_turns_included", "history_truncated", "history_bytes_included",
                      "rendered_prompt_bytes"):
             value = getattr(ctx, name, None)

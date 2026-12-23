@@ -603,7 +603,7 @@ data: {"run_id":"0123456789abcdef0123456789abcdef","provider":"claude","sequence
 | `run.started` | Record the job ID and provider. Sequences start at 1. |
 | `assistant.delta` | Append `text` to the current draft. |
 | `assistant.message` | Render a complete text segment. Avoid duplicating already streamed text. |
-| `tool.started`, `tool.completed` | Match by `call_id` when available. `tool` may be absent. Completion has `outcome` of `success`, `failed`, `denied` or `unknown`. No arguments or tool output. |
+| `tool.started`, `tool.completed` | Match by `call_id` when available. `tool` may be absent. A start can include `repeat_count` from the third identical call onward. Completion has `outcome` of `success`, `failed`, `denied` or `unknown`. No arguments or tool output. |
 | `action.progress` | Display the management step or state. See management below. |
 | `run.completed` | Replace the draft with `response` for a prompt. Management actions return a structured `result`. |
 | `run.failed` | Show a safe message from `error.code` and `error.message`. Optional `exit_code` describes the child. Discard drafts. |
@@ -617,6 +617,12 @@ progress event or tool outcome. Use terminal `duration_ms` and optional
 `vendor_session_id`, `model` and `usage`. Usage keys follow the vendor.
 A missing counter is unknown. `usage_is_incomplete:true` signals partial
 accounting. A failure may retain metadata. See [runner error codes](cli.md#output-and-conversation-history).
+
+For [repeated tool calls](cli.md#repeated-tool-calls), show a warning
+when `repeat_count` reaches 3. The run continues unless a client cancels
+it. The terminal event and `GET /runs/ID` result carry the longest streak
+in `tool_repetition` with `tool` and `count`, including on failure or
+cancellation. Identical inputs can also indicate normal polling.
 
 ### Recover a lost submission
 

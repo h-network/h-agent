@@ -340,6 +340,31 @@ running three seconds later. A cancelled run adds no session row. Once the
 commit starts, a late signal does not undo it. A plain run without these
 options execs the CLI directly, so signals reach the CLI itself.
 
+### Repeated tool calls
+
+On the third consecutive call to the same tool with identical inputs,
+`--stream` adds `"repeat_count":3` to `tool.started`. Further repeats
+increment the count. The terminal event and `--json` report the longest
+streak, for example `"tool_repetition":{"tool":"Read","count":4}`.
+These fields are absent on ordinary runs. To watch for the first warning
+in each streak, use this filter.
+
+```bash
+h-agent run codex --stream "Check the build status" |
+  jq --unbuffered 'select(.type == "tool.started" and .repeat_count == 3)'
+```
+
+The runner keeps working. Repeated polling can be intentional. The
+detector compares distinct call IDs in start order, ignores JSON object
+key order and resets when a tool or its input changes. It needs a tool
+name, a call ID and comparable input from the CLI. For example, Codex
+file-change summaries can omit the patch and cannot be compared. A
+warning contains no tool arguments, output or input digest.
+
+The Python runner in text mode warns once per streak on stderr. Plain
+Bash passthrough and interactive vendor terminals keep their native
+behavior. Each new run starts with an empty count.
+
 ### Measuring a headless turn
 
 Read these fields from the JSON result or the final stream event. The byte

@@ -39,6 +39,11 @@ set -eu
 echo invoked >>"$HOME/calls"
 cat >"$HOME/input"
 test -z "${H_AGENT_SERVE_TOKEN-}${BACKEND_TOKEN-}${TELEGRAM_BOT_TOKEN-}${_H_AGENT_SESSION_SCOPE-}${H_AGENT_SERVE_SESSION-}" || exit 9
+if grep -q REPEAT "$HOME/input"; then
+    for id in a b c; do
+        printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"%s","name":"Read","input":{"path":"SECRET"}}]}}\n' "$id"
+    done
+fi
 case "$(cat "$HOME/input")" in
     *BLOCK)
         echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"waiting"}}}'
@@ -311,6 +316,24 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"synthetic 
         self.assertNotIn("private-diagnostic", str(terminal))
         self.assertIn("synthetic answer", (self.home / "input").read_text())
         self.assertEqual(json.loads(self.transcript.read_text()), row)
+
+    def test_repeated_tool_warning_survives_terminal_outcomes(self):
+        for ending, status in (("OK", "completed"), ("FAIL", "failed"), ("BLOCK", "cancelled")):
+            path = self.start("REPEAT " + ending)
+            if ending == "BLOCK":
+                stream = self.request(path + "/events?after=3", live=True)
+                self.assertEqual(stream.readline(), b"id: 4\n")
+                self.assertEqual(json.loads(stream.readline()[6:])["repeat_count"], 3)
+                stream.close()
+                self.request(path + "/cancel", "", 202)
+            events = self.request(path + "/events")
+            self.assertEqual(events[3]["repeat_count"], 3)
+            self.assertEqual(events[-1]["status"], status)
+            self.assertEqual(events[-1]["tool_repetition"], {"tool": "Read", "count": 3})
+            self.assertEqual(self.request(path)["result"], events[-1])
+            self.assertNotIn("SECRET", repr(events))
+        self.assertNotIn("SECRET", self.transcript.read_text())
+        self.assertNotIn("tool_repetition", self.transcript.read_text())
 
     def test_busy_disconnect_and_cancel(self):
         path = self.start("BLOCK")

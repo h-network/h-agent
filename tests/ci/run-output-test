@@ -110,6 +110,25 @@ assert records[-1]["response"] == "Hello" and records[-1]["vendor_session_id"] =
 assert "SECRET" not in sys.argv[1]
 EOF
 
+# Four calls with distinct IDs and identical input. The output and CLI
+# status remain unchanged. The longest streak survives in both envelopes.
+for i in 1 2 3 4; do
+    sed -n "/tool_call/s/g1/g$i/p" "$tmp/grok.jsonl"
+done >"$tmp/repeat.jsonl"
+tail -n 2 "$tmp/grok.jsonl" >>"$tmp/repeat.jsonl"
+for mode in json stream; do
+    FAKE_STREAM="$tmp/repeat.jsonl" "$root/h-agent" run grok "--$mode" hello >"$tmp/repeat.$mode"
+    if grep -q SECRET "$tmp/repeat.$mode"; then fail "tool input leaked"; fi
+    jq -se '.[-1].response == "Hello" and
+      .[-1].tool_repetition == {"tool":"run_terminal_cmd","count":4}' "$tmp/repeat.$mode" >/dev/null
+done
+jq -se '[.[] | select(.type=="tool.started") | .repeat_count] == [null,null,3,4]' \
+    "$tmp/repeat.stream" >/dev/null
+out=$(FAKE_STREAM="$tmp/repeat.jsonl" "$root/h-agent" run grok --input-format json - \
+    2>"$tmp/repeat.err" <<<'{"prompt":"hi","history":[]}')
+[ "$out" = Hello ] || fail 'warning changed text output'
+[ "$(grep -c 'same tool and input' "$tmp/repeat.err")" = 1 ] || fail 'expected one warning on stderr'
+
 # Failures keep native metadata, drop drafts and native error text.
 stream grokfail <<'EOF'
 {"type":"text","data":"draft"}

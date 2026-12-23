@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "h-agent REST and streaming API",
-    "version": "1.3.0",
+    "version": "1.4.0",
     "description": "One server per agent. One active job across all conversations. Never automatically resubmit an uncertain POST. See docs/serve.md."
   },
   "servers": [
@@ -1037,6 +1037,15 @@
           "text": {"type":"string"}
         }
       },
+      "ToolRepetition": {
+        "type": "object",
+        "description": "Longest run of consecutive identical tool inputs. Advisory only. Omitted below three calls.",
+        "required": ["tool","count"],
+        "properties": {
+          "tool": {"type":"string"},
+          "count": {"type":"integer","minimum":3}
+        }
+      },
       "Tool": {
         "type": "object",
         "required": ["run_id","provider","sequence","type"],
@@ -1046,11 +1055,12 @@
           "sequence": {"type":"integer","minimum":1},
           "action": {"type":"string"},
           "type": {"type":"string","enum":["tool.started","tool.completed"]},
+          "repeat_count": {"type":"integer","minimum":3,"description":"Consecutive identical calls including this start. The runner continues."},
           "tool": {"type":"string"},
           "call_id": {"type":"string"},
           "outcome": {"type":"string","enum":["success","failed","denied","unknown"]}
         },
-        "allOf": [{"if":{"properties":{"type":{"const":"tool.completed"}}},"then":{"required":["outcome"]}}]
+        "allOf": [{"if":{"properties":{"type":{"const":"tool.completed"}}},"then":{"required":["outcome"],"not":{"required":["repeat_count"]}}}]
       },
       "ActionProgress": {
         "type": "object",
@@ -1122,6 +1132,7 @@
           "sequence": {"type":"integer","minimum":1},
           "action": {"type":"string"},
           "type": {"const":"run.completed"},
+          "tool_repetition": {"$ref":"#/components/schemas/ToolRepetition"},
           "duration_ms": {"type":"integer","minimum":0},
           "model": {"type":"string"},
           "vendor_session_id": {"type":"string"},
@@ -1158,6 +1169,7 @@
           "sequence": {"type":"integer","minimum":1},
           "action": {"type":"string"},
           "type": {"const":"run.failed"},
+          "tool_repetition": {"$ref":"#/components/schemas/ToolRepetition"},
           "duration_ms": {"type":"integer","minimum":0},
           "model": {"type":"string"},
           "vendor_session_id": {"type":"string"},
@@ -1185,6 +1197,7 @@
           "sequence": {"type":"integer","minimum":1},
           "action": {"type":"string"},
           "type": {"const":"run.cancelled"},
+          "tool_repetition": {"$ref":"#/components/schemas/ToolRepetition"},
           "duration_ms": {"type":"integer","minimum":0},
           "model": {"type":"string"},
           "vendor_session_id": {"type":"string"},
