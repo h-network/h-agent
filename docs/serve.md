@@ -618,6 +618,35 @@ progress event or tool outcome. Use terminal `duration_ms` and optional
 A missing counter is unknown. `usage_is_incomplete:true` signals partial
 accounting. A failure may retain metadata. See [runner error codes](cli.md#output-and-conversation-history).
 
+### Recover a lost submission
+
+If `GET /capabilities` includes `limits.idempotency_key_bytes`, generate a
+fresh key for each intended `POST /runs`. Keep it with the original body
+until you have the run ID. Using the [first turn](#first-turn) shell helper,
+run this example to submit the same request twice.
+
+```bash
+key=$(python3 -c 'import uuid; print(uuid.uuid4())') &&
+  for attempt in 1 2; do
+    agent_api /runs -H "Idempotency-Key: $key" -H 'Content-Type: application/json' \
+      --data '{"prompt":"What is OSPF?"}' | jq -r .run_id
+  done
+```
+
+Both responses carry the same run ID. A repeat with the same bearer, key
+and JSON body returns the original HTTP 202 even after completion or
+cancellation. Read `GET /runs/ID` for current status. Object field order
+and whitespace outside strings do not matter. Changing any input, including
+the conversation, profile or history, returns HTTP 409 `idempotency_conflict`.
+Send one key of 1–128 ASCII letters, digits or `._:-` characters. Invalid
+or repeated headers return HTTP 400 `invalid_idempotency_key`.
+
+The server reserves a key during startup and retains it with the job in
+the shared four-job cache. Validation failures and busy refusals consume
+no key. After eviction, restart or a bearer change the same request can
+start new work. If unsure, check history before retrying. This protection
+applies only to keyed prompt submissions. Management actions are separate.
+
 ### Reconnect or stop
 
 1. Save the last fully processed sequence per job. After a disconnect,
@@ -817,7 +846,7 @@ status and error separately.
 | 403 | Management disabled, unsafe destination or origin outside policy. Ask the operator. |
 | 404 | Unknown route, missing scoped object or expired job lookup. Check the identifier. |
 | 405 | Unsupported HTTP method. |
-| 409 | Server busy, job finished, name collision or selector conflict. Read the error code. |
+| 409 | Server busy, job finished, name collision, changed input for an existing key or selector conflict. Read the error code. |
 | 410 | For expired SSE replay, fetch the job. For a spent pairing code, request a fresh invitation. |
 | 413 | Prompt exceeds 65,536 UTF-8 bytes, JSON body exceeds 131,072 bytes including escaping, pairing body exceeds 1,024 bytes, or a history exchange is too large. |
 | 415 | Use `application/json` for JSON requests. |
@@ -846,8 +875,9 @@ with a different inherited vendor configuration directory. These return
 inherited vendor directories. The server rejects these errors before
 creating a job, so there is no run ID or event stream to follow.
 
-Only one job runs per server. The server has no queue or submission
-deduplication. Never automatically repeat a lost POST. After eight seconds
+Only one job runs per server. The server has no queue. Use
+[keyed submissions](#recover-a-lost-submission) for lost prompt responses.
+Never blindly repeat a lost POST. After eight seconds
 without confirmed startup the server signals the runner, but a lock release
 can race that signal. A timeout does not prove that nothing ran.
 
@@ -862,6 +892,6 @@ Renaming or forking a transcript does not switch the chat to the new ID.
 
 When migrating from the archived API at `22e6230`, use the service root
 as the client base URL. Retain the `/api/v1` prefix exactly once.
-Do not assume archived scopes, idempotency keys, queueing or error
+Do not assume archived scopes, retention, queueing or error
 statuses. Discover limits again. A new server loses retained events
 even when it reopens the same transcript.

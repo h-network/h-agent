@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "h-agent REST and streaming API",
-    "version": "1.2.0",
+    "version": "1.3.0",
     "description": "One server per agent. One active job across all conversations. Never automatically resubmit an uncertain POST. See docs/serve.md."
   },
   "servers": [
@@ -101,6 +101,13 @@
         "operationId": "submit",
         "tags": ["Runs and streaming"],
         "summary": "Start one turn in the default or selected conversation",
+        "parameters": [
+          {
+            "in": "header", "name": "Idempotency-Key", "required": false,
+            "schema": {"type":"string","pattern":"^[A-Za-z0-9._:-]{1,128}$"},
+            "description": "Use a fresh key for each intended run. Same bearer, key and JSON body replay the original 202 while the job is starting or retained. Object key order and whitespace outside strings are ignored. Changed input returns 409 idempotency_conflict. Invalid or duplicate keys return 400 invalid_idempotency_key. Keys expire with job eviction or server restart."
+          }
+        ],
         "description": "Checks the effective profile and account before admission. Omitted selectors inherit host defaults. A missing profile returns 404 profile_not_found and a malformed profile returns 422 invalid_profile. Missing or conflicting accounts return 409 account_missing or account_conflict. These refusals create no job.",
         "responses": {
           "202": {
@@ -812,6 +819,7 @@
             "required": ["messages","prompt_bytes","body_bytes","history"],
             "properties": {
               "messages": {"const":2},
+              "idempotency_key_bytes": {"const":128,"description":"Presence signals support for keyed run submissions."},
               "prompt_bytes": {"type":"integer","minimum":0},
               "body_bytes": {"type":"integer","minimum":0},
               "history": {
@@ -1482,7 +1490,7 @@
         "content": {"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}
       },
       "Error409": {
-        "description": "Busy, finished, conflicting selector or existing destination.",
+        "description": "Busy, finished, conflicting selector, idempotency key conflict or existing destination.",
         "content": {"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}
       },
       "Error410": {

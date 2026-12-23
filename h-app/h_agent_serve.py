@@ -2,6 +2,7 @@
 """HTTP facade for one agent and its scoped conversations."""
 
 from collections import deque
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
 import ipaddress
@@ -33,14 +34,16 @@ SELECTORS = {"provider", "model", "effort", "profile", "account"}
 LIMIT_FLAGS = {"history_turns": "--history-turns", "history_budget_bytes": "--history-bytes",
                "history_age": "--history-age"}
 MAX_RUNS = 4
+MAX_KEY = 128
 MAX_EVENTS = 512
 MAX_REPLAY = 4 * 1024 * 1024
 LAUNCHER = str(Path(__file__).resolve().with_name("h-agent"))
 
 
 class Run:
-    def __init__(self, server, launch, provider):
+    def __init__(self, server, launch, provider, submission):
         self.provider = provider
+        self.submission = submission
         self.server = server
         self.run_id = self.result = None
         self.events = deque()
@@ -188,26 +191,45 @@ class Server(ThreadingHTTPServer):
         listener.authorization = authorization
         return listener
 
-    def start(self, launch, provider=None):
+    def admission(self, run, *, owner):
+        # Only the launching request can time out the worker. A retry may
+        # arrive while another process still holds this session's lock.
+        if not self.changed.wait_for(lambda: run.run_id or self.active is not run, START_TIMEOUT):
+            if owner:
+                run.process.terminate()
+            return 503, "startup_timeout"
+        if not run.run_id:
+            return 503, "runner_unavailable"
+        return 202, {"run_id": run.run_id, "status": "running"}
+
+    def replay(self, submission):
+        # Caller holds changed. The active job reserves the key even before
+        # run.started. Afterwards the job cache also bounds the key lifetime.
+        if submission:
+            for run in (self.active, *self.runs.values()):
+                if run and run.submission and run.submission[0] == submission[0]:
+                    if run.submission[1] != submission[1]:
+                        return 409, "idempotency_conflict"
+                    return self.admission(run, owner=False)
+        return None
+
+    def start(self, launch, provider=None, submission=None):
         with self.changed:
             if self.closing:
                 return 503, "stopping"
+            # Recheck under the admission lock after selector resolution.
+            previous = self.replay(submission)
+            if previous:
+                return previous
             if self.active:
                 return 409, "busy"
             try:
-                run = Run(self, launch, provider)
+                run = Run(self, launch, provider, submission)
             except OSError:
                 return 503, "runner_unavailable"
             self.active = run
             run.worker.start()
-            # run.started carries the ID used for the durable row. Another
-            # process may hold this session's lock before the ID is emitted.
-            if not self.changed.wait_for(lambda: run.run_id or self.active is not run, START_TIMEOUT):
-                run.process.terminate()
-                return 503, "startup_timeout"
-            if not run.run_id:
-                return 503, "runner_unavailable"
-            return 202, {"run_id": run.run_id, "status": "running"}
+            return self.admission(run, owner=True)
 
     def server_close(self):
         with self.changed:
@@ -235,7 +257,25 @@ def unique_object(pairs):
     return dict(pairs)
 
 
-def prompt_run(server, data):
+def submission_key(headers, authorization, data):
+    keys = headers.get_all("Idempotency-Key", [])
+    if not keys:
+        return None
+    if len(keys) != 1 or not re.fullmatch(r"[a-zA-Z0-9._:-]{1,%d}" % MAX_KEY, keys[0]):
+        raise RequestError(400, "invalid_idempotency_key")
+    # Keep neither the bearer nor a second copy of the prompt on the job.
+    scoped = sha256((authorization + "\0" + keys[0]).encode()).digest()
+    body = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return scoped, sha256(body.encode()).digest()
+
+
+def prompt_run(server, data, submission=None):
+    if submission:
+        # Profiles and accounts may have changed since the original run.
+        with server.changed:
+            previous = server.replay(submission)
+            if previous:
+                return previous
     if data.keys() - SELECTORS - LIMIT_FLAGS.keys() - {"prompt", "messages", "conversation_id", "store", "history"}:
         raise ValueError
     try:
@@ -281,7 +321,7 @@ def prompt_run(server, data):
     if scope:
         env["_H_AGENT_SESSION_SCOPE"] = scope
     argv = [LAUNCHER, "run", provider, *extra, *args, "--stream", "-"]
-    return server.start(Launch(argv, env, stdin), provider)
+    return server.start(Launch(argv, env, stdin), provider, submission)
 
 
 def session_request(store, method, match, data):
@@ -455,9 +495,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
             return 200, {**capabilities(env), "session": server.session,
                          "provider": server.provider, "limits": {
-                             "messages": BATCH_SIZE, "prompt_bytes": MAX_PROMPT, "body_bytes": MAX_BODY, "history": HISTORY}}
+                             "messages": BATCH_SIZE, "prompt_bytes": MAX_PROMPT, "body_bytes": MAX_BODY,
+                             "idempotency_key_bytes": MAX_KEY, "history": HISTORY}}
         if self.command == "POST" and path == "/api/v1/runs":
-            return prompt_run(server, data)
+            return prompt_run(server, data, submission_key(self.headers, auth[0], data))
         match = re.fullmatch(r"/api/v1/runs/([0-9a-f]{32})(/cancel|/events)?", path)
         if match:
             return self.job(match, data)

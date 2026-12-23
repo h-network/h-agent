@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Loopback HTTP through the real launcher, runner and session store."""
 import fcntl
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import http.client
 import json
 import os
@@ -34,6 +36,7 @@ class ServeTests(unittest.TestCase):
         cli = self.home / "claude"
         cli.write_text(r"""#!/bin/sh
 set -eu
+echo invoked >>"$HOME/calls"
 cat >"$HOME/input"
 test -z "${H_AGENT_SERVE_TOKEN-}${BACKEND_TOKEN-}${TELEGRAM_BOT_TOKEN-}${_H_AGENT_SESSION_SCOPE-}${H_AGENT_SERVE_SESSION-}" || exit 9
 case "$(cat "$HOME/input")" in
@@ -64,7 +67,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"synthetic 
         self.addCleanup(listener.shutdown)
 
     def request(self, path, body=None, status=200, token=TOKEN, live=False, method=None, last=None,
-                listener=None):
+                listener=None, key=None):
         listener = listener or self.server
         if getattr(listener, "tls_context", None):
             conn = http.client.HTTPSConnection(*listener.server_address, timeout=5, context=self.trust)
@@ -72,6 +75,8 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"synthetic 
             conn = http.client.HTTPConnection(*listener.server_address, timeout=5)
         self.addCleanup(conn.close)
         headers = {"Content-Type": "application/json"}
+        if key is not None:
+            headers["Idempotency-Key"] = key
         if last is not None:
             headers["Last-Event-ID"] = str(last)
         if token:
@@ -181,6 +186,97 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"synthetic 
         self.assertFalse((self.home / "input").exists())
         with self.assertRaises(ValueError):
             service.create_server("../demo", 0, TOKEN, {})
+
+    def test_lost_response_replays_original_admission(self):
+        body = {"history_turns": 0, "prompt": "hello"}
+        conn = http.client.HTTPConnection(*self.server.server_address, timeout=5)
+        conn.request("POST", RUNS, json.dumps(body), {
+            "Authorization": "Bearer " + TOKEN, "Content-Type": "application/json",
+            "Idempotency-Key": "msg:42"})
+        conn.close()  # No 202 or run_id reaches the caller.
+        with self.server.changed:
+            self.assertTrue(self.server.changed.wait_for(lambda: self.server.runs, 4))
+            original = next(iter(self.server.runs))
+        path = RUNS + "/" + original
+        self.assertEqual(self.request(path + "/events")[-1]["status"], "completed")
+        # Object order, whitespace and later changes in provider availability
+        # must not turn a retry into another submission.
+        with patch.object(service, "selectors", side_effect=AssertionError):
+            job = self.request(RUNS, '{"prompt":"hello","history_turns":0}', 202, key="msg:42")
+        self.assertEqual(job, {"run_id": original, "status": "running"})
+        for field in ({"history_turns": 1}, {"prompt": "other"}, {"provider": "codex"},
+                      {"conversation_id": "other"}, {"history_turns": False}):
+            error = self.request(RUNS, {**body, **field}, 409, key="msg:42")
+            self.assertEqual(error["error"]["code"], "idempotency_conflict")
+        self.assertEqual((self.home / "calls").read_text().splitlines(), ["invoked"])
+        self.assertEqual(json.loads(self.transcript.read_text())["run_id"], original)
+        self.assertNotIn("msg:42", self.transcript.read_text())
+
+    def test_concurrent_retries_share_pending_worker(self):
+        body = {"prompt": "BLOCK"}
+        owner_ready, retry_ready, proceed = threading.Event(), threading.Event(), threading.Event()
+        admission = self.server.admission
+        read = service.Run.read
+
+        def delayed(run, prompt):
+            proceed.wait(4)
+            read(run, prompt)
+
+        def waiting(run, *, owner):
+            (owner_ready if owner else retry_ready).set()
+            return admission(run, owner=owner)
+
+        with patch.object(service.Run, "read", delayed), patch.object(self.server, "admission", waiting), \
+                ThreadPoolExecutor(max_workers=2) as pool:
+            try:
+                first = pool.submit(self.request, RUNS, body, 202, key="same")
+                self.assertTrue(owner_ready.wait(3))
+                again = pool.submit(self.request, RUNS, body, 202, key="same")
+                self.assertTrue(retry_ready.wait(3))
+                error = self.request(RUNS, {"prompt": "different"}, 409, key="same")
+                self.assertEqual(error["error"]["code"], "idempotency_conflict")
+                self.assertEqual(self.request(RUNS, body, 409, key="new")["error"]["code"], "busy")
+            finally:
+                proceed.set()
+            self.assertEqual(first.result(), again.result())
+        job = first.result()
+        path = RUNS + "/" + job["run_id"]
+        self.assertEqual(self.request(RUNS, body, 202, key="same"), job)
+        self.request(path + "/cancel", "", 202)
+        self.assertEqual(self.request(path + "/events")[-1]["status"], "cancelled")
+        self.assertEqual(self.request(RUNS, body, 202, key="same"), job)
+        other = self.request(RUNS, {"prompt": "FAIL"}, 202, key="new")
+        self.assertEqual(self.request(RUNS + "/" + other["run_id"] + "/events")[-1]["status"], "failed")
+        self.assertEqual(self.request(RUNS, {"prompt": "FAIL"}, 202, key="new"), other)
+
+    def test_key_scope_validation_and_eviction(self):
+        self.assertEqual(self.request("/api/v1/capabilities")["limits"]["idempotency_key_bytes"], 128)
+        local = self.server.loopback_listener("other-bearer")
+        self.serve(local)
+        data = {"messages": ["one", "two"], "store": False}
+        for invalid in ("", "has space", "x,y", "a" * 129):
+            error = self.request(RUNS, data, 400, key=invalid)
+            self.assertEqual(error["error"]["code"], "invalid_idempotency_key")
+        with closing(http.client.HTTPConnection(*self.server.server_address, timeout=5)) as conn:
+            conn.putrequest("POST", RUNS)
+            conn.putheader("Authorization", "Bearer " + TOKEN)
+            conn.putheader("Idempotency-Key", "duplicate")
+            conn.putheader("Idempotency-Key", "duplicate")
+            conn.putheader("Content-Type", "application/json")
+            conn.putheader("Content-Length", "2")
+            conn.endheaders(b"{}")
+            self.assertEqual(json.load(conn.getresponse())["error"]["code"], "invalid_idempotency_key")
+        self.assertFalse((self.home / "calls").exists())
+        key = "a" * 128
+        self.request(RUNS, {"prompt": ""}, 400, key=key)
+        with patch.object(service, "MAX_RUNS", 1):
+            jobs = []
+            for options in ({}, {"listener": local, "token": "other-bearer"}, {}):
+                job = self.request(RUNS, data, 202, key=key, **options)
+                self.request(RUNS + "/" + job["run_id"] + "/events")
+                jobs.append(job["run_id"])
+            self.assertEqual(len(set(jobs)), 3)
+            self.assertFalse(self.transcript.exists())
 
     def test_message_batch_is_one_turn(self):
         self.assertEqual(self.request("/api/v1/capabilities")["limits"]["messages"], 2)
