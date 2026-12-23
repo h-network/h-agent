@@ -11,6 +11,7 @@ import shlex
 import stat
 import sys
 
+PROVIDERS = ("claude", "codex", "grok", "agy")
 TOKEN_FILE = ".h-agent-token"
 TOKEN_ENV = {"claude": "CLAUDE_CODE_OAUTH_TOKEN", "grok": "XAI_API_KEY"}
 
@@ -114,7 +115,7 @@ def write_private(directory, target, body, *, replace):
 
 def account_names(cli, *, config=None):
     """Include the implicit default, then only usable, private named directories."""
-    if cli not in ("claude", "codex", "grok", "agy"):
+    if cli not in PROVIDERS:
         raise ValueError("invalid CLI")
     yield "default"
     if cli == "agy":
@@ -170,6 +171,10 @@ def load_token(cli, name):
 
 def main(args):
     try:
+        if args == ["list"]:
+            rows = [f"{cli:<10}{', '.join(account_names(cli))}" for cli in PROVIDERS]
+            print("CLI       ACCOUNTS", *rows, sep="\n")
+            return 0
         if len(args) == 2 and args[0] == "list":
             print("\n".join(account_names(args[1])))
             return 0
@@ -183,7 +188,7 @@ def main(args):
             os.environ[TOKEN_ENV[cli]] = load_token(cli, name)
             os.execvp(cli, [cli, *args[3:]])
         if len(args) != 3 or args[0] not in ("path", "prepare", "resolve"):
-            print("usage: h_agent_account.py path|prepare|resolve CLI NAME or list CLI", file=sys.stderr)
+            print("usage: h_agent_account.py path|prepare|resolve CLI NAME or list [CLI]", file=sys.stderr)
             return 2
         action, cli, name = args
         if action == "prepare":

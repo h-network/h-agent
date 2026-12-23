@@ -26,7 +26,8 @@ Add another profile? [y/N] n
 ```
 
 ```sh
-h-agent account list claude
+h-agent account list                             # all providers
+h-agent account list claude                      # one name per line
 h-agent claude                                   # default
 AGENT_ACCOUNT=work h-agent claude                 # interactive
 h-agent run claude --account work "Hello"         # one turn
@@ -50,8 +51,9 @@ Session history still belongs to the session name and can cross accounts.
 Press Enter at the hidden prompt to keep an existing token. Without a saved
 token, choose whether to sign in now. Answering no prepares the directory
 and leaves any existing native login intact. Each account is saved separately.
-`account list` shows the implicit default and private account names without
-calling the provider or checking sign-in.
+`account list` groups names by provider. Each row starts with the implicit
+`default` account. Add a provider for one name per line. Neither form
+starts a vendor CLI or checks sign-in.
 
 Claude and Grok tokens are stored in plaintext in the selected private
 directory as `.h-agent-token` (mode `0600`). Rerun setup for the same

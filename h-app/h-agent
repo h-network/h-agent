@@ -39,7 +39,7 @@ usage: h-agent [claude|agy|codex|grok] [args...]
                      [--manage GROUPS] SESSION
        h-agent serve --requests | --consent ID | --deny ID
        h-agent account prepare|login|status <claude|codex|grok|agy> NAME
-       h-agent account list <claude|codex|grok|agy>
+       h-agent account list [claude|codex|grok|agy]
 
   claude   --dangerously-skip-permissions, tools limited to
            Bash/Read/Write/Edit/Glob/Grep
@@ -888,7 +888,7 @@ launch_with_token() {
 
 account_usage() {
     cat <<'EOF'
-usage: h-agent account list <claude|codex|grok|agy>
+usage: h-agent account list [claude|codex|grok|agy]
        h-agent account prepare <claude|codex|grok> NAME
        h-agent account login <claude|codex|grok|agy> NAME [native login options]
        h-agent account status <claude|codex|grok|agy> NAME
@@ -912,8 +912,8 @@ account_command() {
     local action=${1:-} cli=${2:-} name=${3:-} auth
     case "$action" in
         -h|--help|help) account_usage; return 0 ;;
-        list) [ "$#" -eq 2 ] || { account_usage >&2; return 2; }
-              account_helper list "$cli"; return ;;
+        list) [ "$#" -le 2 ] || { account_usage >&2; return 2; }
+              account_helper "$@"; return ;;
         prepare|status) [ "$#" -eq 3 ] || { account_usage >&2; return 2; } ;;
         login) [ "$#" -ge 3 ] || { account_usage >&2; return 2; } ;;
         *) account_usage >&2; return 2 ;;

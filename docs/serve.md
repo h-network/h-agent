@@ -422,7 +422,7 @@ an account on the host.
 | [`session export CLI ID`](cli.md#export-interactive-dialogue) | Host only | Native dialogue stays separate from served session history. |
 | [`AGENT_AUTO_COMPACT`](profiles.md#automatic-compaction) | Startup or selected launch profile | An unsupported off request yields `409 provider_unavailable`. Discovery reports `auto_compact_off_unsupported` for affected installed providers at startup. |
 | Read, rename or [fork a transcript](cli.md#fork-a-saved-conversation) | `GET /sessions/ID/history`, `POST /sessions/ID/rename` or `/fork` | A fork accepts `turn` or `run_id` like `session fork`. Native CLI session IDs are separate. |
-| `account list PROVIDER` | `GET /accounts` | Shows names and preparation state for all providers. |
+| `account list [PROVIDER]` | `GET /accounts` | Shows names and preparation state for all providers. |
 | `account prepare`, `account status` | `POST /accounts/PROVIDER/NAME/prepare`, `GET /accounts/PROVIDER/NAME/status` | Requires `accounts`. Output is limited to state. |
 | `probeProvider` or `probe-provider`, `--cli`, URL, model, `--save-profile` | `POST /probe` | Requires `probe`. A job checks selected API routes. |
 | `mcp list`, `add`, `remove` | `GET /mcp`, `GET /mcp/templates`, `POST /mcp`, `DELETE /mcp/NAME` | Read summaries or select an approved template. |

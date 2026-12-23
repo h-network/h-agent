@@ -244,6 +244,20 @@ sys.exit(int(env.get("TEST_EXIT",0)))
         self.assertEqual(p.returncode, status, p.stderr)
         return p.stdout
 
+    def test_account_overview_is_read_only(self):
+        self.assertEqual(self.call("account", "list").splitlines(), [
+            "CLI       ACCOUNTS", "claude    default", "codex     default",
+            "grok      default", "agy       default"])
+        self.assertFalse(self.accounts.exists())
+        for name in ("work", "lab"):
+            self.call("account", "prepare", "codex", name)
+        (self.accounts / "codex/link").symlink_to(self.accounts / "codex/lab")
+        self.assertEqual(self.call("account", "list").splitlines()[2], "codex     default, lab, work")
+        self.assertEqual(self.call("account", "list", "codex"), "default\nlab\nwork\n")
+        for extra in (("",), ("invalid",), ("codex", "extra")):
+            self.call("account", "list", *extra, status=2)
+        self.assertFalse(self.calls.exists())
+
     def test_setup_two_accounts_and_select_without_leaks(self):
         self.start(provider="claude")
         self.answer("Profile name [default]: ", "")
