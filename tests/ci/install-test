@@ -18,7 +18,9 @@ install_local() {
 }
 
 check_install() {
-    local file
+    local file completion=${1%/bin}/share/bash-completion/completions/h-agent
+    test "$(stat -c %a "$completion")" = 644
+    cmp h-app/h-agent-completion.bash "$completion"
     for file in h-agent seedProfile setupConfigDir h-agent-profile-lib.sh h-agent-launch-profile.sh h-agent-capture; do
         test -x "$1/$file"
         cmp "h-app/$file" "$1/$file"
@@ -76,6 +78,7 @@ pin_install 0 >/dev/null
 check_install "$tmp/pin/.local/bin"
 {
     echo "$base/install.sh"
+    echo "$base/h-app/h-agent-completion.bash"
     for file in "$tmp/pin/.local/bin/"*; do echo "$base/h-app/${file##*/}"; done
 } | sort | diff - <(sort "$tmp/urls")
 # The pinned commit itself predates serve and installs exactly these ten
@@ -103,6 +106,7 @@ test ! -e "$tmp/pin/partial"
 make install PREFIX=/opt/h-agent DESTDIR="$tmp/package" >/dev/null
 check_install "$tmp/package/opt/h-agent/bin"
 make uninstall PREFIX=/opt/h-agent DESTDIR="$tmp/package" >/dev/null
+test ! -e "$tmp/package/opt/h-agent/share/bash-completion/completions/h-agent"
 rmdir "$tmp/package/opt/h-agent/bin"
 
 home=$tmp/home

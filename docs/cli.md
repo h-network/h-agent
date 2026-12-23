@@ -18,6 +18,34 @@ h-agent agy
 
 Run one command at a time. Exit the native interface to return to the shell.
 
+### Bash completion
+
+Press Tab to complete a word or Tab twice to list choices. With `bash-completion`
+enabled, Bash loads the installed script on demand from the standard completion
+directories. To enable it in the current shell after a default install, run
+
+```bash
+source "$HOME/.local/share/bash-completion/completions/h-agent"
+```
+
+From a checkout, use `source ./h-app/h-agent-completion.bash` instead.
+
+| Type before pressing Tab | Choices |
+|---|---|
+| `h-agent run ` | Provider CLIs and run options |
+| `h-agent run codex --account ` | Default and saved Codex accounts |
+| `h-agent --profile ` | Saved launch profiles |
+| `h-agent serve --client telegram:` | Saved bot names |
+| `h-agent serve --manage read,` | Remaining management groups |
+| `h-agent run --session ` | Named h-agent conversations |
+| `h-agent pair ` | Sessions with a saved serve token |
+
+Completion looks up names from local filenames without opening credentials or
+transcripts. It also suggests shell variable names after `$`, exported names for
+`--token-env`, and commands after `mcp add NAME --`. It never launches a provider
+or queries a remote roster. Native session IDs and vendor-specific flags stay
+with the vendor CLI. Bash handles assignments before the command.
+
 ### Check interactive context
 
 From another shell under the same OS user, run a read-only check for the

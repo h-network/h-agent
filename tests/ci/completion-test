@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export HOME=$tmp XDG_CONFIG_HOME="$tmp/config with spaces"
+unset AGENT_CLI
+cd "$tmp"
+# shellcheck source=/dev/null
+source "$root/h-app/h-agent-completion.bash"
+[[ $(complete -p h-agent) == 'complete -F _h_agent_complete h-agent' ]]
+
+# Use Readline's word boundaries. No executable, including h-agent, is
+# available during completion. Run under nounset like a strict shell.
+suggest() {
+    local PATH=/nonexistent
+    COMP_WORDS=(h-agent "$@")
+    COMP_CWORD=$#
+    _h_agent_complete
+}
+
+has() {
+    local item
+    for item in "${COMPREPLY[@]}"; do [[ $item != "$1" ]] || return 0; done
+    echo "Missing '$1' for ${COMP_WORDS[*]}, got ${COMPREPLY[*]}" >&2
+    exit 1
+}
+
+only() {
+    [[ ${#COMPREPLY[@]} == "$#" ]] || {
+        echo "Expected '$*' for ${COMP_WORDS[*]}, got ${COMPREPLY[*]}" >&2
+        exit 1
+    }
+    for item in "$@"; do has "$item"; done
+}
+
+suggest ''
+has serve
+has run
+has --profile
+suggest run ''
+has codex
+has agy
+has --session
+suggest run codex --effort x
+only xhigh
+suggest run claude --effort m
+only medium max
+suggest run grok --effort x
+only
+suggest run --session demo --input-format ''
+only text
+suggest run claude --mo
+only --model
+suggest agy m
+only mcp
+AGENT_NAME=lab-router suggest --log lab-
+only lab-router
+suggest serve --client ''
+only web telegram
+suggest run --account ''
+only default
+suggest session list --
+only --json
+suggest setup voice ''
+only edge
+suggest probeProvider --cli ''
+only claude codex grok
+suggest mcp add demo --url https : //example.test --t
+only --token-env --token-file
+suggest run codex --stream --j
+only
+suggest run claude -- --s
+only
+suggest run --input-format = json --s
+only --stream
+suggest serve --client web --w
+only --web-bind
+suggest serve --client web --v
+only
+suggest serve --client telegram --voice =
+only edge
+suggest serve --port 0 --po
+only
+suggest serve --client telegram --voice edge --v
+only
+suggest serve --manage read,p
+only read,probe
+suggest serve --manage read,r
+only
+suggest serve --web-bind 127.0.0.1 : 87
+only 8787
+test ! -e "$XDG_CONFIG_HOME"
+test ! -e "$HOME/.h-agent"
+
+cfg=$XDG_CONFIG_HOME/h-agent
+mkdir -p "$cfg"/{accounts/{codex/{default,office},claude/other},clients/telegram,profiles,serve} \
+    "$HOME/.h-agent/sessions"
+touch "$cfg/clients/telegram/work.json" "$cfg/profiles/lab.json" "$cfg/serve/mobile.token" \
+      "$HOME/.h-agent/sessions/ospf.jsonl" "$HOME/.h-agent/sessions/demo.lock"
+# Only safe file names, never file contents, are candidates.
+printf 'secret' >"$cfg/clients/telegram/work.json"
+ln -s work.json "$cfg/clients/telegram/link.json"
+mkfifo "$cfg/clients/telegram/pipe.json"
+touch "$cfg/clients/telegram/\$(touch PWNED).json" "$cfg/clients/telegram/bad..name.json"
+
+suggest --profile = la
+only lab
+suggest --profile=l
+only --profile=lab
+suggest --profile lab run codex --account ''
+only default office
+suggest account login claude o
+only other
+suggest session info codex --account o
+only office
+suggest account status agy ''
+only default
+suggest profile check l
+only lab
+suggest setup telegram ''
+only work
+suggest serve --client = te
+only telegram telegram:work
+suggest serve --client telegram :
+only work
+suggest serve --client = telegram : wo
+only work
+suggest serve --client=telegram:w
+only --client=telegram:work
+suggest serve --client telegram : work --voi
+only --voice --voice=edge
+suggest pair m
+only mobile
+suggest serve os
+only ospf
+suggest serve --client telegram : work os
+only ospf
+suggest --profile lab serve --client web os
+only ospf
+suggest serve demo os
+only
+suggest run --session os
+only ospf
+suggest session forget ''
+only ospf
+export H_AGENT_TEST_KEY=secret
+suggest mcp add demo --url example --token-env H_AGENT_TEST_
+only H_AGENT_TEST_KEY
+suggest run "\$H_AGENT_TEST_"
+only "\$H_AGENT_TEST_KEY"
+suggest session info codex --cwd "$tmp/conf"
+only "$XDG_CONFIG_HOME"
+touch "$tmp/cert.pem"
+suggest serve --tls-cert "$tmp/cert"
+only "$tmp/cert.pem"
+# An executable on PATH is suggested only in the command position.
+printf '#!/bin/sh\n: >PWNED\n' >"$tmp/test-mcp-server"
+chmod 755 "$tmp/test-mcp-server"
+COMP_WORDS=(h-agent mcp add example -- test-mcp)
+COMP_CWORD=5
+PATH="$tmp" _h_agent_complete
+only test-mcp-server
+suggest mcp add example -- test-mcp-server --h
+only
+test ! -e PWNED
+echo 'ok - Bash completion'

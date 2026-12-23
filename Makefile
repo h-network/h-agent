@@ -1,5 +1,6 @@
 PREFIX ?= /usr/local
 bindir ?= $(PREFIX)/bin
+completiondir ?= $(PREFIX)/share/bash-completion/completions
 python_modules := h_agent_run.py h_agent_adapters.py h_agent_context.py h_agent_session_info.py h_agent_dialogue.py h_agent_account.py \
 	h_agent_client.py h_agent_setup.py h_agent_voice.py h_agent_messages.py h_agent_telegram.py h_agent_profile.py \
 	h_agent_serve.py h_agent_serve_cli.py h_agent_serve_options.py h_agent_manage.py h_agent_pair.py
@@ -12,6 +13,8 @@ all:
 
 install:
 	install -d "$(DESTDIR)$(bindir)"
+	install -d "$(DESTDIR)$(completiondir)"
+	install -m 0644 h-app/h-agent-completion.bash "$(DESTDIR)$(completiondir)/h-agent"
 	install -m 0644 $(addprefix h-app/,$(python_modules)) "$(DESTDIR)$(bindir)/"
 	install -m 0755 h-app/h-agent "$(DESTDIR)$(bindir)/h-agent"
 	install -m 0755 h-app/seedProfile "$(DESTDIR)$(bindir)/seedProfile"
@@ -21,6 +24,7 @@ install:
 	install -m 0755 h-app/h-agent-capture "$(DESTDIR)$(bindir)/h-agent-capture"
 
 uninstall:
+	rm -f "$(DESTDIR)$(completiondir)/h-agent"
 	rm -f $(foreach module,$(python_modules),"$(DESTDIR)$(bindir)/$(module)")
 	rm -f "$(DESTDIR)$(bindir)/h-agent"
 	rm -f "$(DESTDIR)$(bindir)/seedProfile"
@@ -31,6 +35,7 @@ uninstall:
 
 test:
 	./tests/ci/h-agent-test
+	./tests/ci/completion-test
 	./tests/ci/grok-test
 	./tests/ci/h-agent-capture-test
 	./tests/ci/probe-provider-test
