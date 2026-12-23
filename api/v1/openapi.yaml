@@ -729,6 +729,7 @@
           "subagents": {"type":"boolean"},
           "web_search": {"type":"boolean"},
           "cloud_mcp": {"type":"boolean"},
+          "auto_compact": {"oneOf":[{"const":false},{"type":"integer","minimum":1,"maximum":999999999}],"description":"Claude only. False disables automatic compaction."},
           "tools": {"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string"}}
         },
         "additionalProperties": false
@@ -753,7 +754,7 @@
           "cloud_mcp": {"type":"boolean","description":"When true, leave provider-managed connector discovery to the CLI. False or omitted requests disabling discovery on supported CLIs."},
           "skip_permissions": {"type":"boolean"},
           "context_window": {"type":"integer","minimum":0},
-          "auto_compact": {"type":"integer","minimum":0}
+          "auto_compact": {"oneOf":[{"const":false},{"type":"integer","minimum":1,"maximum":999999999}]}
         }
       },
       "ProviderInfo": {

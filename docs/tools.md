@@ -70,8 +70,10 @@ supported launches. Use `AGENT_CAPTURE=0` to disable launcher wiring.
   It runs the capture script when h-agent supplies its path.
 
 One capture script serves all four. It converts each CLI's payload into a
-record containing **commands and metadata
-only** — event, tool name, the command, the tool-use/session ids, and the cwd.
+record with the event, tool name, command, tool-use and session IDs, and
+working directory. If a hook provides `transcript_path`, the local log
+also keeps that absolute JSONL path (up to 4096 characters). Capture never
+opens that path. Treat hook metadata as untrusted input.
 Prompts and tool output are never logged. The log is created mode `600` at
 `AGENT_CAPTURE_FILE`. agy hooks are synchronous and require a control response,
 which the capture always emits first, so capture can never block or deny an agy

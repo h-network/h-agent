@@ -84,7 +84,7 @@ For a [local browser](docs/serve.md#local-web-ui), install with `H_AGENT_INSTALL
 | Guide | What it covers |
 | --- | --- |
 | [Install and upgrade](docs/install.md) | Existing CLIs, pinned installs, private defaults and packaging |
-| [CLI reference](docs/cli.md) | Interactive launches, scripts, sessions, history limits and streaming |
+| [CLI reference](docs/cli.md) | Interactive launches, [dialogue export](docs/cli.md#export-interactive-dialogue), scripts, history limits and streaming |
 | <a name="vendor-accounts"></a><a name="launch-profiles"></a><a name="named-profiles"></a>[Accounts and profiles](docs/profiles.md) | Separate logins, model selection, effort and launch settings |
 | [Local inference](docs/local-inference.md) | Probe an endpoint, save a profile and use a local model |
 | <a name="mcp-servers"></a>[MCP and logs](docs/tools.md) | Stdio, HTTPS, provider connectors and command capture |

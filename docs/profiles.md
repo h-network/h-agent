@@ -182,7 +182,7 @@ retains its legacy value of `1`.
 | `skip_permissions` | `true` for externally sandboxed sessions |
 | `memory`, `subagents`, `web_search` | `false` requests disabling each feature where supported. `true` leaves native behavior in place |
 | `cloud_mcp` | `false` requests disabling [provider-managed connectors](tools.md#provider-managed-connectors). `true` leaves native behavior in place |
-| `auto_compact` | Target 600000 tokens where supported |
+| `auto_compact` | Target 600000 tokens where supported. Boolean `false` requires [automatic compaction off](#automatic-compaction). |
 | `context_window` | Unset. Optional model capacity in tokens. See [local inference](local-inference.md#local-inference) |
 
 agy keeps its native memory, subagent and web search behavior. For hosted
@@ -195,7 +195,7 @@ and effort, booleans for switches, and token counts from 1 to 999999999 (integer
 Names use up to 200 ASCII letters, digits, underscores, hyphens and dots, with no
 leading dot or `..`. Missing named files, invalid fields and unknown keys
 stop the launch. Keep credentials out of these files. Launch profiles leave
-login directories, explicit MCP registrations, capture hooks and idle compaction settings alone.
+login directories, explicit MCP registrations and capture hooks alone.
 
 ### Preferences by CLI
 
@@ -224,12 +224,41 @@ four sections, including providers you haven't installed.
 | `model` | All four hosted CLIs. A profile with `provider_url` requires one shared model and rejects nested model choices. An environment endpoint and model override the profile. |
 | `effort` | All four accept `low`, `medium`, `high` and `""` (native default). Claude also accepts `xhigh` and `max`. Codex also accepts `minimal` and `xhigh`. Model support varies. |
 | `memory`, `web_search`, `subagents`, `cloud_mcp` | Claude, Codex and Grok use the same boolean behavior as the shared fields. |
+| `auto_compact` | Claude accepts a positive token target or `false`. |
 | `tools` | Claude and Grok accept a nonempty array of unique built-in tool names. Use the vendor's exact spelling. This sets `--tools` and leaves MCP registrations and tool approvals independent. |
 
 Explicit native options, including `--tools`, win over the profile.
 `AGENT_CLAUDE_TOOLS` overrides Claude's saved list. Selecting a different
 CLI in the same session applies its own section on that turn. Login,
 credentials and permission bypass cannot be set in a provider section.
+
+### Automatic compaction
+
+If you manage rollover yourself, use `AGENT_AUTO_COMPACT=0 h-agent claude`
+or put the following in a launch profile shared across CLIs.
+
+```json
+{"providers":{"claude":{"auto_compact":false}}}
+```
+
+This sets `DISABLE_AUTO_COMPACT=1` for Claude, omits the automatic window
+flag and disables idle compaction for that launch. Manual `/compact`
+remains available. Monitor context yourself. A full window can stop a turn.
+
+A top-level `{"auto_compact":false}` or `AGENT_AUTO_COMPACT=0` requires a
+real off switch for **every** selected CLI. Codex, Grok and agy have
+thresholds without a verified off switch. These launches fail before the
+CLI runs. Use the Claude section above to retain normal behavior elsewhere.
+JSON `0`, `true` and strings are invalid. Positive integer targets keep
+their existing meaning.
+
+`AGENT_AUTO_COMPACT=1` overrides a profile opt-out for one launch and
+restores the built-in target if no positive target was selected. Unset
+or empty uses the profile. A conflicting native `--autocompact` or
+`DISABLE_AUTO_COMPACT` value other than `1` with an explicit off request
+fails validation. h-agent leaves native authentication and management
+commands alone. These settings apply to interactive launches, fork, run
+and served prompts.
 
 ## Named profiles
 
