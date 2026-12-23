@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 APP = Path(__file__).resolve().parents[2] / "h-app"
 sys.path.insert(0, str(APP))
@@ -553,7 +554,24 @@ class HostRequests(Base):
         self.assertEqual((self.home / "calls").read_text().splitlines(),
                          [str(self.bin / "codex"), "login", "--device-auth"])
 
-    def test_deny_decline_expiry_and_cancel_never_launch(self):
+    def test_cancel_during_lock_setup_removes_request_files(self):
+        with mock.patch.dict(os.environ, self.env), \
+                mock.patch.object(manage_mod.fcntl, "flock", side_effect=manage_mod.Cancel):
+            with self.assertRaises(manage_mod.Cancel):
+                manage_mod.host(mock.Mock(), {"action": "native.fork", "provider": "codex"})
+        self.assertEqual(list(self.dir.iterdir()), [])
+
+    def test_cancel_as_soon_as_consent_is_pending(self):
+        # Race the worker's first poll, before it normally goes to sleep.
+        for _ in range(10):
+            proc, ident = self.start({"action": "native.fork", "provider": "codex"})
+            proc.terminate()
+            self.assertEqual(self.finish(proc)["type"], "run.cancelled")
+            self.assertEqual(list(self.dir.iterdir()), [])
+        self.assertEqual(self.cli("--deny", ident).returncode, 1)
+        self.assertFalse((self.home / "calls").exists())
+
+    def test_deny_decline_and_expiry_never_launch(self):
         proc, ident = self.start({"action": "account.login", "provider": "codex", "account": "work"})
         self.assertIn("Not run", self.cli("--consent", ident, tty_input="n\n"))
         self.assertIn("Not run", self.cli("--consent", ident, tty_input="\x04"))
@@ -562,10 +580,6 @@ class HostRequests(Base):
         proc, ident = self.start({"action": "tui", "provider": "claude"}, consent_seconds=1)
         self.assertEqual(self.finish(proc)["error"]["code"], "consent_expired")
         self.assertNotIn(ident, self.cli("--requests").stdout)
-        proc, ident = self.start({"action": "native.fork", "provider": "codex"})
-        proc.send_signal(signal.SIGTERM)
-        self.assertEqual(self.finish(proc)["type"], "run.cancelled")
-        self.assertEqual(self.cli("--deny", ident).returncode, 1)
         self.assertFalse((self.home / "calls").exists())
         self.assertEqual(list(self.dir.iterdir()), [])
 
