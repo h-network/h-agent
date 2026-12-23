@@ -35,24 +35,33 @@ from h_agent_client import load_client, telegram_api_base, validate_name, valida
 
 DEFAULT_PORTS = range(8765, 8800)
 LOOPBACK = "127.0.0.1"
-USAGE = ("usage: h-agent serve [--bind IPv4] [--port N] [--tls-cert FILE --tls-key FILE]\n"
-         "                     [--client telegram[:NAME] [--voice|--voice=edge] | web [--web-bind HOST:PORT]]\n"
-         "                     [--manage GROUPS] SESSION\n"
-         "       h-agent serve --requests | --consent ID | --deny ID\n\n"
-         "Pair native clients with h-agent pair SESSION on a running TLS listener.\n"
-         "Default: first free port in 8765-8799 on 127.0.0.1. --port N is fixed,\n"
-         "or use --port 0 for an OS-assigned port. --bind 0.0.0.0 listens on all\n"
-         "IPv4 interfaces. Outside loopback supply both TLS files and a bearer from\n"
-         "'h-agent setup serve SESSION' or H_AGENT_SERVE_TOKEN. Use PEM files.\n"
-         "Managed clients get a separate temporary credential on loopback.\n\n"
-         "Use --client web for a local browser (127.0.0.1:8787 by default).\n"
-         "--web-bind takes 127.0.0.1:PORT or [::1]:PORT. Open the private link\n"
-         "from the announced file within two minutes.\n\n"
-         "Use 'h-agent setup telegram [NAME]' to pair a bot. An explicit name always\n"
-         "uses that saved bot. Plain telegram uses the environment pair or the saved default.\n"
-         "Use 'h-agent setup voice' for offline Bryce (--voice).\n"
-         "Use 'h-agent setup voice edge' for Ryan (--voice=edge or --voice edge SESSION).\n"
-         "Microsoft receives spoken text with Ryan. '--voice edge' alone uses Bryce for session edge.\n")
+USAGE = """usage: h-agent serve [OPTIONS] SESSION
+
+API
+  --bind IPv4                 Listen on this address (default 127.0.0.1)
+  --port N                    Fix a port or use 0 for an OS-assigned port
+  --tls-cert FILE             PEM certificate for HTTPS
+  --tls-key FILE              Matching private key
+  --manage GROUPS             Enable read,log,accounts,probe,mcp,host as needed
+
+Default port range is 8765-8799. The first free port wins.
+Outside loopback, use TLS and a bearer from h-agent setup serve SESSION.
+
+Clients
+  --client web                Start the browser UI on 127.0.0.1:8787
+  --web-bind HOST:PORT        Change the browser's loopback address
+  --client telegram[:NAME]    Use the default bot or a saved bot
+  --voice                     Speak Telegram replies offline
+  --voice edge                Send spoken text to Microsoft for online speech
+
+Local approvals
+  h-agent serve --requests | --consent ID | --deny ID
+
+Examples
+  h-agent serve api
+  h-agent serve --client web chat
+  h-agent serve --client telegram:work --voice chat
+"""
 CLIENT_MODULE = "h_ui.surfaces.telegram"
 WEB_MODULE = "h_ui.surfaces.web"
 UI_REVISION = "07563db20fd78baef672858fb25f1e47b26e7f97"

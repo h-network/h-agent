@@ -804,7 +804,34 @@ for args in '' 'prepare codex' 'status codex a b' 'remove codex a' 'login nope a
 done
 unset XDG_CONFIG_HOME
 
-# --help shows the banner.
-assert_has_sub "$("$root/h-agent" --help 2>&1)" 'h-network/h-agent'
+# Launcher help is a compact reference. It must not depend on vendor access.
+output=$("$root/h-agent" --help)
+assert_has_sub "$output" 'h-network/h-agent'
+assert_has_sub "$output" 'unattended permissions'
+assert_has_sub "$output" 'Quick start (Bash)'
+awk 'length > 80 {exit 1}' <<<"$output" || fail 'wide top-level help'
+quick=$(sed '1,/^Quick start (Bash)$/d' <<<"$output")
+bash -n <<<"$quick" || fail 'quick start shell syntax'
+assert_lacks "$quick" 'export '
+for sample in 'account login codex' 'h-agent codex' 'serve --client web' \
+        'serve --client telegram:' 'serve api' 'pair mobile'; do
+    assert_has_sub "$quick" "$sample"
+done
+help_home=$tmp/help
+mkdir "$help_home"
+for command in account 'account login' 'account list' run setup 'setup telegram' \
+        pair serve fork session 'session list' 'session fork' 'session export' \
+        'session info' profile 'profile list' mcp 'mcp add' probeProvider --log; do
+    read -r -a words <<<"$command"
+    output=$(HOME="$help_home" COLUMNS=80 "$root/h-agent" "${words[@]}" --help) || fail "help: $command"
+    assert_has_sub "$output" "usage: h-agent ${words[0]}"
+    assert_lacks "$output" 'ARG='
+    awk 'length > 80 {exit 1}' <<<"$output" || fail "wide help: $command"
+done
+[ -z "$(ls -A "$help_home")" ] || fail 'help created configuration'
+output=$("$root/h-agent" account --help)
+assert_has_sub "$output" 'login CLI [NAME]'
+assert_has_sub "$output" 'list [CLI]'
+[ "$(wc -l <<<"$output")" -le 15 ] || fail 'account help no longer fits on one screen'
 
 printf 'ok - h-agent behavior\n'

@@ -84,7 +84,7 @@ gives the installer a nonzero exit status.
 ## Upgrades and private defaults
 
 Sign in separately for the private default, for example with
-`h-agent account login codex default`. Running `codex` directly still uses
+`h-agent account login codex`. Running `codex` directly still uses
 its native configuration. h-agent leaves earlier settings and hooks in place,
 including any global agy hooks. It never migrates credentials or history.
 

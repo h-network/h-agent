@@ -322,17 +322,30 @@ def run(argv):
         return runner.finish(result, ctx)
 
 
-SESSION_USAGE = ("usage: h-agent session list [--json]\n       h-agent session forget [--] NAME\n"
-                 "       h-agent session fork SOURCE TARGET [--turn N | --run-id ID]\n"
-                 "       h-agent session export CLI ID [--account NAME] [--cwd DIR] [--json]\n"
-                 "       h-agent session info CLI [--account NAME] [--cwd DIR] [--session-id ID] [--pid PID] [--json]\n")
+SESSION_USAGE = """usage: h-agent session COMMAND
+
+Saved conversations
+  list [--json]           Show local session names
+  fork SOURCE TARGET      Copy a conversation through a turn or the end
+  forget [--] NAME        Delete a local transcript
+
+Native sessions
+  info CLI                Show the latest context use as JSON
+  export CLI ID           Export user and assistant messages as JSON
+
+Use h-agent session COMMAND --help for options.
+
+Examples
+  h-agent session fork lab draft --turn 2
+  h-agent session info codex --cwd .
+"""
 
 
 def session_fork(argv):
     import argparse
     parser = argparse.ArgumentParser(
         prog="h-agent session fork", allow_abbrev=False,
-        description="Copy a saved conversation to a new name, through the selected turn or the end.")
+        description="Copy a conversation through the selected turn or the end.")
     parser.add_argument("source", metavar="SOURCE")
     parser.add_argument("target", metavar="TARGET")
     point = parser.add_mutually_exclusive_group()
@@ -368,6 +381,9 @@ def session(argv):
     if argv in (["-h"], ["--help"], ["help"]):
         sys.stdout.write(SESSION_USAGE)
         return 0
+    if argv in (["list", "--help"], ["list", "-h"]):
+        print("usage: h-agent session list [--json]")
+        return 0
     if argv in (["list"], ["list", "--json"]):
         try:
             names = list_sessions()
@@ -382,7 +398,8 @@ def session(argv):
         return 0
     # Only after -- may a name start with a dash, so no option deletes.
     if argv[:1] == ["forget"] and argv[1:2] in (["-h"], ["--help"]):
-        sys.stdout.write(SESSION_USAGE)
+        print("usage: h-agent session forget [--] NAME")
+        print("Use -- before names that start with a dash.")
         return 0
     if argv[1:2] == ["--"]:
         argv = argv[:1] + argv[2:]

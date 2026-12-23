@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "h-agent REST and streaming API",
-    "version": "1.5.0",
+    "version": "1.6.0",
     "description": "One server per agent. One active job across all conversations. Never automatically resubmit an uncertain POST. See docs/serve.md."
   },
   "servers": [
@@ -93,6 +93,51 @@
           },
           "400": {"$ref":"#/components/responses/Error400"},
           "401": {"$ref":"#/components/responses/Error401"}
+        }
+      }
+    },
+    "/api/v1/attachments": {
+      "post": {
+        "operationId":"uploadAttachment", "tags":["Attachments"],
+        "summary":"Stage one raw file for a run",
+        "description":"Requires Content-Length. Uploads are private to the submitting bearer for 900 seconds or until run.started. Duplicate uploads receive different IDs. At most 16 pending per server.",
+        "parameters":[{"in":"query","name":"filename","required":true,"description":"UTF-8 basename up to 200 bytes. No control characters, separators, leading dot or dash, or surrounding whitespace.","schema":{"type":"string","minLength":1,"maxLength":200}}],
+        "requestBody":{"required":true,"content":{"*/*":{"schema":{"type":"string","format":"binary","minLength":1,"maxLength":10485760}}}},
+        "responses":{
+          "201":{"description":"Staged","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Attachment"}}}},
+          "400":{"$ref":"#/components/responses/Error400"},
+          "401":{"$ref":"#/components/responses/Error401"},
+          "413":{"$ref":"#/components/responses/Error413"},
+          "415":{"description":"Invalid media type","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}},
+          "429":{"description":"attachment_quota","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}},
+          "503":{"$ref":"#/components/responses/Error503"}
+        }
+      }
+    },
+    "/api/v1/attachments/{id}": {
+      "get": {
+        "operationId":"downloadAttachment", "tags":["Attachments"],
+        "summary":"Download a pending upload or a retained job file",
+        "parameters":[{"in":"path","name":"id","required":true,"schema":{"$ref":"#/components/schemas/AttachmentId"}}],
+        "responses":{
+          "200":{"description":"Raw snapshot. All authorized agent clients can access claimed files until job eviction or shutdown.",
+            "headers":{"Content-Disposition":{"schema":{"type":"string"}},"Cache-Control":{"schema":{"const":"no-store"}},"X-Content-Type-Options":{"schema":{"const":"nosniff"}}},
+            "content":{"*/*":{"schema":{"type":"string","format":"binary"}}}},
+          "400":{"$ref":"#/components/responses/Error400"},
+          "401":{"$ref":"#/components/responses/Error401"},
+          "404":{"$ref":"#/components/responses/Error404"}
+        }
+      },
+      "delete": {
+        "operationId":"discardAttachment", "tags":["Attachments"],
+        "summary":"Discard a pending upload with its original bearer",
+        "parameters":[{"in":"path","name":"id","required":true,"schema":{"$ref":"#/components/schemas/AttachmentId"}}],
+        "responses":{
+          "200":{"description":"Discarded","content":{"application/json":{"schema":{"type":"object","required":["deleted"],"properties":{"deleted":{"$ref":"#/components/schemas/AttachmentId"}}}}}},
+          "400":{"$ref":"#/components/responses/Error400"},
+          "401":{"$ref":"#/components/responses/Error401"},
+          "404":{"$ref":"#/components/responses/Error404"},
+          "409":{"$ref":"#/components/responses/Error409"}
         }
       }
     },
@@ -820,6 +865,10 @@
             "required": ["messages","prompt_bytes","body_bytes","history"],
             "properties": {
               "messages": {"const":2},
+              "attachments": {"const":4},
+              "attachment_bytes": {"const":10485760},
+              "attachment_ttl_s": {"const":900},
+              "attachment_pending": {"const":16},
               "idempotency_key_bytes": {"const":128,"description":"Presence signals support for keyed run submissions."},
               "prompt_bytes": {"type":"integer","minimum":0},
               "body_bytes": {"type":"integer","minimum":0},
@@ -921,10 +970,25 @@
           }
         ]
       },
+      "AttachmentId": {"type":"string","pattern":"^[a-f0-9]{32}$"},
+      "Attachment": {
+        "type":"object","required":["attachment_id","filename","mime_type","size_bytes","direction"],
+        "properties":{
+          "attachment_id":{"$ref":"#/components/schemas/AttachmentId"},
+          "filename":{"type":"string","minLength":1,"maxLength":200},
+          "mime_type":{"type":"string"},
+          "size_bytes":{"type":"integer","minimum":1,"maximum":10485760},
+          "direction":{"enum":["in","out"]}
+        }
+      },
+      "Attachments": {"type":"array","maxItems":8,"items":{"$ref":"#/components/schemas/Attachment"}},
       "RunRequest": {
         "type": "object",
-        "oneOf": [{"required":["prompt"]},{"required":["messages"]}],
+        "anyOf": [{"required":["prompt"]},{"required":["messages"]},{"required":["attachment_ids"]}],
+        "not": {"required":["prompt","messages"]},
         "properties": {
+          "attachment_ids": {"type":"array","minItems":1,"maxItems":4,"uniqueItems":true,"items":{"$ref":"#/components/schemas/AttachmentId"}},
+          "return_attachments": {"type":"boolean","default":false,"description":"Give the agent a per-run outbox for up to four reply files."},
           "messages": {
             "description": "One turn. Join the messages with two newlines before applying the prompt byte limit.",
             "type": "array", "minItems": 1, "maxItems": 2,
@@ -1133,6 +1197,8 @@
           "sequence": {"type":"integer","minimum":1},
           "action": {"type":"string"},
           "type": {"const":"run.completed"},
+          "attachment_error": {"enum":["invalid_reply_file","too_many_files","outbox_unavailable"]},
+          "attachments": {"$ref":"#/components/schemas/Attachments"},
           "tool_repetition": {"$ref":"#/components/schemas/ToolRepetition"},
           "duration_ms": {"type":"integer","minimum":0},
           "model": {"type":"string"},
@@ -1170,6 +1236,7 @@
           "sequence": {"type":"integer","minimum":1},
           "action": {"type":"string"},
           "type": {"const":"run.failed"},
+          "attachments": {"$ref":"#/components/schemas/Attachments"},
           "tool_repetition": {"$ref":"#/components/schemas/ToolRepetition"},
           "duration_ms": {"type":"integer","minimum":0},
           "model": {"type":"string"},
@@ -1198,6 +1265,7 @@
           "sequence": {"type":"integer","minimum":1},
           "action": {"type":"string"},
           "type": {"const":"run.cancelled"},
+          "attachments": {"$ref":"#/components/schemas/Attachments"},
           "tool_repetition": {"$ref":"#/components/schemas/ToolRepetition"},
           "duration_ms": {"type":"integer","minimum":0},
           "model": {"type":"string"},
@@ -1297,6 +1365,7 @@
               "required": ["run_id","prompt","response","completed_at"],
               "properties": {
                 "run_id": {"$ref":"#/components/schemas/RunId"},
+                "attachments": {"$ref":"#/components/schemas/Attachments"},
                 "prompt": {"type":"string"},
                 "response": {"type":"string"},
                 "completed_at": {

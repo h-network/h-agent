@@ -26,7 +26,8 @@ Add another profile? [y/N] n
 ```
 
 ```sh
-h-agent account list claude
+h-agent account list                             # all providers
+h-agent account list claude                      # one name per line
 h-agent claude                                   # default
 AGENT_ACCOUNT=work h-agent claude                 # interactive
 h-agent run claude --account work "Hello"         # one turn
@@ -50,8 +51,9 @@ Session history still belongs to the session name and can cross accounts.
 Press Enter at the hidden prompt to keep an existing token. Without a saved
 token, choose whether to sign in now. Answering no prepares the directory
 and leaves any existing native login intact. Each account is saved separately.
-`account list` shows the implicit default and private account names without
-calling the provider or checking sign-in.
+`account list` groups names by provider. Each row starts with the implicit
+`default` account. Add a provider for one name per line. Neither form
+starts a vendor CLI or checks sign-in.
 
 Claude and Grok tokens are stored in plaintext in the selected private
 directory as `.h-agent-token` (mode `0600`). Rerun setup for the same
@@ -69,6 +71,7 @@ default account. The named-account conflict checks below still apply.
 You can also prepare an account or start the native sign-in directly.
 
 ```sh
+h-agent account login codex                      # default account
 h-agent account prepare codex work
 h-agent account login codex work
 h-agent account status codex work
@@ -78,7 +81,8 @@ h-agent run codex --account work --json "Summarize this repository"
 
 `prepare` only creates the empty directory and prints its path. It is
 safe to repeat and optional before `login`. To sign in directly, run
-`h-agent account login <cli> NAME [native login options]`. After checking
+`h-agent account login <cli> [NAME] [native login options]`. Omit `NAME` to select
+`default`, even when `AGENT_ACCOUNT` is set. After checking
 for conflicts, h-agent prepares the directory and starts the vendor's
 sign-in command. For accounts other than `default`, status and ordinary
 launches require an existing directory.
@@ -92,7 +96,7 @@ at launch without a separate status check.
 | Grok | `GROK_HOME` | `grok login` | Saved key or local `auth.json` file check |
 | agy | Default only | `agy login` | `agy login --status` |
 
-For both `default` and named accounts, `h-agent account login codex NAME`
+For both `default` and named accounts, `h-agent account login codex [NAME]`
 uses a device code so you can sign in from a browser on another machine.
 Keep the code private. If you supply native login options, h-agent passes
 them through unchanged and omits the default flag. For example,

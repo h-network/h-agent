@@ -192,6 +192,73 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"synthetic 
         with self.assertRaises(ValueError):
             service.create_server("../demo", 0, TOKEN, {})
 
+    def test_attachment_scope_replay_and_busy(self):
+        self.start_tls()
+        local_token = "synthetic-managed-client"
+        local = self.server.loopback_listener(local_token)
+        self.serve(local)
+        other = dict(token=local_token, listener=local)
+        upload = "/api/v1/attachments"
+        meta = self.request(upload + "?filename=lab.txt", b"secret-file-bytes", 201, **other)
+        ident = meta["attachment_id"]
+        link = upload + "/" + ident
+        body = {"attachment_ids": [ident], "prompt": "my caption"}
+        self.request(link, status=404)
+        self.request(link, method="DELETE", status=404)
+        self.request(RUNS, body, 404)
+        path = self.start("BLOCK")
+        self.request(RUNS, body, 409, **other)
+        self.assertEqual(self.request(link, live=True, **other).read(), b"secret-file-bytes")
+        self.request(path + "/cancel", "", 202)
+        self.request(path + "/events")
+        job = self.request(RUNS, body, 202, key="file1", **other)
+        events = self.request(RUNS + "/" + job["run_id"] + "/events")
+        self.assertNotIn("secret-file-bytes", json.dumps(events))
+        self.assertEqual(events[-1]["attachments"], [meta])
+        self.assertEqual(self.request(link, live=True).read(), b"secret-file-bytes")
+        self.assertEqual(self.request(RUNS, body, 202, key="file1", **other), job)
+        self.request(RUNS, dict(body, prompt="changed"), 409, key="file1", **other)
+        self.request(RUNS, body, 404, key="file2", **other)
+        self.request(link, method="DELETE", status=409)
+        self.assertEqual(len(self.transcript.read_text().splitlines()), 1)
+
+    def test_refused_launch_preserves_upload(self):
+        item = self.request("/api/v1/attachments?filename=one", b"saved", 201)
+        body = {"attachment_ids": [item["attachment_id"]], "return_attachments": True}
+        with patch.object(service.subprocess, "Popen", side_effect=OSError):
+            self.request(RUNS, body, 503)
+        self.assertFalse(self.server.uploads.pending[item["attachment_id"]].reserved)
+        accepted = self.request(RUNS, body, 202)
+        event = self.request(RUNS + "/" + accepted["run_id"] + "/events")[-1]
+        self.assertEqual(event["attachments"], [item])
+
+    def test_attachment_validation_expiry_and_limits(self):
+        path = "/api/v1/attachments"
+        caps = self.request("/api/v1/capabilities")["limits"]
+        self.assertEqual(caps["attachment_bytes"], 10485760)
+        self.assertEqual(caps["attachments"], 4)
+        for name in ("", "..", "..%2fother", "x%5cy", "a%00b", "a%0Ab", "%E2%80%AEabc",
+                     ".hidden", "-flag", "%xx", "a"*201, "a&filename=b"):
+            self.request(path + "?filename=" + name, b"x", 400)
+        url = path + "?filename=doc.pdf"
+        self.request(url, b"", 400)
+        self.request(url, b"no", 401, token=None)
+        with patch.object(service, "MAX_BYTES", 1):
+            self.request(url, b"xx", 413)
+        self.request(RUNS, dict(prompt="test", return_attachments="yes"), 400)
+        for ids in ([], ["0"*32]*2, [str(i)*32 for i in range(5)], ["../x"], [None], 0, {}):
+            self.request(RUNS, dict(attachment_ids=ids), 400)
+        with patch("h_agent_attachments.MAX_PENDING", 1):
+            ident = self.request(url, b"x", 201)["attachment_id"]
+            self.request(url, b"x", 429)
+            self.request(RUNS, {"attachment_ids": [ident], "prompt": "x"*65536}, 413)
+            self.assertEqual(self.request(path + "/" + ident, method="DELETE"), {"deleted": ident})
+            self.request(path + "/" + ident, status=404)
+            ident = self.request(url, b"again", 201)["attachment_id"]
+            self.server.uploads.pending[ident].expires = 0
+            self.request(path + "/" + ident, status=404)
+        self.assertFalse((self.home / "calls").exists())
+
     def test_lost_response_replays_original_admission(self):
         body = {"history_turns": 0, "prompt": "hello"}
         conn = http.client.HTTPConnection(*self.server.server_address, timeout=5)

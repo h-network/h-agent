@@ -43,6 +43,29 @@ if cli == "agy":
     prompt = json.loads(prompt)["message"]["content"]
 with (Path.home() / "calls").open("a") as out:
     print(json.dumps([cli, sys.argv[1:], prompt]), file=out)
+if "H_AGENT_OUTBOX" in os.environ:
+    outbox = Path(os.environ["H_AGENT_OUTBOX"])
+    target = outbox / "response.txt"
+    action = prompt.splitlines()[-1]
+    if action == "return a file":
+        line = next(line for line in prompt.splitlines() if line.startswith("[attachment] "))
+        path, _ = json.JSONDecoder().raw_decode(line[len("[attachment] "):])
+        assert Path(path).read_bytes() == b"\x00binary-content-only\xff"
+        target.write_bytes(b"reply-content-only")
+    elif action == "link":
+        target.symlink_to(Path.home() / "calls")
+    elif action == "hardlink":
+        os.link(Path.home() / "calls", target)
+    elif action == "fifo":
+        os.mkfifo(target)
+    elif action == "directory":
+        target.mkdir()
+    elif action == "too-big":
+        with target.open("wb") as f:
+            f.truncate(10485761)
+    elif action == "excess":
+        for i in range(5):
+            (outbox / str(i)).write_text("reply")
 reply = "answer-" + cli
 events = {
     "claude": [{"type":"assistant","message":{"content":[],"usage":{"input_tokens":75}}},
@@ -121,13 +144,22 @@ class Contract(unittest.TestCase):
             headers["Authorization"] = "Bearer " + self.token
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=12)
         try:
-            payload = None if body is None else json.dumps(body, ensure_ascii=False).encode()
+            if isinstance(body, bytes):
+                payload = body
+                headers["Content-Type"] = "application/octet-stream"
+            else:
+                payload = None if body is None else json.dumps(body, ensure_ascii=False).encode()
             conn.request(method, path, payload, headers)
             reply = conn.getresponse()
             raw = reply.read()
             self.assertFalse(self.token.encode() in raw)
             self.assertNotIn(b"fixture-secret-", raw)
             self.assertEqual(reply.status, status, (method, path))
+            if reply.getheader("Content-Disposition"):
+                self.assertEqual(reply.getheader("X-Content-Type-Options"), "nosniff")
+                self.assertEqual(reply.getheader("Cache-Control"), "no-store")
+                self.assertTrue(reply.getheader("Content-Disposition").startswith("attachment;"))
+                return raw
             if reply.getheader("Content-Type") == "text/event-stream":
                 events = []
                 for frame in raw.decode().split("\n\n"):
@@ -163,6 +195,53 @@ class Contract(unittest.TestCase):
         self.assertEqual(self.request("GET", path)["result"], events[-1])
         self.assertEqual(events[-1]["response"], "answer-" + provider)
         return events[-1]
+
+    def test_attachment_roundtrip_all_providers(self):
+        import base64
+        raw = b"\x00binary-content-only\xff"
+        path = "/api/v1/attachments"
+        for cli in PROVIDERS:
+            with self.subTest(cli=cli):
+                item = self.request("POST", path + "?filename=test%20file.bin", raw, 201)
+                self.assertEqual(item["size_bytes"], len(raw))
+                self.assertEqual(item["filename"], "test file.bin")
+                self.assertEqual(item["direction"], "in")
+                result = self.turn(dict(provider=cli, prompt="return a file",
+                                        attachment_ids=[item["attachment_id"]], return_attachments=True), cli)
+                source, reply = result["attachments"]
+                self.assertEqual(source, item)
+                self.assertEqual(reply["direction"], "out")
+                self.assertEqual(reply["filename"], "response.txt")
+                for meta, content in ((source, raw), (reply, b"reply-content-only")):
+                    link = path + "/" + meta["attachment_id"]
+                    self.assertEqual(self.request("GET", link), content)
+                history = self.request("GET", "/api/v1/sessions/research/history")["exchanges"]
+                self.assertEqual(history[-1]["attachments"], result["attachments"])
+                self.assertIn("test file.bin", history[-1]["prompt"])
+                self.assertIn("return a file", history[-1]["prompt"])
+                blobs = ((self.home / "calls").read_bytes()
+                         + (self.home / ".h-agent/sessions/research.jsonl").read_bytes()
+                         + json.dumps([history, result]).encode())
+                for marker in (b"binary-content-only", b"reply-content-only", base64.b64encode(raw)):
+                    self.assertNotIn(marker, blobs)
+        self.assertEqual(len(list(self.home.glob(".h-agent-files-*"))), 4)
+        self.stop()
+        self.assertFalse(list(self.home.glob(".h-agent-files-*")))
+
+    def test_no_attachment_fallback_to_arbitrary_paths(self):
+        item = self.request("POST", "/api/v1/attachments?filename=safe", b"safe", 201)
+        first = self.turn({"attachment_ids": [item["attachment_id"]]}, "claude")
+        self.assertEqual(first["attachments"], [item])
+        for bad in ("link", "fifo", "hardlink", "too-big", "directory"):
+            result = self.turn(dict(prompt=bad, return_attachments=True, store=False), "claude")
+            self.assertEqual(result["attachment_error"], "invalid_reply_file")
+            self.assertNotIn("attachments", result)
+        self.request("GET", "/api/v1/attachments/" + item["attachment_id"], status=404)
+        self.assertNotIn("attachments", self.request(
+            "GET", "/api/v1/sessions/research/history")["exchanges"][0])
+        result = self.turn(dict(provider="codex", prompt="excess", return_attachments=True, history=[]), "codex")
+        self.assertEqual(len(result["attachments"]), 4)
+        self.assertEqual(result["attachment_error"], "too_many_files")
 
     def test_fixed_then_rich_then_fixed(self):
         caps = self.request("GET", "/api/v1/capabilities")
@@ -258,7 +337,7 @@ class Contract(unittest.TestCase):
             advertised.add((verb, path))
         documented = {(verb, path) for path, methods in SPEC["paths"].items()
                       if path.startswith("/api/v1/") and
-                      path.split("/")[3] not in ("capabilities", "runs", "sessions", "pair")
+                      path.split("/")[3] not in ("capabilities", "runs", "sessions", "pair", "attachments")
                       for verb in methods}
         self.assertEqual(advertised, documented)
 

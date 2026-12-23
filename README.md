@@ -51,7 +51,7 @@ The installer sets up h-agent and the four CLIs for your user account and tries 
 In a trusted Git repository, sign in once with a device code, then ask a question. For API keys or multiple logins, use `h-agent setup codex`.
 
 ```bash
-h-agent account login codex default
+h-agent account login codex
 h-agent run codex "What does OSPF stand for?"
 ```
 
