@@ -5,7 +5,7 @@
 | Choose | Example | Controls |
 | --- | --- | --- |
 | Account | `--account work` | Login and provider configuration directory |
-| Launch profile | `AGENT_LAUNCH_PROFILE=review` | Preferences such as model and effort |
+| Launch profile | `h-agent --profile review …` | Preferences such as model and effort |
 | [Session](cli.md#named-sessions) | `--session ospf` | Conversation history, shared across accounts and providers |
 
 ## Vendor accounts
@@ -30,12 +30,14 @@ h-agent account list claude
 h-agent claude                                   # default
 AGENT_ACCOUNT=work h-agent claude                 # interactive
 h-agent run claude --account work "Hello"         # one turn
-AGENT_ACCOUNT=work h-agent serve research         # server default
+AGENT_CLI=claude AGENT_ACCOUNT=work h-agent serve research
 ```
 
 Each name selects a separate CLI configuration directory. `claude/work`
 and `codex/work` have independent logins. Use `--account` to choose a
-login and `AGENT_LAUNCH_PROFILE` to choose model and behavior settings.
+login for a run and `--profile` before the command to select model and
+behavior settings. For example, `h-agent --profile review run claude --account work "Hello"`
+uses the `review` launch profile and the Claude `work` login.
 Session history still belongs to the session name and can cross accounts.
 
 | Setup command | Hidden input | Native sign-in option |
@@ -87,7 +89,7 @@ at launch without a separate status check.
 | --- | --- | --- | --- |
 | Claude Code | `CLAUDE_CONFIG_DIR` | `claude auth login` | `claude auth status` |
 | Codex | `CODEX_HOME` | `codex login --device-auth` | `codex login status` |
-| Grok | `GROK_HOME` | `grok login` | Local `auth.json` file check |
+| Grok | `GROK_HOME` | `grok login` | Saved key or local `auth.json` file check |
 | agy | Default only | `agy login` | `agy login --status` |
 
 For both `default` and named accounts, `h-agent account login codex NAME`
@@ -153,7 +155,7 @@ h-agent profile list
 h-agent profile check review
 h-agent --profile review claude
 h-agent --profile review run claude "Summarize this repository"
-h-agent --profile review serve demo
+AGENT_CLI=claude h-agent --profile review serve demo
 ```
 
 `profile list` shows saved names, including files that need repairs.

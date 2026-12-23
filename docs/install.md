@@ -11,18 +11,32 @@ Install jq for provider probes and the MCP registry.
 ```bash
 installer=$(curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/develop/install.sh) &&
   H_AGENT_VERSION=develop bash -c "$installer"
-export PATH="$HOME/.local/bin:$PATH"
-h-agent --help
 ```
-
-See [Bash completion](cli.md#bash-completion) for Tab setup and examples.
-Both installers put the script at `$PREFIX/share/bash-completion/completions/h-agent`.
 
 The URL selects the installer. `H_AGENT_VERSION` selects the files it downloads.
 For the older release, use the [instructions on main](https://github.com/h-network/h-agent/blob/main/README.md#install).
-To keep your own CLIs and require Telegram support, use
-`H_AGENT_INSTALL_CLIS=0 H_AGENT_INSTALL_UI=1 H_AGENT_VERSION=develop bash -c "$installer"`
-after downloading the script.
+
+Run `h-agent --help` for the quick starts. If Bash can't find the command,
+run `export PATH="$HOME/.local/bin:$PATH"` in this terminal. Add that line
+to `~/.bashrc` only if new terminals also need it.
+See [Bash completion](cli.md#bash-completion) for Tab setup and examples.
+
+### Choose an interface
+
+The standard install includes the terminal launcher and REST API. It tries
+to install Telegram support. For a **local web UI and Telegram** with your
+existing vendor CLIs, run this instead. You can also use it to add the UI
+to an existing installation.
+
+```bash
+installer=$(curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/develop/install.sh) &&
+  H_AGENT_VERSION=develop H_AGENT_INSTALL_CLIS=0 H_AGENT_INSTALL_UI=web bash -c "$installer"
+```
+
+Omit `H_AGENT_INSTALL_CLIS=0` to install the vendor CLIs too.
+Use `H_AGENT_INSTALL_UI=1` to require Telegram only or `H_AGENT_INSTALL_UI=0`
+to skip both UI packages. [Native device pairing](pairing.md) uses the
+HTTPS API. Install `qrencode` on the server for the optional QR display.
 
 ### Pin a snapshot
 
@@ -73,9 +87,10 @@ including any global agy hooks. It never migrates credentials or history.
 `${XDG_CONFIG_HOME:-$HOME/.config}/h-agent/accounts/<cli>/default/` only.
 
 - Claude gets `.claude.json` with onboarding complete and trust for the
-  installer's working directory, `settings.json` with a 500k auto-compact
-  window for the default Sonnet/Opus models, and `statusline.pl` (Perl with
-  `JSON::PP`).
+  installer's working directory, plus `statusline.pl` (Perl with `JSON::PP`).
+  The seeded `settings.json` sets a 500,000-token auto-compact window for
+  `claude-sonnet-5-5` and `claude-opus-4-8`. The launcher can override this
+  at startup through [launch profiles](profiles.md#automatic-compaction).
 - Codex gets `config.toml` with update checks off and the unattended
   [permission settings](cli.md#permissions).
 - Grok gets `hooks/h-agent-capture.json`. agy gets no global hooks.
@@ -105,8 +120,10 @@ download as siblings of that URL by default (same directory, their own
 filenames). Override them individually with `H_AGENT_SEEDPROFILE_URL`,
 `H_AGENT_SETUPCONFIGDIR_URL`, `H_AGENT_PROFILELIB_URL`, `H_AGENT_LAUNCHPROFILE_URL`, and
 `H_AGENT_CAPTURE_URL` if they live elsewhere.
-Keep all the `h_agent_*.py` modules from `h-app/` at the same download
-location. Both installation methods place them beside the launcher.
+Keep `h-agent-completion.bash` and all the `h_agent_*.py` modules from
+`h-app/` at the same download location. Both installation methods put the
+Python modules beside the launcher and the completion script at
+`$PREFIX/share/bash-completion/completions/h-agent`.
 Set `H_AGENT_INSTALL_CLIS=0` to install only the h-agent scripts, without any
 CLI. When `DESTDIR` is set, the installer stages only those scripts and never
 changes the invoking user's CLI installations or configuration. Set
@@ -131,24 +148,24 @@ For one user, choose a prefix inside that user's home directory:
 
 ```sh
 make install PREFIX="$HOME/.local"
-export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Packagers can set `DESTDIR`, `PREFIX`, or `bindir` independently. To stage a
+Packagers can set `DESTDIR`, `PREFIX`, `bindir` or `completiondir` independently. To stage a
 package, for example:
 
 ```sh
 make install DESTDIR=/tmp/package-root PREFIX=/usr
 ```
 
-A Makefile installation requires Bash 4+ and a supported CLI on `PATH`.
-Use the [online installer](#install) to install the vendor CLIs too.
+`make install` installs the launcher, helpers and completion script.
+It leaves vendor CLIs and h-ui to the operator. To remove the installed
+files, run `make uninstall` with the same prefix and directory overrides.
 
 ## Develop
 
 Run `make test` from the repository root for the fast regression suite in
-`tests/ci/`. It uses Bash, Make, GNU coreutils, curl, jq, Perl with
-`JSON::PP`, and Python 3 for the local HTTP server and headless tests. No vendor downloads or
+`tests/ci/`. It uses Bash, Make, GNU coreutils, curl, jq, OpenSSL with
+`req -addext`, Perl with `JSON::PP` and Python 3. No vendor downloads or
 credentials are needed. [GitHub Actions](../.github/workflows/ci.yml) runs
 the same command and checks the launcher and CI scripts with ShellCheck.
 

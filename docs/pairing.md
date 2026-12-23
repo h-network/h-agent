@@ -1,13 +1,18 @@
 # Pair a native device
 
-Run a TLS listener as described in [Serve](serve.md#listening-address-and-port). In a
-second terminal on the same host, as the same user with the same configuration
-directory, run
+Use this flow for a native app. The [local web UI](serve.md#local-web-ui)
+uses a one-time browser link and [Telegram](serve.md#pair-and-launch) uses
+bot setup.
+
+1. Start an [HTTPS listener](serve.md#https-and-persistent-credentials)
+   for session `ospf`.
+2. In a second terminal on the same host, use the same OS user and
+   configuration directory. For a specific LAN bind address, run
+   `h-agent pair ospf`. To advertise a different address, use the command below.
+3. Scan the QR or enter the displayed details within two minutes.
 
 ```sh
 h-agent pair ospf --url https://agent.lan:8765
-h-agent pair ospf --devices
-h-agent pair ospf --revoke 0123456789abcdef
 ```
 
 Use the published **client-facing HTTPS origin**. The host can infer it from
@@ -24,7 +29,10 @@ devices. Management groups stay disabled for devices, even when enabled
 for the operator. Agent tools can still act as your OS user. Use a separate
 OS account for each trust boundary.
 
-Use `--devices` and `--revoke ID` with the service running. Revocation
+## Manage devices
+
+With the service running, list devices with `h-agent pair ospf --devices`.
+To remove one, use its ID in `h-agent pair ospf --revoke ID`. Revocation
 closes this device's streams immediately and rejects future requests.
 Running jobs continue. Other devices stay connected. A restart discards
 unused invitations and preserves paired devices. Primary token rotation
@@ -90,9 +98,12 @@ inspect the device list, revoke an orphaned device and issue a new invitation.
 | --- | --- | --- |
 | 400 | `invalid_request` | Check name, JSON fields and code format. |
 | 401 | `invalid_code` | Check the code. Same response even if no invitation exists. |
+| 404 | `not_found` | Connect to the primary HTTPS listener. |
 | 410 | `code_spent` | A recently used, replaced or expired code matched. Ask for a new one. |
+| 413 | `body_too_large` | Keep the encoded request within 1024 bytes. |
+| 415 | `expected_json` | Send a JSON object with `Content-Type: application/json`. |
 | 429 | `pairing_throttled` | Stop guessing. Wait for the cooldown and obtain a fresh code. |
-| 503 | `pairing_unavailable` | Ask the operator to check private storage and the service. |
+| 503 | `pairing_unavailable` | Check private storage, the running listener and the 128-device limit. Issue a new invitation after fixing the problem. |
 
 Spent codes are remembered briefly in memory. An older code may return 401.
 Five misses in 60 seconds trigger a listener-wide 60-second cooldown.

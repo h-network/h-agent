@@ -49,14 +49,14 @@ usage: h-agent [claude|agy|codex|grok] [args...]
   run      one answer with the same launch preferences, then exit. The last
            argument is the prompt; - reads it from stdin. Run options:
              --json | --stream    one JSON result | JSON Lines events
-             --input-format json  prompt or messages (1–2) with optional history
+             --input-format json  read a prompt or 1–2 messages with optional
+                                  history from stdin (use - as the prompt)
              --session NAME       keep a local conversation (--history-turns,
                                   --history-bytes, --history-age limit recall)
              --effort LEVEL       reasoning effort for this run
              --account NAME       named vendor login for this run
-           All but --effort and --account need python3 3.8+ (a named
-           account needs it too). Use 'h-agent <cli> ...' for
-           the CLI's own output formats.
+           Private accounts, saved profiles and structured runs need Python 3.8+.
+           Use 'h-agent <cli> ...' for the CLI's own output formats.
   profile  list saved launch profiles or check one or all without starting a CLI
            --profile NAME before the command overrides AGENT_LAUNCH_PROFILE
   fork     fork a session into a new one, leaving the original untouched;
@@ -79,6 +79,8 @@ usage: h-agent [claude|agy|codex|grok] [args...]
            'setup serve SESSION' saves a private API token. Use --rotate
            and restart the service to replace that token.
   serve    start the API on 127.0.0.1 at the first free port in 8765-8799.
+           SESSION names the conversation. AGENT_CLI selects the provider
+           for this server (default: claude).
            --port N fixes the port. --port 0 lets the OS choose.
            --bind IPv4 selects a local address (0.0.0.0 for all interfaces).
            Outside loopback, supply --tls-cert and --tls-key (PEM), plus
@@ -156,35 +158,33 @@ h-agent inherits the invoking user's environment, including HOME. Install it
 under any account; no runtime username or home directory is built in.
 
 Quick start (Bash)
-  # 1. In a trusted workspace, choose codex, claude, grok or agy.
-  # The agent can run tools as your OS user.
-  export AGENT_CLI=codex
+  # 1. Sign in once in a trusted workspace. Agents run tools as your OS user.
+  # Replace codex with claude, grok or agy to use another provider.
+  h-agent account login codex default
 
-  # 2. Sign in once. Skip this if already signed in.
-  h-agent account login "$AGENT_CLI" default
-
-  # 3. Pick one interface below. Ctrl+C stops a server.
-
+  # 2. Pick one interface. Ctrl+C stops a server.
   # Terminal
-  h-agent
+  h-agent codex
+  # Or ask one question and exit.
+  h-agent run codex "What is OSPF?"
 
-  # Telegram (Python 3.10+ and a bot from @BotFather). Pair once.
+  # Telegram (Python 3.10+ and a bot from @BotFather). Run setup once.
   h-agent setup telegram work &&
-    h-agent serve --client telegram:work chat
+    AGENT_CLI=codex h-agent serve --client telegram:work chat
 
   # Web (Python 3.10+, installed with H_AGENT_INSTALL_UI=web)
-  h-agent serve --client web browser
+  AGENT_CLI=codex h-agent serve --client web browser
   # Open the link in the printed file on this computer within two minutes.
 
-  # Local REST API (the server prints the URL and bearer file path)
-  h-agent serve api
+  # Local REST API. On first use, look for the temporary bearer file path.
+  AGENT_CLI=codex h-agent serve api
 
-  # Mac, iPhone or iPad on your LAN. Use a TLS certificate for the server IP.
-  read -rp 'Server LAN IPv4: ' ip && h-agent setup serve mobile &&
-    h-agent serve --bind "$ip" --tls-cert ~/agent-tls/lan/cert.pem \
-      --tls-key ~/agent-tls/lan/key.pem mobile
+  # Mac, iPhone or iPad on your LAN. Use your server IP and matching TLS files.
+  h-agent setup serve mobile &&
+    AGENT_CLI=codex h-agent serve --bind 192.168.1.10 \
+      --tls-cert ~/agent-tls/lan/cert.pem --tls-key ~/agent-tls/lan/key.pem mobile
 
-  # 4. For the native app only, run this in a second terminal on the server.
+  # 3. Native app only. In a second terminal on the server, run
   h-agent pair mobile
   # Scan the QR (requires qrencode) or enter the details in the app.
 EOF
