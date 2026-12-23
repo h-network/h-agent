@@ -194,11 +194,85 @@ rmdir "$tmp/no-seed" "$tmp/stage-home"
 test ! -e "$tmp/stage/opt/h-agent/lib"
 test ! -e "$tmp/prefix/lib"
 
+# Simulate GitHub's branch archives without network access. Follow a changed
+# tip on reinstall, reject wrong roots, and leave the last good selection alone.
+ui=$tmp/ui
+mkdir -p "$ui/bin"
+cat >"$ui/bin/curl" <<'EOF'
+#!/bin/sh
+set -eu
+case "$2" in
+    https://codeload.github.com/h-network/h-ui/tar.gz/*)
+        echo "${2##*/}" >>"$UI/refs"
+        cp "$UI/branch.tgz" "$4" ;;
+    *) exec "$REAL_CURL" "$@" ;;
+esac
+EOF
+chmod +x "$ui/bin/curl"
+branch_archive() {
+    python3 -I -B - "$ui/branch.tgz" "$1" "$2" <<'PYTHON'
+import io, sys, tarfile
+out, branch, revision = sys.argv[1:]
+with tarfile.open(out, "w:gz", pax_headers={"comment": revision}) as archive:
+    for name in ("__init__.py", "core/__init__.py", "surfaces/telegram/__main__.py"):
+        entry = tarfile.TarInfo(f"h-ui-{branch}/h_ui/{name}")
+        archive.addfile(entry, io.BytesIO())
+PYTHON
+}
+branch_install() {
+    install_local "$ui/online" PATH="$ui/bin:$PATH" UI="$ui" REAL_CURL="$(command -v curl)" \
+        H_AGENT_INSTALL_UI=1 H_AGENT_SEED_CONFIG=0 "$@"
+}
+first=1111111111111111111111111111111111111111
+next=2222222222222222222222222222222222222222
+active=$ui/online/.local/lib/h-agent/h-ui/telegram.ref
+branch_archive develop "$first"
+branch_install >/dev/null
+test "$(cat "$active")" = "$first"
+branch_archive develop "$next"
+branch_install H_AGENT_VERSION=develop >/dev/null
+test "$(cat "$active")" = "$next"
+env -i PATH="$PATH" python3 -I -B - "$ui/online/.local/bin" "$next" <<'PYTHON'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import h_agent_serve_cli as cli
+assert cli.client_installed()
+base = Path(sys.argv[1]).parent / "lib/h-agent/h-ui"
+assert cli.bundled_client("telegram") == str(base / sys.argv[2])
+marker = base / "telegram.ref"
+marker.unlink()
+legacy = base / "3761eaac6b4bff3ec52c41fb58a79c1b558d1a6a"
+legacy.mkdir()
+assert cli.bundled_client("telegram") == str(legacy)
+marker.write_text("../outside\n")
+try:
+    cli.bundled_client("telegram")
+except cli.Usage:
+    pass
+else:
+    raise AssertionError("invalid UI path accepted")
+marker.write_text(sys.argv[2] + "\n")
+PYTHON
+if branch_install H_AGENT_VERSION=main >"$tmp/log" 2>&1; then exit 1; fi
+grep -q 'unexpected h-ui archive root' "$tmp/log"
+branch_archive main "$first"
+branch_install H_AGENT_VERSION=main >/dev/null
+branch_archive main invalid
+if branch_install H_AGENT_VERSION=main >"$tmp/log" 2>&1; then exit 1; fi
+grep -q 'missing h-ui branch revision' "$tmp/log"
+test "$(cat "$active")" = "$first"
+# A commit install never follows a branch, even for an archive with a valid revision header.
+branch_archive main "$first"
+if branch_install H_AGENT_VERSION="$next" >"$tmp/log" 2>&1; then exit 1; fi
+grep -q 'does not match the pinned revision' "$tmp/log"
+test "$(cat "$active")" = "$first"
+
 # A tiny package and its own known digest exercise the pinned archive path
 # offline. The unmodified production installer must reject this fixture.
-ui=$tmp/ui
 pin=$(sed -nE 's/^UI_REVISION = "([a-f0-9]{40})"$/\1/p' h-app/h_agent_serve_cli.py)
 test -n "$pin"
+printf '%s\n' develop develop main main main "$pin" | diff - "$ui/refs"
 package=$ui/tree/h-ui-$pin/h_ui
 mkdir -p "$package/surfaces/telegram"
 touch "$package/__init__.py" "$package/surfaces/__init__.py"
@@ -233,8 +307,6 @@ if installer=$ui/test-installer.sh ui_stage H_AGENT_UI_ARCHIVE="$ui/partial" >/d
 diff -r "$package" "$where/h_ui"
 
 # Web is opt-in. The package digest also covers all three browser assets.
-web_pin=$(sed -nE 's/^WEB_REVISION = "([a-f0-9]{40})"$/\1/p' h-app/h_agent_serve_cli.py)
-test -n "$web_pin"
 mkdir -p "$package/surfaces/web/static"
 echo pass >"$package/surfaces/web/__init__.py"
 for asset in app.js app.css index.html; do
@@ -244,16 +316,25 @@ tar -czf "$ui/source.tar.gz" -C "$ui/tree" "h-ui-$pin"
 if ui_stage H_AGENT_INSTALL_UI=web >"$tmp/log" 2>&1; then exit 1; fi
 grep -q 'does not match the pinned revision' "$tmp/log"
 sed -E 's/^    expected = "[a-f0-9]{64}"$/    expected = "d3cf511b146e2a21fd7963ec1f0bb004926a2648ad8d9e47f8ceee554493469a"/' \
-    ./install.sh >"$ui/test-installer.sh"
-installer=$ui/test-installer.sh ui_stage H_AGENT_INSTALL_UI=web >/dev/null
-web_where=$ui/stage/usr/local/lib/h-agent/h-ui/$web_pin
+    "$ui/test-installer.sh" >"$ui/web-installer.sh"
+chmod +x "$ui/web-installer.sh"
+installer=$ui/web-installer.sh ui_stage H_AGENT_INSTALL_UI=web >/dev/null
+web_where=$where-web
+test "$(cat "${where%/*}/telegram.ref")" = "$pin-web"
+test "$(cat "${where%/*}/web.ref")" = "$pin-web"
 diff -r "$package" "$web_where/h_ui"
 echo changed >>"$package/surfaces/web/static/app.js"
 tar -czf "$ui/source.tar.gz" -C "$ui/tree" "h-ui-$pin"
-if installer=$ui/test-installer.sh ui_stage H_AGENT_INSTALL_UI=web >"$tmp/log" 2>&1; then exit 1; fi
+if installer=$ui/web-installer.sh ui_stage H_AGENT_INSTALL_UI=web >"$tmp/log" 2>&1; then exit 1; fi
 grep -q 'does not match the pinned revision' "$tmp/log"
 test "$(cat "$web_where/h_ui/surfaces/web/static/app.js")" = app.js
 test ! -d "$where/h_ui/surfaces/web"
+# Both variants of the same commit coexist. A Telegram upgrade keeps web usable.
+rm -r "$package/surfaces/web"
+tar -czf "$ui/source.tar.gz" -C "$ui/tree" "h-ui-$pin"
+installer=$ui/test-installer.sh ui_stage H_AGENT_INSTALL_UI=1 >/dev/null
+test "$(cat "${where%/*}/telegram.ref")" = "$pin"
+test "$(cat "${where%/*}/web.ref")" = "$pin-web"
 
 if install_local "$tmp/relative" PREFIX=relative >/dev/null 2>&1; then
     echo 'relative PREFIX was accepted' >&2

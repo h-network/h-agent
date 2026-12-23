@@ -13,7 +13,12 @@ installer=$(curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/devel
   H_AGENT_VERSION=develop bash -c "$installer"
 ```
 
-The URL selects the installer. `H_AGENT_VERSION` selects the files it downloads.
+The URL selects the installer. `H_AGENT_VERSION` selects the files it downloads
+and defaults to `develop` in this script. When installing h-ui, `main` follows
+h-ui `main` and `develop` follows h-ui `develop`. Each install records the
+resolved commit. Launching a client uses that local copy without checking
+GitHub. Rerun the same installer to pick up later changes.
+Other refs and offline archives use the installer’s fixed h-ui package checksum.
 For the older release, use the [instructions on main](https://github.com/h-network/h-agent/blob/main/README.md#install).
 
 Run `h-agent --help` for the quick starts. If Bash can't find the command,
@@ -132,7 +137,7 @@ With that option or `make install`, the first private default launch creates
 the directory if needed and leaves initial configuration to the CLI.
 
 A normal online `install.sh` run also tries to install
-the pinned h-ui package for Telegram. Set `H_AGENT_INSTALL_UI=1` to require
+the matching h-ui package for Telegram. Set `H_AGENT_INSTALL_UI=1` to require
 it, `H_AGENT_INSTALL_UI=web` to install the [local web UI](serve.md#local-web-ui)
 and Telegram together, or `H_AGENT_INSTALL_UI=0` to skip it. The default skips h-ui with
 `H_AGENT_INSTALL_CLIS=0`, a `file:` launcher source or `DESTDIR`. For an

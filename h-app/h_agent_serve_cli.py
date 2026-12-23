@@ -19,6 +19,7 @@ import shlex
 import shutil
 import signal
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -54,8 +55,7 @@ USAGE = ("usage: h-agent serve [--bind IPv4] [--port N] [--tls-cert FILE --tls-k
          "Microsoft receives spoken text with Ryan. '--voice edge' alone uses Bryce for session edge.\n")
 CLIENT_MODULE = "h_ui.surfaces.telegram"
 WEB_MODULE = "h_ui.surfaces.web"
-UI_REVISION = "3761eaac6b4bff3ec52c41fb58a79c1b558d1a6a"
-WEB_REVISION = "9eb5e64df854764c34691558f9c925373de3bfee"
+UI_REVISION = "07563db20fd78baef672858fb25f1e47b26e7f97"
 # The client runs isolated (-I) from an explicit checkout, the pinned
 # installation or site-packages, never through cwd or PYTHONPATH.
 CLIENT_BOOT = (
@@ -282,16 +282,43 @@ def web_env(session, bind, token):
         raise Usage("check the session name and private web state directory under XDG_STATE_HOME") from None
 
 
+def bundled_client(client):
+    directory = Path(__file__).resolve().parents[1] / "lib" / "h-agent" / "h-ui"
+    try:
+        fd = os.open(directory / (client + ".ref"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise Usage("invalid installed h-ui revision file")
+            data = os.read(fd, 46)
+        finally:
+            os.close(fd)
+    except FileNotFoundError:
+        # Upgrades that skip h-ui may still have the previous fixed package.
+        legacy_web = "9eb5e64df854764c34691558f9c925373de3bfee"
+        legacy = "3761eaac6b4bff3ec52c41fb58a79c1b558d1a6a"
+        revisions = ((UI_REVISION + "-web", legacy_web) if client == "web"
+                     else (UI_REVISION, legacy, legacy_web))
+        for revision in revisions:
+            target = directory / revision
+            if target.is_dir() and not target.is_symlink():
+                return str(target)
+        return ""
+    except OSError:
+        raise Usage("cannot read the installed h-ui revision") from None
+    if not re.fullmatch(rb"[a-f0-9]{40}(?:-web)?\n", data):
+        raise Usage("invalid installed h-ui revision")
+    target = directory / data[:-1].decode("ascii")
+    if target.is_symlink() or not target.is_dir():
+        raise Usage("invalid installed h-ui directory")
+    return str(target)
+
+
 def client_command(mode, module=CLIENT_MODULE):
     root = os.environ.get("H_AGENT_UI_PATH", "")
     if root and not (os.path.isabs(root) and os.path.isdir(root)):
         raise Usage("H_AGENT_UI_PATH must be an absolute path to an h-ui checkout")
     if not root:
-        bundled = Path(__file__).resolve().parents[1] / "lib" / "h-agent" / "h-ui"
-        for revision in ((WEB_REVISION,) if module == WEB_MODULE else (UI_REVISION, WEB_REVISION)):
-            if (bundled / revision).is_dir():
-                root = str(bundled / revision)
-                break
+        root = bundled_client("web" if module == WEB_MODULE else "telegram")
     return [sys.executable, "-I", "-B", "-c", CLIENT_BOOT, root, mode,
             str(Path(__file__).resolve().parent), module]
 
