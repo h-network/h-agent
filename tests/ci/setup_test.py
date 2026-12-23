@@ -244,6 +244,20 @@ sys.exit(int(env.get("TEST_EXIT",0)))
         self.assertEqual(p.returncode, status, p.stderr)
         return p.stdout
 
+    def test_account_overview_is_read_only(self):
+        self.assertEqual(self.call("account", "list").splitlines(), [
+            "CLI       ACCOUNTS", "claude    default", "codex     default",
+            "grok      default", "agy       default"])
+        self.assertFalse(self.accounts.exists())
+        for name in ("work", "lab"):
+            self.call("account", "prepare", "codex", name)
+        (self.accounts / "codex/link").symlink_to(self.accounts / "codex/lab")
+        self.assertEqual(self.call("account", "list").splitlines()[2], "codex     default, lab, work")
+        self.assertEqual(self.call("account", "list", "codex"), "default\nlab\nwork\n")
+        for extra in (("",), ("invalid",), ("codex", "extra")):
+            self.call("account", "list", *extra, status=2)
+        self.assertFalse(self.calls.exists())
+
     def test_setup_two_accounts_and_select_without_leaks(self):
         self.start(provider="claude")
         self.answer("Profile name [default]: ", "")
@@ -308,6 +322,24 @@ sys.exit(int(env.get("TEST_EXIT",0)))
             self.assertEqual(self.last(), ["codex", str(folder), ["login", option], None, None])
             self.assertEqual(list(folder.iterdir()), [])
 
+    def test_login_defaults_only_when_name_is_omitted(self):
+        for cli, args in (("claude", ["auth", "login"]), ("codex", ["login", "--device-auth"]),
+                          ("grok", ["login"]), ("agy", ["login"])):
+            with self.subTest(cli=cli):
+                root = None if cli == "agy" else str(self.accounts / cli / "default")
+                self.call("account", "login", cli, AGENT_ACCOUNT="work")
+                self.assertEqual(self.last()[:3], [cli, root, args])
+                self.call("account", "login", cli, "default")
+                self.assertEqual(self.last()[:3], [cli, root, args])
+                self.call("account", "login", cli, "--native", "option")
+                self.assertEqual(self.last()[:3], [cli, root, [*args[:args.index("login")+1], "--native", "option"]])
+        before = self.calls.read_text()
+        for args in (("login",), ("login", "unknown"), ("login", "codex", ""),
+                     ("status", "codex"), ("prepare", "codex"), ("login", "agy", "work")):
+            self.call("account", *args, status=2)
+        self.call("account", "login", "codex", CODEX_HOME=str(self.home / "other"), status=3)
+        self.assertEqual(self.calls.read_text(), before)
+
     def test_native_login_fails_without_exposing_key(self):
         self.env["TEST_EXIT"] = "1"
         self.start(provider="codex")
@@ -359,6 +391,59 @@ sys.exit(int(env.get("TEST_EXIT",0)))
         self.answer("Enter to skip): ", "\x04")
         self.finish(1)
         self.assertFalse(self.accounts.exists())
+
+
+class SetupServe(unittest.TestCase):
+    """h-agent setup serve SESSION [--rotate], no terminal needed."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.env = {"HOME": tmp.name, "PATH": os.environ["PATH"], "LANG": "C.UTF-8", "TMPDIR": tmp.name}
+        self.path = self.home / ".config/h-agent/serve/demo.token"
+
+    def run_setup(self, *args, status=0):
+        p = subprocess.run([LAUNCHER, "setup", "serve", *args], env=self.env, cwd=self.home,
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+        self.assertEqual(p.returncode, status, p.stdout + p.stderr)
+        if self.path.exists() and not self.path.is_symlink() and self.path.is_file():
+            body = self.path.read_text(errors="replace").strip()
+            if body:
+                self.assertNotIn(body, p.stdout + p.stderr)
+        return p.stdout + p.stderr
+
+    def test_create_keep_rotate_without_printing_the_token(self):
+        out = self.run_setup("demo")
+        self.assertIn(f"Saved token for demo at {self.path}", out)
+        first = self.path.read_text()
+        self.assertRegex(first, r"^[A-Za-z0-9_-]{43}\n$")
+        self.assertIn("Kept existing token at", self.run_setup("demo"))
+        self.assertEqual(self.path.read_text(), first)
+        out = self.run_setup("--rotate", "demo")
+        self.assertIn("Rotated token at", out)
+        self.assertIn("Restart 'h-agent serve demo'", out)
+        self.assertNotEqual(self.path.read_text(), first)
+        self.assertIn("Rotated token at", self.run_setup("demo", "--rotate"))
+        self.assertIn(str(self.home / ".config/h-agent/serve/-x.token"), self.run_setup("--", "-x"))
+        self.assertIn("usage: h-agent setup", self.run_setup("--help"))
+
+    def test_usage_errors_and_unsafe_files(self):
+        for args in ((), ("a", "b"), ("--bogus", "demo"), ("--rotate", "--rotate", "demo"), ("-x",),
+                     ("../x",), ("a" * 201,), ("a/b",)):
+            self.run_setup(*args, status=2)
+        self.assertFalse((self.home / ".config").exists())
+        self.run_setup("demo")
+        self.path.write_text("not a token\n")
+        self.assertIn("--rotate", self.run_setup("demo", status=1))
+        self.assertEqual(self.path.read_text(), "not a token\n")
+        self.run_setup("--rotate", "demo")
+        outside = self.home / "outside"
+        outside.write_text("z" * 43 + "\n")
+        self.path.unlink()
+        self.path.symlink_to(outside)
+        self.assertIn("Check ownership and permissions", self.run_setup("--rotate", "demo", status=1))
+        self.assertEqual(outside.read_text(), "z" * 43 + "\n")
 
 
 if __name__ == "__main__":

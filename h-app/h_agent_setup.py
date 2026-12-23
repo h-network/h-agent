@@ -18,22 +18,19 @@ from h_agent_client import load_client, save_client, telegram_api_base, validate
 from h_agent_account import account_dir, saved_token, update_token, validate_token as provider_token
 
 PROVIDERS = ("claude", "codex", "grok", "agy")
-USAGE = """usage: h-agent setup <claude|codex|grok|agy>
-       h-agent setup telegram [NAME]
-       h-agent setup voice [edge]
+USAGE = """usage: h-agent setup TARGET [OPTIONS]
+CLI    claude | codex | grok | agy (default only)
 
-Enter an account name (default, work, etc.) and an optional hidden
-Claude OAuth token, OpenAI API key or xAI API key. Enter keeps an existing
-login. You can also use native sign-in now or later. agy has one login.
-Repeat for another account, then select it with 'run --account NAME'.
+  CLI                            Set up one or more provider accounts
+  telegram [NAME]                Pair a bot with one private chat
+  voice                          Install offline speech
+  voice edge                     Test online speech with Microsoft
+  serve [--rotate] [--] SESSION  Save a bearer. Restart after rotation.
 
-Save a bot for one private chat. NAME defaults to default. Stop any other
-poller for this bot first. Enter the token at the hidden prompt, then
-pair with a one-time /start link or enter a known private chat ID.
-Run 'h-agent serve --client telegram:NAME SESSION' to use the saved bot.
-Use 'h-agent setup voice' for offline Bryce (--voice).
-Use 'h-agent setup voice edge' for online Ryan (--voice=edge). Microsoft
-receives a fixed test phrase during setup and spoken text when enabled."""
+Examples
+  h-agent setup codex
+  h-agent setup telegram work
+  h-agent serve --client telegram:work chat"""
 PAIR_SECONDS = 120
 
 
@@ -227,11 +224,52 @@ def setup(name):
     print(f"Run 'h-agent serve --client telegram:{name} SESSION' with your session name.")
 
 
+def setup_serve(argv):
+    """h-agent setup serve SESSION [--rotate]"""
+    from h_agent_client import save_serve_token, serve_token_path
+    options, names = argv, []
+    if "--" in argv:
+        split = argv.index("--")
+        options, names = argv[:split], argv[split + 1:]
+    rotate = "--rotate" in options
+    names += [a for a in options if a != "--rotate"]
+    # A name that looks like an option needs --, as with 'h-agent session forget'.
+    if (len(names) != 1 or options.count("--rotate") > 1
+            or any(a.startswith("-") and a != "--rotate" for a in options)):
+        print(USAGE, file=sys.stderr)
+        return 2
+    session = names[0]
+    try:
+        serve_token_path(session)
+    except ValueError as exc:
+        print(f"h-agent setup: {exc}", file=sys.stderr)
+        return 2
+    try:
+        path, action = save_serve_token(session, rotate=rotate)
+    except ValueError as exc:
+        print(f"h-agent setup: {exc}", file=sys.stderr)
+        return 1
+    except OSError:
+        print("Cannot access the serve token. Check ownership and permissions "
+              "(0600 regular file, 0700 directories, no links).", file=sys.stderr)
+        return 1
+    if action == "kept":
+        print(f"Kept existing token at {path}")
+    elif action == "created":
+        print(f"Saved token for {session} at {path}")
+    else:
+        print(f"Rotated token at {path}. Restart 'h-agent serve {session}'; "
+              "a running service keeps the old token until it restarts.")
+    return 0
+
+
 def main(argv):
     if argv in (["-h"], ["--help"], ["help"]) or (len(argv) == 2 and
-            argv[0] in (*PROVIDERS, "telegram", "voice") and argv[1] in ("-h", "--help")):
+            argv[0] in (*PROVIDERS, "telegram", "voice", "serve") and argv[1] in ("-h", "--help")):
         print(USAGE)
         return 0
+    if argv[:1] == ["serve"]:
+        return setup_serve(argv[1:])
     if argv in (["voice"], ["voice", "edge"]):
         from h_agent_voice import install
         try:

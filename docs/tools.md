@@ -4,8 +4,8 @@
 
 ## MCP servers
 
-Use `h-agent mcp add` to register a local stdio command or an explicit
-HTTPS endpoint. The registry requires `jq` and defaults to
+Use `h-agent mcp add` to register a local stdio command or an HTTP endpoint.
+Use HTTPS when sending a bearer token. The registry requires `jq` and defaults to
 `~/.config/h-agent/mcp.json`. Set `AGENT_MCP_FILE` to use another file.
 
 ```sh
@@ -17,7 +17,9 @@ h-agent mcp list
 ```
 
 For bearer authentication, choose either a token file or the name of an
-exported variable. h-agent reads it at launch and skips the entry if the
+exported variable. For example, `--token-env ISSUES_TOKEN` stores the
+variable name. The process launching h-agent must have `ISSUES_TOKEN` in
+its environment. h-agent reads it at launch and skips the entry if the
 token is missing or empty. Stdio `--env KEY=VALUE` entries are stored
 literally, so keep secrets out of them.
 
@@ -31,6 +33,8 @@ entry in the same Grok account.
 h-agent mcp remove wiki
 h-agent grok mcp remove --scope user wiki
 ```
+
+Use `h-agent mcp remove -- NAME` for a server named `-h` or `--help`.
 
 ### Provider-managed connectors
 
@@ -58,10 +62,9 @@ commands to a local JSON Lines file. Capture is enabled by default for
 supported launches. Use `AGENT_CAPTURE=0` to disable launcher wiring.
 
 - **Claude** — inline per launch via `--settings` (merged with your settings).
-- **Codex** — inline per launch via a `-c` TOML override plus
-  `--dangerously-bypass-hook-trust` (Codex requires hooks to be trusted, and
-  that can't be set through `-c` — consistent with h-agent already running Codex
-  in bypass mode).
+- **Codex** gets inline hooks via a `-c` TOML override. Capture adds
+  `--dangerously-bypass-hook-trust` for **all enabled hooks**, even with
+  `AGENT_SKIP_PERMISSIONS=0`. Use `AGENT_CAPTURE=0` to omit that bypass.
 - **agy** uses native configuration. h-agent installs no global hook and
   skips automatic MCP registration. A previously installed hook in
   `~/.gemini/config/hooks.json` may still capture direct agy runs.
@@ -70,12 +73,15 @@ supported launches. Use `AGENT_CAPTURE=0` to disable launcher wiring.
   It runs the capture script when h-agent supplies its path.
 
 One capture script serves all four. It converts each CLI's payload into a
-record containing **commands and metadata
-only** — event, tool name, the command, the tool-use/session ids, and the cwd.
-Prompts and tool output are never logged. The log is created mode `600` at
-`AGENT_CAPTURE_FILE`. agy hooks are synchronous and require a control response,
-which the capture always emits first, so capture can never block or deny an agy
-tool call.
+record with the event, tool name, command, tool-use and session IDs, and
+working directory. If a hook provides `transcript_path`, the local log
+also keeps that absolute JSONL path (up to 4096 characters). Capture never
+opens that path. Treat hook metadata as untrusted input.
+The hook omits prompt and tool output fields. The default log is
+`~/.local/state/h-agent/commands.jsonl`. Set `AGENT_CAPTURE_FILE` to choose
+a different path. New files use mode `0600`. Check permissions separately
+for an existing file. For agy, the hook sends its control response before
+writing the log.
 
 Capture never interferes with the agent: the hook always exits successfully,
 tolerates malformed input and an unwritable log, and needs no `jq`. It parses

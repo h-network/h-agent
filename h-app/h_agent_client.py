@@ -5,8 +5,10 @@ import fcntl
 import json
 import os
 import re
+import secrets
 
 from h_agent_account import private_config_dir, read_private, write_private
+from h_agent_context import _validate_name as validate_session
 
 
 def validate_name(name):
@@ -94,3 +96,59 @@ def save_client(client, name, data, *, replace=False):
 
         write_private(directory, target, body, replace=replace)
         return folder / target
+
+
+# A service token per serve session: one urlsafe token and a newline in an
+# owner-only file. Lookups never create or change anything.
+SERVE_TOKEN = re.compile(rb"[A-Za-z0-9_-]{32,256}\n")
+
+
+def _serve_file(session):
+    validate_session(session)
+    return session + ".token"
+
+
+def serve_token_path(session):
+    target = _serve_file(session)
+    with private_config_dir("path", "serve") as (folder, _):
+        return folder / target
+
+
+def _read_serve_token(directory, target):
+    raw = read_private(directory, target, 512)
+    if not SERVE_TOKEN.fullmatch(raw):
+        raise ValueError("malformed serve token file")
+    return raw[:-1].decode("ascii")
+
+
+def load_serve_token(session):
+    """The saved token, or None when there is none."""
+    target = _serve_file(session)
+    try:
+        with private_config_dir("resolve", "serve") as (_, directory):
+            fcntl.flock(directory, fcntl.LOCK_SH)
+            return _read_serve_token(directory, target)
+    except FileNotFoundError:
+        return None
+
+
+def save_serve_token(session, *, rotate=False):
+    """Create the token, keep an existing valid one, or replace it on rotate.
+    Returns (path, "created" | "kept" | "rotated")."""
+    target = _serve_file(session)
+    with private_config_dir("prepare", "serve") as (folder, directory):
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        try:
+            _read_serve_token(directory, target)
+        except FileNotFoundError:
+            exists = False
+        except ValueError:
+            if not rotate:
+                raise ValueError("the saved serve token is malformed; use --rotate to replace it") from None
+            exists = True
+        else:
+            if not rotate:
+                return folder / target, "kept"
+            exists = True
+        write_private(directory, target, secrets.token_urlsafe(32) + "\n", replace=exists)
+        return folder / target, "rotated" if exists else "created"

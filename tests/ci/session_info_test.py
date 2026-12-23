@@ -59,7 +59,7 @@ class Info(unittest.TestCase):
         for cli in ("claude", "codex", "grok", "agy"):
             r = self.info(cli)
             self.assertEqual(r["reason"], "not_found")
-            for key in ("session_id", "context_tokens", "estimated", "observed_at"):
+            for key in ("session_id", "transcript_path", "context_tokens", "context_window", "context_pct", "estimated", "observed_at"):
                 self.assertIsNone(r[key])
         self.assertEqual(list(self.home.iterdir()), [self.work])
         self.assertEqual(list(self.work.iterdir()), [])
@@ -202,8 +202,135 @@ class Info(unittest.TestCase):
         db.close()
         r = self.info("grok")
         self.assertEqual((r["context_tokens"], r["estimated"]), (39, True))
+        self.assertEqual((r["context_window"], r["context_pct"]), (100, 39.0))
         write(usage, dict(sessionId=A, turns=[dict(turn, turnId=A)]))
         self.assertIsNone(self.info("grok")["context_tokens"])
+
+    def export(self, cli, *args, sid=A, rc=0):
+        proc = subprocess.run([CLI, "session", "export", cli, sid, *args, "--json"],
+                              cwd=self.home, env=self.env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(proc.returncode, rc, proc.stderr)
+        self.assertNotIn("PRIVATE", proc.stderr + proc.stdout)
+        if rc:
+            self.assertEqual(proc.stdout, "")
+            return
+        self.assertEqual(proc.stderr, "")
+        result = json.loads(proc.stdout)
+        self.assertTrue(all(set(r) == {"role", "text", "ts"} for r in result))
+        return [(r["role"], r["text"], r["ts"]) for r in result]
+
+    def test_export_claude_private_account_and_live_tail(self):
+        for part in (".config", "h-agent", "accounts", "claude", "work"):
+            self.root = (self.home if part == ".config" else self.root) / part
+            self.root.mkdir(mode=0o700)
+        user = self.claude(type="user", message={"role": "user", "content": "question\nπ"})
+        reply = self.claude(timestamp=U, uuid="b", message={"role": "assistant", "content": [
+            {"type": "thinking", "text": "PRIVATE"}, {"type": "text", "text": "answer"},
+            {"type": "tool_use", "input": "PRIVATE"}]})
+        hidden = self.claude(type="user", message={"content": "PRIVATE"})
+        p = write(self.project(self.root), user, self.claude(isSidechain=True), self.claude(isMeta=True),
+                  self.claude(isApiErrorMessage=True), self.claude(B), dict(hidden, isCompactSummary=True),
+                  dict(hidden, message={"content": "<local-command-stdout>PRIVATE</local-command-stdout>"}),
+                  dict(hidden, message={"content": [{"type": "tool_result", "content": "PRIVATE"}]}),
+                  self.claude(message={"model": "<synthetic>", "content": "PRIVATE"}), reply, reply)
+        with p.open("ab") as f:
+            f.write(b'{"unfinished":')
+        before = p.read_bytes()
+        self.assertEqual(self.export("claude", "--account", "work"),
+                         [("user", "question\nπ", T), ("assistant", "answer", U)])
+        self.assertEqual(p.read_bytes(), before)
+        self.export("claude", rc=1)
+        self.export("claude", "--account", "work", "--cwd", str(self.home), rc=1)
+        self.export("claude", sid="../secret", rc=2)
+        self.export("claude", "--account", "../secret", rc=2)
+        with p.open("ab") as f:
+            f.write(b"bad record\n")
+        self.export("claude", "--account", "work", rc=1)
+
+    def test_export_codex_completed_items_and_older_events(self):
+        self.env["CODEX_HOME"] = str(self.root)
+        p = self.root / "sessions" / ("rollout-date-" + A + ".jsonl")
+        database(self.root / "state_5.sqlite", "CREATE TABLE threads (id, rollout_path, source, archived, cwd)",
+                 [(A, str(p), "cli", 0, str(self.work))])
+        meta = dict(type="session_meta", payload=dict(source="cli", id=A, cwd=str(self.work)))
+        def item(kind, text):
+            return dict(type="event_msg", timestamp=T, payload=dict(type="item_completed", thread_id=A,
+                        item=dict(type=kind, content=[dict(type="Text", text=text)])))
+        write(p, meta, item("UserMessage", "question"), item("Reasoning", "PRIVATE"),
+              item("CommandExecution", "PRIVATE"), item("AgentMessage", "answer"),
+              dict(type="response_item", payload=dict(type="message", role="user", content="PRIVATE")),
+              dict(type="event_msg", timestamp=U, payload=dict(type="token_count",
+                   info=dict(last_token_usage=dict(input_tokens=25000), model_context_window=100000))))
+        info = self.info("codex")
+        self.assertEqual((info["transcript_path"], info["context_window"], info["context_pct"]),
+                         (str(p), 100000, 25.0))
+        self.assertEqual(self.export("codex"), [("user", "question", T), ("assistant", "answer", T)])
+        write(p, meta, dict(type="event_msg", timestamp=T, payload=dict(type="user_message", message="old")))
+        self.assertEqual(self.export("codex"), [("user", "old", T)])
+        write(p, dict(meta, payload=dict(meta["payload"], id=B)), item("AgentMessage", "PRIVATE"))
+        self.export("codex", rc=1)
+        self.assertIsNone(self.info("codex")["transcript_path"])
+
+    def test_export_agy_user_envelope_and_planner_only(self):
+        root = self.home / ".gemini/antigravity-cli"
+        database(root / "conversation_summaries.db",
+                 "CREATE TABLE conversation_summaries (conversation_id,workspace_uris,parent_conversation_id)",
+                 [(A, json.dumps([self.work.as_uri()]), ""), (B, json.dumps([self.work.as_uri()]), A)])
+        row = dict(type="PLANNER_RESPONSE", source="MODEL", status="DONE", created_at=U, content="answer")
+        write(root / "brain" / A / ".system_generated/logs/transcript.jsonl",
+              dict(type="USER_INPUT", source="USER_EXPLICIT", created_at=T,
+                   content="<USER_REQUEST>\nhello\n</USER_REQUEST>\n<ADDITIONAL_METADATA>PRIVATE"),
+              dict(row, type="GENERIC", content="PRIVATE"), dict(row, status="ERROR", content="PRIVATE"), row)
+        self.assertEqual(self.export("agy"), [("user", "hello", T), ("assistant", "answer", U)])
+        self.export("agy", sid=B, rc=1)
+
+    def test_export_grok_text_chunks_only(self):
+        self.env["GROK_HOME"] = str(self.root)
+        folder = self.root / "sessions" / quote(str(self.work), safe="") / A
+        write(folder / "summary.json", {"info": {"id": A, "cwd": str(self.work)}})
+        write(folder / "signals.json", dict(contextWindowTokens=256000))
+        write(self.root / "logs/unified.jsonl", dict(sid=A, ts=T, msg="shell.turn.inference_done",
+                                                       ctx=dict(prompt_tokens=128000)))
+        def chunk(kind, text, sid=A):
+            return dict(timestamp_us=1000000, method="session/update",
+                        params=dict(sessionId=sid, update=dict(sessionUpdate=kind, content=dict(type="text", text=text))))
+        write(folder / "updates.jsonl", chunk("user_message_chunk", "hello"), chunk("tool_call_update", "PRIVATE"),
+              chunk("agent_thought_chunk", "PRIVATE"), chunk("agent_message_chunk", "PRIVATE", B),
+              chunk("agent_message_chunk", "a"), chunk("agent_message_chunk", " b"))
+        t = "1970-01-01T00:00:01Z"
+        self.assertEqual(self.export("grok"), [("user", "hello", t), ("assistant", "a b", t)])
+        self.assertEqual(self.info("grok")["context_pct"], 50.0)
+        write(folder / "signals.json", dict(contextWindowTokens=256000, modelsUsed=["a", "b"]))
+        info = self.info("grok")
+        self.assertEqual(info["context_tokens"], 128000)
+        self.assertIsNone(info["context_pct"])
+
+    def test_export_agent_host_uses_completed_turns(self):
+        self.env["GROK_HOME"] = str(self.root)
+        folder = self.root / "agent-host/sessions" / A
+        write(folder / "meta.json", {"sessionId": A, "workspacePaths": [str(self.work)]})
+        def field(tag, data):
+            return bytes([8*tag+2, len(data)]) + data
+        def ref(n):
+            return bytes([n])*32
+        turn = field(1, ref(2)) + field(2, ref(3)) + field(3, B.encode()) + field(10, b"id")
+        blobs = [field(1, b"PRIVATE") + field(8, ref(1)), field(1, turn),
+                 field(1, b"question") + field(2, b"id") + b"\xc8\x01\xe8\x07",
+                 field(1, field(1, b"answer") + b"\x10\xd0\x0f") + field(2, b"PRIVATE")]
+        db = sqlite3.connect(folder / "session.sqlite")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE ItemTable (key,value)")
+        db.execute("CREATE TABLE cursorDiskKV (key,value)")
+        db.execute("INSERT INTO ItemTable VALUES ('agentHost:sessionManifest',?)",
+                   (json.dumps(dict(sessionId=A, manifestVersion=1, latestRootBlobIdHex=ref(0).hex())),))
+        db.executemany("INSERT INTO cursorDiskKV VALUES (?,?)",
+                       [("agentKv:blob:" + ref(i).hex(), b) for i, b in enumerate(blobs)])
+        db.commit()
+        self.assertEqual(self.export("grok"), [("user", "question", "1970-01-01T00:00:01Z"),
+                                                ("assistant", "answer", "1970-01-01T00:00:02Z")])
+        db.execute("DELETE FROM cursorDiskKV WHERE key=?", ("agentKv:blob:" + ref(3).hex(),))
+        db.commit()
+        self.export("grok", rc=1)
 
     def test_refuse_symlinks_fifos_and_corruption(self):
         self.env["CLAUDE_CONFIG_DIR"] = str(self.root)
@@ -212,9 +339,11 @@ class Info(unittest.TestCase):
         other = write(self.home / "outside", self.claude())
         p.symlink_to(other)
         self.assertIsNone(self.info("claude")["context_tokens"])
+        self.export("claude", rc=1)
         p.unlink()
         os.mkfifo(p)
         self.assertIsNone(self.info("claude")["context_tokens"])
+        self.export("claude", rc=1)
         p.unlink()
         write(p, self.claude())
         with p.open("a") as out:
