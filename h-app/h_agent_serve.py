@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
 import ipaddress
 import json
+import os
 from pathlib import Path
 import re
 import socket
@@ -14,8 +15,9 @@ import ssl
 import subprocess
 import threading
 import time
-from urllib.parse import parse_qsl, unquote
+from urllib.parse import parse_qsl, quote, unquote
 
+from h_agent_attachments import BINARY, LIMITS, MAX_BYTES, Uploads
 from h_agent_context import ServedSessions, TurnNotFound, _external, _validate_name
 from h_agent_messages import BATCH_SIZE, prompt_text
 from h_agent_serve_options import Launch, RequestError, capabilities, manage, selectors
@@ -41,7 +43,8 @@ LAUNCHER = str(Path(__file__).resolve().with_name("h-agent"))
 
 
 class Run:
-    def __init__(self, server, launch, provider, submission):
+    def __init__(self, server, launch, provider, submission, files):
+        self.files = files
         self.provider = provider
         self.submission = submission
         self.server = server
@@ -87,9 +90,13 @@ class Run:
                         if not self.provider:
                             raise ValueError
                         self.run_id = event["run_id"]
+                        if self.files:
+                            self.files.claim(server.uploads)
                         server.runs[self.run_id] = self
                         if len(server.runs) > MAX_RUNS:
-                            del server.runs[next(iter(server.runs))]
+                            old = server.runs.pop(next(iter(server.runs)))
+                            if old.files:
+                                old.files.close()
                     elif event["type"] in ("run.completed", "run.failed", "run.cancelled"):
                         terminal = event
                         break
@@ -99,6 +106,8 @@ class Run:
         finally:
             self.process.stdout.close()
             self.process.wait()
+            if self.files and terminal:
+                self.files.collect(terminal)
             with server.changed:
                 if self.run_id:
                     self.result = terminal or {
@@ -107,6 +116,8 @@ class Run:
                         "duration_ms": int((time.monotonic() - started) * 1000),
                         "error": {"code": "runner_failed", "message": "The runner stopped unexpectedly."}}
                     self.publish(self.result)
+                elif self.files:
+                    self.files.close(abort=True)
                 server.active = None
                 server.changed.notify_all()
 
@@ -144,14 +155,19 @@ class Server(ThreadingHTTPServer):
         self.child_env = child_env.copy()
         for key in ("H_AGENT_SERVE_TOKEN", "BACKEND_URL", "BACKEND_TOKEN", "TELEGRAM_BOT_TOKEN",
                     "TELEGRAM_ALLOWED_CHAT_IDS", "TELEGRAM_API_BASE", "H_UI_WEB_BIND",
-                    "H_UI_WEB_LAUNCH_TOKEN", "_H_AGENT_SESSION_SCOPE"):
+                    "H_UI_WEB_LAUNCH_TOKEN", "_H_AGENT_SESSION_SCOPE", "H_AGENT_OUTBOX"):
             self.child_env.pop(key, None)
         self.sessions = ServedSessions(self.child_env.get("HOME"), session)
         self.changed = threading.Condition()
+        self.uploads = Uploads()
         self.runs = {}
         self.active = None
         self.closing = False
         super().__init__((str(address), port), Handler)
+
+    def service_actions(self):
+        with self.changed:
+            self.uploads.expire()
 
     def finish_request(self, request, client_address):
         # ThreadingHTTPServer calls this in the worker, never in accept().
@@ -213,7 +229,7 @@ class Server(ThreadingHTTPServer):
                     return self.admission(run, owner=False)
         return None
 
-    def start(self, launch, provider=None, submission=None):
+    def start(self, launch, provider=None, submission=None, files=None):
         with self.changed:
             if self.closing:
                 return 503, "stopping"
@@ -223,9 +239,17 @@ class Server(ThreadingHTTPServer):
                 return previous
             if self.active:
                 return 409, "busy"
+            if files:
+                try:
+                    files.prepare(self.uploads, launch.env)
+                except OSError:
+                    files.close(abort=True)
+                    return 503, "attachment_unavailable"
             try:
-                run = Run(self, launch, provider, submission)
+                run = Run(self, launch, provider, submission, files)
             except OSError:
+                if files:
+                    files.close(abort=True)
                 return 503, "runner_unavailable"
             self.active = run
             run.worker.start()
@@ -244,6 +268,12 @@ class Server(ThreadingHTTPServer):
                 active.process.terminate()
         if active:
             active.worker.join()
+        with self.changed:
+            self.uploads.close()
+            for run in self.runs.values():
+                if run.files:
+                    run.files.close()
+            self.runs.clear()
         super().server_close()
 
 
@@ -269,17 +299,20 @@ def submission_key(headers, authorization, data):
     return scoped, sha256(body.encode()).digest()
 
 
-def prompt_run(server, data, submission=None):
-    if submission:
-        # Profiles and accounts may have changed since the original run.
-        with server.changed:
-            previous = server.replay(submission)
-            if previous:
-                return previous
-    if data.keys() - SELECTORS - LIMIT_FLAGS.keys() - {"prompt", "messages", "conversation_id", "store", "history"}:
+def prompt_run(server, data, submission=None, owner=None):
+    # Resolve a retry before looking up single-use uploads or mutable profiles.
+    with server.changed:
+        previous = server.replay(submission)
+        if previous:
+            return previous
+        files = server.uploads.plan(data, owner)
+    if data.keys() - SELECTORS - LIMIT_FLAGS.keys() - {
+            "prompt", "messages", "conversation_id", "store", "history", "attachment_ids", "return_attachments"}:
         raise ValueError
     try:
-        prompt = prompt_text(data)
+        prompt = "" if files and files.inputs and not {"prompt", "messages"} & data.keys() else prompt_text(data)
+        if files:
+            prompt = files.prompt(prompt)
         stdin = prompt.encode()
     except ValueError:
         raise RequestError(400, "invalid_prompt") from None
@@ -321,7 +354,7 @@ def prompt_run(server, data, submission=None):
     if scope:
         env["_H_AGENT_SESSION_SCOPE"] = scope
     argv = [LAUNCHER, "run", provider, *extra, *args, "--stream", "-"]
-    return server.start(Launch(argv, env, stdin), provider, submission)
+    return server.start(Launch(argv, env, stdin), provider, submission, files)
 
 
 def session_request(store, method, match, data):
@@ -409,22 +442,83 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.wfile.write(b"id: %d\ndata: %s\n\n" % (after, line))
 
-    def parameters(self, path, query):
-        if self.command == "GET":
-            try:
-                return unique_object(parse_qsl(query, strict_parsing=True, keep_blank_values=True,
-                                               max_num_fields=16, errors="strict"))
-            except ValueError:
-                raise RequestError(400, "invalid_query") from None
-        if query:
-            raise RequestError(400, "invalid_query")
+    def attachment(self, ident, owner):
+        server = self.server.agent
+        with server.changed:
+            server.uploads.expire()
+            for run in server.runs.values():
+                if not run.files:
+                    continue
+                items = run.files.inputs + (run.files.outputs if run.result else [])
+                item = next((f for f in items if f.id == ident), None)
+                if item:
+                    if self.command == "DELETE":
+                        return 409, "attachment_claimed"
+                    break
+            else:
+                item = server.uploads.lookup(owner, ident)
+                if self.command == "DELETE":
+                    if item.reserved:
+                        return 409, "attachment_claimed"
+                    server.uploads.pending.pop(ident).close()
+                    return 200, {"deleted": ident}
+            # A slow download must not block admission, expiry or job eviction.
+            fd = os.dup(item.file.fileno())
+        try:
+            meta = item.metadata
+            self.send_response(200)
+            self.send_header("Content-Type", meta["mime_type"])
+            self.send_header("Content-Length", str(meta["size_bytes"]))
+            self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + quote(meta["filename"]))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            offset = 0
+            while offset < meta["size_bytes"]:
+                chunk = os.pread(fd, 65536, offset)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                offset += len(chunk)
+        finally:
+            os.close(fd)
+
+    def content_length(self, limit):
         sizes = self.headers.get_all("Content-Length", ["0"])
         if ("Transfer-Encoding" in self.headers or len(sizes) != 1
                 or not re.fullmatch("[0-9]+", sizes[0])):
             raise RequestError(400, "invalid_body")
-        if len(sizes[0]) > 10 or int(sizes[0]) > MAX_BODY:
+        if len(sizes[0]) > 10 or int(sizes[0]) > limit:
             raise RequestError(413, "body_too_large")
-        size = int(sizes[0])
+        return int(sizes[0])
+
+    def query_params(self, query):
+        try:
+            return unique_object(parse_qsl(query, strict_parsing=True, keep_blank_values=True,
+                                           max_num_fields=16, errors="strict"))
+        except ValueError:
+            raise RequestError(400, "invalid_query") from None
+
+    def upload(self, query, owner):
+        params = self.query_params(query)
+        if params.keys() != {"filename"} or re.search(r"%(?![0-9a-fA-F]{2})", query):
+            raise RequestError(400, "invalid_query")
+        types = self.headers.get_all("Content-Type", [BINARY])
+        if len(types) != 1:
+            raise RequestError(415, "invalid_media_type")
+        server = self.server.agent
+        try:
+            return server.uploads.upload(server, owner, self.rfile, self.content_length(MAX_BYTES),
+                                         params["filename"], types[0].split(";")[0].strip())
+        except OSError:
+            raise RequestError(503, "attachment_unavailable") from None
+
+    def parameters(self, path, query):
+        if self.command == "GET":
+            return self.query_params(query)
+        if query:
+            raise RequestError(400, "invalid_query")
+        size = self.content_length(MAX_BODY)
         if path == "/api/v1/pair" and size > 1024:
             raise RequestError(413, "body_too_large")
         if not size and path != "/api/v1/runs":
@@ -486,6 +580,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.command not in ("GET", "POST", "DELETE"):
             return 405, "method_not_allowed"
         path, _, query = self.path.partition("?")
+        owner = sha256(auth[0].encode()).digest()
+        if path == "/api/v1/attachments" and self.command == "POST":
+            return self.upload(query, owner)
         data = self.parameters(path, query)
         env = server.child_env.copy()
         if self.device:
@@ -493,22 +590,34 @@ class Handler(BaseHTTPRequestHandler):
                 if self.connection not in pairing.connections:
                     return 401, "unauthorized"
             env["H_AGENT_SERVE_MANAGE"] = ""
+        match = re.fullmatch(r"/api/v1/attachments/([0-9a-f]{32})", path)
+        if match and self.command in ("GET", "DELETE"):
+            if data:
+                raise ValueError
+            return self.attachment(match[1], owner)
         if self.command == "GET" and path == "/api/v1/capabilities":
             if data:
                 raise ValueError
             return 200, {**capabilities(env), "session": server.session,
                          "provider": server.provider, "limits": {
                              "messages": BATCH_SIZE, "prompt_bytes": MAX_PROMPT, "body_bytes": MAX_BODY,
-                             "idempotency_key_bytes": MAX_KEY, "history": HISTORY}}
+                             "idempotency_key_bytes": MAX_KEY, "history": HISTORY, **LIMITS}}
         if self.command == "POST" and path == "/api/v1/runs":
-            return prompt_run(server, data, submission_key(self.headers, auth[0], data))
+            return prompt_run(server, data, submission_key(self.headers, auth[0], data), owner)
         match = re.fullmatch(r"/api/v1/runs/([0-9a-f]{32})(/cancel|/events)?", path)
         if match:
             return self.job(match, data)
         match = re.fullmatch(r"/api/v1/sessions(?:/([^/]+)(?:/(history|rename|fork))?)?", path)
         if match:
             try:
-                return session_request(server.sessions, self.command, match, data)
+                status, result = session_request(server.sessions, self.command, match, data)
+                if "exchanges" in result:
+                    with server.changed:
+                        for exchange in result["exchanges"]:
+                            run = server.runs.get(exchange["run_id"])
+                            if run and run.result and "attachments" in run.result:
+                                exchange["attachments"] = run.result["attachments"]
+                return status, result
             except BlockingIOError:
                 return 409, "busy"
             except FileExistsError:

@@ -367,7 +367,7 @@ transcribe incoming voice messages.
 
 ## CLI coverage
 
-The [OpenAPI 3.1 reference](../api/v1/openapi.yaml) groups 26 operations
+The [OpenAPI 3.1 reference](../api/v1/openapi.yaml) groups 29 operations
 by feature. `GET /healthz` is public and unprefixed. The remaining operations
 use `/api/v1`. The HTTPS pairing exchange uses a one-time code. All other
 prefixed operations require a bearer.
@@ -377,6 +377,7 @@ prefixed operations require a bearer.
 | Pairing | `POST /pair` exchanges a host invitation for a revocable device bearer over HTTPS. |
 | Discovery | `GET /healthz` checks liveness. `GET /capabilities` describes this instance. |
 | [Runs and streaming](#read-the-stream) | Submit, read status, follow SSE and cancel. Probes and host requests share this lifecycle. |
+| [Attachments](#send-and-receive-files) | Upload a file, give the agent its path and download reply files. |
 | [Sessions](#manage-transcripts) | List conversations, page through history, rename, copy or delete. |
 | [Accounts and launch profiles](#accounts-and-profiles) | List, prepare and check accounts. Discover launch preferences, validate files and select a profile per turn. |
 | [Provider probes](#probe-a-local-provider) | Test a permitted endpoint, save a launch profile or recheck one. |
@@ -466,7 +467,7 @@ session. Switching provider, model or account can disclose recalled text to
 another service. Choose a new ID when the trust boundary changes. A later
 prompt-only request still uses the original provider and startup session.
 
-Pass either `prompt` or `messages`, for example
+For text, pass either `prompt` or `messages`, for example
 `{"messages":["Use area 10.","Show the changes."]}`. The server accepts one
 or two messages per run (`limits.messages`). It joins them in order with
 two newlines before applying the prompt limit, streaming and saving one
@@ -508,6 +509,73 @@ the host's `AGENT_CLI`, `AGENT_ACCOUNT`, `AGENT_LAUNCH_PROFILE`,
 
 These are launcher choices. A particular model may support fewer levels.
 Use the running server's capabilities when versions differ.
+
+## Send and receive files
+
+Use the [first turn](#first-turn) shell helper. Upload bytes separately, then
+refer to the upload in a run. Only the relative workspace path, type, size
+and caption enter the prompt and saved conversation. An agent can still use
+tools to read or quote file contents. Treat filenames, file contents and
+downloads as untrusted.
+
+```bash
+printf 'router R1\n' > router.txt
+file=$(agent_api '/attachments?filename=router.txt' -H 'Content-Type: text/plain' \
+  --data-binary @router.txt | jq -er .attachment_id) &&
+body=$(jq -nc --arg id "$file" '{attachment_ids:[$id],prompt:"Make an uppercase copy as a reply file.",return_attachments:true}') &&
+job=$(agent_api /runs -H 'Content-Type: application/json' --data "$body" | jq -er .run_id) &&
+agent_api "/runs/$job/events" -N
+reply=$(agent_api "/runs/$job" | jq -er '.result.attachments[]? | select(.direction=="out") | .attachment_id' | head -1)
+if [ -n "$reply" ]; then
+  agent_api "/attachments/$reply" -o uppercase.txt
+fi
+```
+
+1. `POST /attachments?filename=NAME` takes raw bytes with `Content-Length`.
+   URL-encode a printable UTF-8 basename of at most 200 bytes. No surrounding
+   whitespace, leading dot or dash, path separators or control characters.
+   `Content-Type` defaults to `application/octet-stream`. The server validates
+   its syntax and drops parameters. It does not inspect the file format.
+   A `201` returns `attachment_id` (32 lowercase hex characters), `direction`
+   (`in`), `filename`, `mime_type` and `size_bytes`.
+2. `POST /runs` accepts `attachment_ids` in display order. Omit both `prompt`
+   and `messages` for a file-only turn. Every ID must be distinct and belong
+   to the submitting bearer. The 65,536-byte prompt budget includes the file
+   notices. Use the same [idempotency key](#recover-a-lost-submission) and
+   identical body to recover an uncertain run. A busy refusal leaves uploads
+   available. `run.started` claims them once, even if the run later fails.
+   A new submission with a claimed ID gets `404 attachment_not_found`.
+3. Set `return_attachments:true` to give the agent a per-run outbox, even on
+   text-only requests. The prompt names the folder and the CLI receives its
+   absolute path in `H_AGENT_OUTBOX`. The agent needs workspace write access.
+   At successful completion the server snapshots up to four files directly
+   in that folder. It checks the first four directory entries, skips invalid
+   files, and reports `attachment_error` (`invalid_reply_file`, `too_many_files`
+   or `outbox_unavailable`) without discarding the answer. Only regular,
+   user-owned, single-link files qualify. Reply MIME types come from extensions
+   with a binary fallback.
+4. The terminal SSE event and `GET /runs/ID` result include `attachments`
+   when present. Input metadata comes first, then `out` files ready to download.
+   No file contents or partial file events go over SSE. `GET /attachments/ID`
+   returns the raw snapshot with `Content-Disposition: attachment`, `nosniff`
+   and `no-store`. Choose a safe local destination on the client.
+
+`GET /capabilities` advertises `limits.attachment_bytes` (10 MiB maximum,
+one byte minimum), `attachments` (four per direction), `attachment_pending`
+(16 uploads across the server, `429 attachment_quota`) and `attachment_ttl_s`
+(900 seconds for unclaimed uploads). Only the uploading bearer can fetch
+a pending file or discard it with `DELETE /attachments/ID` (`200` with
+`deleted` equal to the ID). Repeating an upload creates an independent ID.
+Orphans expire automatically.
+
+Once claimed, all clients authorized for this agent can download the files.
+Deletion then returns `409 attachment_claimed`. Metadata also appears on
+matching history exchanges while the job is retained. The server requires
+a writable working directory and removes its private per-run folders
+on eviction from the four-job cache or normal shutdown. Retained jobs are
+independent of session deletion. Saved paths can outlive their files.
+After a crash check for leftover folders named `.h-agent-files-` followed
+by 32 hex characters in the served workspace.
 
 ## Control history
 
@@ -867,7 +935,7 @@ status and error separately.
 | HTTP | Meaning and next step |
 | --- | --- |
 | 200 | Read the JSON response or SSE stream. |
-| 201 | Device paired. Store its bearer securely. |
+| 201 | Upload staged or device paired. Store a device bearer securely. |
 | 202 | Job admitted or cancellation requested. Follow the handle. |
 | 400 | Invalid JSON, duplicate keys, unknown fields, invalid name, prompt, selector, query or cursor. Correct the request. |
 | 401 | Missing, duplicate or wrong bearer. For `POST /pair`, check the [one-time code](pairing.md). |
@@ -876,10 +944,10 @@ status and error separately.
 | 405 | Unsupported HTTP method. |
 | 409 | Server busy, job finished, name collision, changed input for an existing key or selector conflict. Read the error code. |
 | 410 | For expired SSE replay, fetch the job. For a spent pairing code, request a fresh invitation. |
-| 413 | Prompt exceeds 65,536 UTF-8 bytes, JSON body exceeds 131,072 bytes including escaping, pairing body exceeds 1,024 bytes, or a history exchange is too large. |
+| 413 | Attachment exceeds 10 MiB, prompt exceeds 65,536 UTF-8 bytes, JSON body exceeds 131,072 bytes including escaping, pairing body exceeds 1,024 bytes, or a history exchange is too large. |
 | 415 | Use `application/json` for JSON requests. |
 | 422 | Invalid launch profile. Correct the file on the host. |
-| 429 | Pairing throttled. Wait for the cooldown and request a new invitation. |
+| 429 | Pending upload quota reached or pairing throttled. Discard unused uploads or wait for expiry. |
 | 500 | Registry write failed. Inspect registry state locally. |
 | 503 | For submissions, startup failed, timed out or is stopping. Treat the outcome as uncertain. On session reads, `history_unavailable` means unsafe or unreadable storage. Inspect permissions and transcript integrity. Other reads may report unavailable logs, templates or vendor state. |
 
