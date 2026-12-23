@@ -1,6 +1,24 @@
 # Command-line reference
 
-[Home](../README.md) · [Interactive](#interactive-sessions) · [Export](#export-interactive-dialogue) · [Permissions](#permissions) · [Environment](#environment) · [Headless](#headless-runs) · [JSON and streaming](#output-and-conversation-history) · [Sessions](#named-sessions) · [External history](#caller-managed-history)
+[Home](../README.md) · [Tab completion](#bash-completion) · [Interactive](#interactive-sessions) · [Export](#export-interactive-dialogue) · [Permissions](#permissions) · [Environment](#environment) · [Headless](#headless-runs) · [JSON and streaming](#output-and-conversation-history) · [Sessions](#named-sessions) · [External history](#caller-managed-history)
+
+## Choose a command
+
+After [signing in](profiles.md#vendor-accounts), choose a provider for each
+command. These examples use Codex. Replace `codex` with `claude`, `grok` or
+`agy` to use another CLI.
+
+| Goal | Command |
+| --- | --- |
+| Open the native terminal | `h-agent codex` |
+| Ask one question | `h-agent run codex "What is OSPF?"` |
+| Get JSON for a script | `h-agent run codex --json "Summarize this project"` |
+| Stream a turn and save it | `h-agent run codex --session ospf --stream "Remember R1."` |
+| Continue that conversation in a [browser](serve.md#local-web-ui) | `AGENT_CLI=codex h-agent serve --client web ospf` |
+
+With `serve`, the positional name is the session. The inline assignment
+selects the initial provider for that server only. Without a selection,
+h-agent uses `AGENT_CLI` if set and Claude otherwise.
 
 ## Interactive sessions
 
@@ -192,10 +210,10 @@ directory. Set these variables for one command or export them in the shell.
   Use `h-agent profile list`, `h-agent profile check` and `h-agent --profile NAME run claude "Hello"`
   to inspect, validate and select one for a single invocation.
 - `AGENT_ACCOUNT` selects a [vendor account](profiles.md#vendor-accounts) for the launch.
-- `AGENT_SKIP_PERMISSIONS`: `1` to add unattended-mode flags (default), `0` not to
-- `AGENT_CLAUDE_TOOLS`: space-separated Claude tool list; empty means unrestricted
+- `AGENT_SKIP_PERMISSIONS=0` omits the launcher's unattended flags. The default is `1`.
+- `AGENT_CLAUDE_TOOLS` sets Claude's space-separated tool list. An empty value removes this launcher's list restriction.
 - `AGENT_AUTO_COMPACT=0` requires [automatic compaction off](profiles.md#automatic-compaction) for the launch. Only Claude supports this mode.
-- `AGENT_IDLE_COMPACTION`: `0` (default) turns claude's idle compaction off for the launch, `1` leaves it on; passed via `--settings`, so it beats `settings.json`
+- `AGENT_IDLE_COMPACTION=1` enables Claude's idle compaction when automatic compaction is enabled. The default is `0`. The launcher supplies this through `--settings`, overriding `settings.json`.
 - `AGENT_EFFORT` sets reasoning effort for all four CLIs. It defaults to `high`. An empty value uses the CLI's default. Claude and agy take `--effort`, Codex takes a `-c model_reasoning_effort` override and Grok takes `--reasoning-effort`. Supported values depend on the selected model.
 - Set `AGENT_PROVIDER_URL` and `AGENT_PROVIDER_MODEL` together to select a [local endpoint](local-inference.md#local-inference) and its model.
 - `AGENT_PROVIDER_SMALL_MODEL` optionally selects Claude's background model
@@ -204,7 +222,7 @@ directory. Set these variables for one command or export them in the shell.
 - `AGENT_PROVIDER_TOKEN` supplies an optional endpoint token for Claude and
   Codex. Leave it unset for local Grok launches.
 - `AGENT_MCP=0` skips the [MCP registry](tools.md#mcp-servers). Set `AGENT_MCP_FILE` for a separate registry.
-- `AGENT_CAPTURE` enables logging by default. Set it to `0` to disable logging.
+- `AGENT_CAPTURE=0` disables [h-agent command capture](tools.md#command-capture). Vendor logging and session history have separate controls.
 - `AGENT_CAPTURE_FILE`: capture log path (default `~/.local/state/h-agent/commands.jsonl`)
 - `AGENT_NAME`: instance label recorded as `name` in each log entry (e.g. a framework's per-agent name)
 
@@ -348,14 +366,13 @@ describe the prompt h-agent prepared even if a subsequent launch fails.
 
 ## Named sessions
 
-Set up the CLIs you want to use with [provider setup](profiles.md#vendor-accounts).
-The first command below uses `AGENT_CLI`, which defaults to Claude. The
-next two ask different CLIs to continue the same task.
+Sign in to each CLI with [provider setup](profiles.md#vendor-accounts).
+Use the same session name to continue the task with another CLI.
 
 ```sh
-h-agent run --session research "What causes this failure?"
-h-agent run codex --session research --history-turns 2 --json "Suggest a fix."
-h-agent run agy --session research --history-age 2h --stream "Review the fix."
+h-agent run claude --session research "R1 is in OSPF area 0. Its neighbor is in area 10. Why won't they peer?"
+h-agent run codex --session research --history-turns 2 --json "Suggest a fix without making changes."
+h-agent run agy --session research --history-age 2h --stream "How would I verify the fix?"
 ```
 
 A session name selects `~/.h-agent/sessions/NAME.jsonl` across vendors,
@@ -393,7 +410,7 @@ read no launch profile.
 For caller-managed history, use `--input-format json -` without `--session`.
 
 ```sh
-h-agent run --input-format json --json - <<'REQUEST'
+h-agent run codex --input-format json --json - <<'REQUEST'
 {"prompt":"Which color?","history":[
   {"role":"user","content":"Remember blue."},
   {"role":"assistant","content":"OK","completed_at":"2026-12-16T10:00:00Z"}
@@ -438,7 +455,7 @@ Run `h-agent grok --version` to check the selected binary.
 
 ```sh
 h-agent grok                                      # interactive
-AGENT_CLI=grok h-agent -p "Summarize this repo"   # one shot
+h-agent run grok "Summarize this repo"            # one shot
 h-agent grok -p "What changed?" --output-format json
 h-agent grok -p "Review the diff" --output-format streaming-json
 AGENT_SKIP_PERMISSIONS=0 AGENT_EFFORT=medium h-agent grok

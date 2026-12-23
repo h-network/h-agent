@@ -6,33 +6,34 @@ access to the entire served agent.** It can submit prompts, read and delete
 conversations and use any enabled management operations. Use a separate
 OS account and workspace for each trust boundary.
 
-[First turn](#first-turn) · [Networking](#listening-address-and-port) · [API feature index](#cli-coverage) · [Events](#read-the-stream) ·
+[First turn](#first-turn) · [Networking](#listening-address-and-port) · [Web UI](#local-web-ui) · [Telegram](#telegram-setup) · [Native pairing](pairing.md) · [API feature index](#cli-coverage) · [Events](#read-the-stream) ·
 [History](#control-history) · [Management](#management) ·
 [Recovery](#errors-and-recovery) · [OpenAPI 3.1](../api/v1/openapi.yaml)
 
 ## First turn
 
-Use a build containing the expanded API. From the repository root,
-`make install PREFIX="$HOME/.local"` installs the launcher and its helpers.
-Put `$HOME/.local/bin` on PATH and prepare at least one supported CLI.
-The default is Claude. Check the directory, account, profile, MCP servers,
-hooks and permission settings before starting. The launcher normally adds
-unattended flags. `AGENT_SKIP_PERMISSIONS=0` defers to the CLI's settings,
-which may themselves allow unattended actions.
+[Install h-agent](install.md#install) and [sign in](profiles.md#vendor-accounts)
+to a provider. The examples below use Codex. Replace `codex` with `claude`,
+`grok` or `agy` to choose another. The inline `AGENT_CLI` setting lasts for
+one launch. The final argument, `research`, names the conversation.
 
-In the first terminal, change into the intended workspace and start the service.
+In the first terminal, start in a trusted Git repository. This example
+disables command capture and omits the launcher's unattended flags.
+[Check the vendor's permissions](cli.md#permissions) too. The seeded
+Codex configuration grants full access.
 
-```sh
-AGENT_SKIP_PERMISSIONS=0 AGENT_CAPTURE=0 h-agent serve --port 8765 research
+```bash
+AGENT_CLI=codex AGENT_SKIP_PERMISSIONS=0 AGENT_CAPTURE=0 h-agent serve --port 8765 research
 ```
 
-On a fresh setup, read the address and temporary token file path from stderr. If port 8765
-is busy, omit `--port 8765` and use the printed port below.
-In a second terminal in the same network
-namespace, use Bash, curl and jq. Enter the file path at the prompt.
-These examples use the generated token. Keep shell tracing off.
+On a fresh setup, read the address and temporary token file path from
+stderr. If you already ran `h-agent setup serve research`, use the
+[saved file](#https-and-persistent-credentials) instead. If port 8765 is
+busy, omit `--port 8765` and update `base` below to the printed address.
+In a second terminal on the same host or inside the same container,
+use Bash, curl and jq. Enter the file path at the prompt. Keep shell tracing off.
 
-```sh
+```bash
 base=http://127.0.0.1:8765
 read -r -p 'Token file path: ' token_file
 agent_api() {
@@ -47,8 +48,8 @@ agent_api /capabilities | jq .
 job=$(agent_api /runs -H 'Content-Type: application/json' \
   --data '{"prompt":"What is OSPF?"}') &&
   id=$(jq -er '.run_id' <<<"$job") &&
-  agent_api "/runs/$id/events" -N
-agent_api "/runs/$id" | jq .result
+  agent_api "/runs/$id/events" -N &&
+  agent_api "/runs/$id" | jq .result
 ```
 
 `GET /healthz` returns `{"ok":true}` without authentication. It says
@@ -92,9 +93,9 @@ For a host, replace the example address with the interface to serve on.
 Use a certificate covering the host name or IP your clients will use.
 
 ```sh
-h-agent setup serve ospf
-h-agent serve --bind 192.168.1.10 --port 8765 \
-  --tls-cert /run/secrets/fullchain.pem --tls-key /run/secrets/privkey.pem ospf
+h-agent setup serve ospf &&
+  AGENT_CLI=codex h-agent serve --bind 192.168.1.10 --port 8765 \
+    --tls-cert /run/secrets/fullchain.pem --tls-key /run/secrets/privkey.pem ospf
 ```
 
 - Setup creates `${XDG_CONFIG_HOME:-~/.config}/h-agent/serve/ospf.token`
@@ -120,8 +121,10 @@ h-agent serve --bind 192.168.1.10 --port 8765 \
 
 ### Pair a native device
 
-Run `h-agent pair ospf --url https://agent.example:8765` in a second
-terminal while HTTPS is running. Scan the QR or enter the certificate
+For the specific IP above, run `h-agent pair ospf` in a second terminal
+while HTTPS is running. For a wildcard bind or a published port, supply
+the reachable origin with `--url https://agent.example:8765`.
+Scan the QR or enter the certificate
 fingerprint, URL and one-time code manually. Only the pairing exchange
 has a built-in attempt limit. [Device pairing](pairing.md) covers the
 wire format, permissions, device listing and immediate revocation.
@@ -135,7 +138,7 @@ containing `h-agent/serve/ospf.token` owned by the container user. This
 example publishes the API on the Docker host's loopback at port 9001.
 
 ```sh
-docker run --rm -p 127.0.0.1:9001:8765 \
+docker run --rm -p 127.0.0.1:9001:8765 -e AGENT_CLI=codex \
   -v "$PWD/agent-config:/config" -e XDG_CONFIG_HOME=/config \
   -v "$PWD/tls:/run/tls:ro" IMAGE \
   h-agent serve --bind 0.0.0.0 --port 8765 \
@@ -159,14 +162,19 @@ same OS user can still read that user's files.
 
 ## Local web UI
 
-Install the opt-in web package with Python 3.10 or later. These commands
-use the current checkout and leave installed provider CLIs in place.
+Use Python 3.10+ and [install the web package](install.md#choose-an-interface)
+once. With a checkout and existing vendor CLIs, you can also install from
+the repository root with this command.
 
 ```sh
 H_AGENT_INSTALL_URL="file://$PWD/h-app/h-agent" H_AGENT_INSTALL_CLIS=0 \
   H_AGENT_INSTALL_UI=web bash ./install.sh
-export PATH="$HOME/.local/bin:$PATH"
-h-agent serve --client web ospf
+```
+
+In the workspace you want the agent to use, start the browser gateway.
+
+```bash
+AGENT_CLI=codex h-agent serve --client web ospf
 ```
 
 The installer checks the Python package and three static browser assets
@@ -200,13 +208,13 @@ messages even when inference runs locally.
 
 ### Install the client
 
-A normal online `install.sh` run tries to install h-ui. For a checkout of
-this branch with the vendor CLIs already available, run this from its root.
+A normal [online install](install.md#choose-an-interface) tries to install
+h-ui. Skip this step if you already have Telegram or the web package.
+With a checkout and existing vendor CLIs, run this from the repository root.
 
 ```sh
 H_AGENT_INSTALL_URL="file://$PWD/h-app/h-agent" H_AGENT_INSTALL_CLIS=0 \
   H_AGENT_INSTALL_UI=1 bash ./install.sh
-export PATH="$HOME/.local/bin:$PATH"
 ```
 
 The installer verifies the Python files from
@@ -231,8 +239,8 @@ Stop other pollers for this bot first. From the directory where you want
 the agent to run, configure a bot called `work` and start the `ospf` session.
 
 ```sh
-h-agent setup telegram work
-h-agent serve --client telegram:work ospf
+h-agent setup telegram work &&
+  AGENT_CLI=codex h-agent serve --client telegram:work ospf
 ```
 
 1. Enter the token at the hidden terminal prompt. Setup verifies the bot
@@ -248,6 +256,7 @@ h-agent serve --client telegram:work ospf
    Repeating setup asks before replacing an existing configuration.
    A failed check, cancellation or blank confirmation leaves it unchanged.
 
+On subsequent launches, run just `AGENT_CLI=codex h-agent serve --client telegram:work ospf`.
 Each bot has one allowed private chat. A saved file contains `bot_token`
 and `allowed_chat_id` in plaintext at
 `${XDG_CONFIG_HOME:-$HOME/.config}/h-agent/clients/telegram/NAME.json`.
@@ -268,8 +277,8 @@ session name to keep the transcripts separate. A bot name does not select
 an account, profile or session. Reusing the same session shares its history.
 
 ```sh
-h-agent setup telegram personal
-h-agent serve --client telegram:personal research
+h-agent setup telegram personal &&
+  AGENT_CLI=codex h-agent serve --client telegram:personal research
 ```
 
 Each launcher picks a free loopback port in 8765–8799 by default, generates a backend
@@ -318,8 +327,8 @@ Piper, FFmpeg and the English Bryce Medium model (about 425 MiB installed).
 It checks the model files and renders a test phrase locally.
 
 ```sh
-h-agent setup voice
-h-agent serve --client telegram:work --voice ospf
+h-agent setup voice &&
+  AGENT_CLI=codex h-agent serve --client telegram:work --voice ospf
 ```
 
 **Online Ryan** uses [edge-tts](https://github.com/rany2/edge-tts) and the
@@ -330,8 +339,8 @@ fixed test phrase to Microsoft. It needs internet access and no API key.
 If Microsoft takes longer than 20 seconds, the bot skips the voice note.
 
 ```sh
-h-agent setup voice edge
-h-agent serve --client telegram:work --voice=edge ospf
+h-agent setup voice edge &&
+  AGENT_CLI=codex h-agent serve --client telegram:work --voice=edge ospf
 ```
 
 You can also write `--voice edge ospf` for Ryan in session `ospf`.
@@ -355,8 +364,9 @@ transcribe incoming voice messages.
 ## CLI coverage
 
 The [OpenAPI 3.1 reference](../api/v1/openapi.yaml) groups 26 operations
-by feature. The API prefix remains `/api/v1`. Only `GET /healthz` is
-unprefixed. The HTTPS pairing exchange uses a one-time code. Every other API operation requires a bearer.
+by feature. `GET /healthz` is public and unprefixed. The remaining operations
+use `/api/v1`. The HTTPS pairing exchange uses a one-time code. All other
+prefixed operations require a bearer.
 
 | Feature | How to use it |
 | --- | --- |
@@ -639,9 +649,12 @@ reader can lose the connection. Plan for recovery even on loopback.
 | `host` | Request a decision from a local operator. |
 
 Start with only the groups you need, for example
-`h-agent serve --manage read,accounts --port 8765 research`. Every
-bearer holder gains those rights. `GET /capabilities` lists enabled groups,
-operations and host-only guidance. Disabled actions return HTTP 403.
+`AGENT_CLI=codex h-agent serve --manage read,accounts --port 8765 research`.
+The primary bearer and a managed client's private bearer grant these
+rights. [Paired devices](pairing.md) receive no management groups and
+cannot inspect or cancel management jobs. They can still run prompts
+and manage served conversations. `GET /capabilities` lists the groups
+and operations available to the caller. Disabled actions return HTTP 403.
 An operation with a null group is always enabled. A host-only item
 has no HTTP route. The following examples show HTTP request bodies. Substitute approved
 names and addresses from your own setup.
@@ -797,6 +810,7 @@ status and error separately.
 | HTTP | Meaning and next step |
 | --- | --- |
 | 200 | Read the JSON response or SSE stream. |
+| 201 | Device paired. Store its bearer securely. |
 | 202 | Job admitted or cancellation requested. Follow the handle. |
 | 400 | Invalid JSON, duplicate keys, unknown fields, invalid name, prompt, selector, query or cursor. Correct the request. |
 | 401 | Missing, duplicate or wrong bearer. For `POST /pair`, check the [one-time code](pairing.md). |
@@ -804,10 +818,11 @@ status and error separately.
 | 404 | Unknown route, missing scoped object or expired job lookup. Check the identifier. |
 | 405 | Unsupported HTTP method. |
 | 409 | Server busy, job finished, name collision or selector conflict. Read the error code. |
-| 410 | Replay expired. Fetch the job. |
-| 413 | Prompt exceeds 65,536 UTF-8 bytes, JSON body exceeds 131,072 bytes including escaping, or a history exchange is too large. |
+| 410 | For expired SSE replay, fetch the job. For a spent pairing code, request a fresh invitation. |
+| 413 | Prompt exceeds 65,536 UTF-8 bytes, JSON body exceeds 131,072 bytes including escaping, pairing body exceeds 1,024 bytes, or a history exchange is too large. |
 | 415 | Use `application/json` for JSON requests. |
 | 422 | Invalid launch profile. Correct the file on the host. |
+| 429 | Pairing throttled. Wait for the cooldown and request a new invitation. |
 | 500 | Registry write failed. Inspect registry state locally. |
 | 503 | For submissions, startup failed, timed out or is stopping. Treat the outcome as uncertain. On session reads, `history_unavailable` means unsafe or unreadable storage. Inspect permissions and transcript integrity. Other reads may report unavailable logs, templates or vendor state. |
 
