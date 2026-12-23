@@ -322,6 +322,24 @@ sys.exit(int(env.get("TEST_EXIT",0)))
             self.assertEqual(self.last(), ["codex", str(folder), ["login", option], None, None])
             self.assertEqual(list(folder.iterdir()), [])
 
+    def test_login_defaults_only_when_name_is_omitted(self):
+        for cli, args in (("claude", ["auth", "login"]), ("codex", ["login", "--device-auth"]),
+                          ("grok", ["login"]), ("agy", ["login"])):
+            with self.subTest(cli=cli):
+                root = None if cli == "agy" else str(self.accounts / cli / "default")
+                self.call("account", "login", cli, AGENT_ACCOUNT="work")
+                self.assertEqual(self.last()[:3], [cli, root, args])
+                self.call("account", "login", cli, "default")
+                self.assertEqual(self.last()[:3], [cli, root, args])
+                self.call("account", "login", cli, "--native", "option")
+                self.assertEqual(self.last()[:3], [cli, root, [*args[:args.index("login")+1], "--native", "option"]])
+        before = self.calls.read_text()
+        for args in (("login",), ("login", "unknown"), ("login", "codex", ""),
+                     ("status", "codex"), ("prepare", "codex"), ("login", "agy", "work")):
+            self.call("account", *args, status=2)
+        self.call("account", "login", "codex", CODEX_HOME=str(self.home / "other"), status=3)
+        self.assertEqual(self.calls.read_text(), before)
+
     def test_native_login_fails_without_exposing_key(self):
         self.env["TEST_EXIT"] = "1"
         self.start(provider="codex")
