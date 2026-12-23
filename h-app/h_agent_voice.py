@@ -18,7 +18,7 @@ FILES = {
     MODEL: "dc9caa6c313199ffb5ac698b6e542fa6cba388aeaf2731e25262e33b9810aef1",
     MODEL + ".json": "7ceb1bc4af6d4e41b6d1edbb86c67e91e01eaa71f66db4cd0ae92ac704d415be",
 }
-MAX_CHARS = 600
+MAX_CHARS = 3000
 BRYCE_BUNDLE = "bryce-v1-" + sys.implementation.cache_tag
 EDGE_BUNDLE = "edge-v1-" + sys.implementation.cache_tag
 EDGE_VOICE = "en-GB-RyanNeural"
@@ -78,7 +78,9 @@ def spoken_text(text):
     text = " ".join(text.split())
     if len(text) <= MAX_CHARS:
         return text
-    excerpt = text[:MAX_CHARS].rsplit(" ", 1)[0].rstrip(".,:;")
+    # A space immediately after the limit still ends a complete word.
+    boundary = text.rfind(" ", 0, MAX_CHARS + 1)
+    excerpt = text[:boundary if boundary >= 0 else MAX_CHARS].rstrip(".,:;")
     return excerpt + ". The rest is in the text reply."
 
 
@@ -121,12 +123,13 @@ async def _edge_mp3(text):
     return audio
 
 
-def _edge_audio(text, timeout=20):
+def _edge_audio(text, timeout=30):
     import asyncio
     import signal
 
     # This helper is a disposable process. Socket timeouts alone can miss
-    # stalled DNS or WebSocket setup. Do not leave an alarm running for FFmpeg.
+    # stalled DNS or WebSocket setup. Leave time for FFmpeg inside the
+    # Telegram client's 40-second per-note deadline.
     signal.alarm(timeout)
     try:
         return asyncio.run(_edge_mp3(text))

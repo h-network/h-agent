@@ -28,10 +28,17 @@ class VoiceTest(unittest.TestCase):
 
     def test_excerpt_only_affects_audio(self):
         self.assertEqual(voice.spoken_text("R1\n   area  10"), "R1 area 10")
-        self.assertEqual(voice.spoken_text("R" * 600), "R" * 600)
-        excerpt = voice.spoken_text("hello " * 120 + "END")
-        self.assertLessEqual(len(excerpt), 640)
-        self.assertTrue(excerpt.endswith("hello. The rest is in the text reply."))
+        for length in (600, 601, 2999, 3000):
+            self.assertEqual(voice.spoken_text("ç" * length), "ç" * length)
+        self.assertEqual(voice.spoken_text("水\n\t" * 1500), ("水 " * 1500).strip())
+
+    def test_excerpt_stops_at_the_last_complete_word(self):
+        reminder = ". The rest is in the text reply."
+        exact = "hello " * 499 + "router"
+        self.assertEqual(len(exact), 3000)
+        self.assertEqual(voice.spoken_text(exact + " more"), exact + reminder)
+        self.assertEqual(voice.spoken_text(exact + "s"), "hello " * 498 + "hello" + reminder)
+        self.assertEqual(voice.spoken_text("🌊" * 3001), "🌊" * 3000 + reminder)
 
     @staticmethod
     def fake_run(args, **kwargs):
@@ -113,7 +120,7 @@ class VoiceTest(unittest.TestCase):
 class Communicate:
     def __init__(self, text, voice, **opts):
         assert voice == "en-GB-RyanNeural"
-        assert text.endswith("The rest is in the text reply.") and "SECRET_TAIL" not in text
+        assert text == "hello " * 499 + "router. The rest is in the text reply."
     async def stream(self):
         yield {"type": "SentenceBoundary"}
         yield {"type": "audio", "data": b"part1"}
@@ -130,7 +137,7 @@ printf 'OggS---OpusHead'
         encoder.chmod(0o700)
         result = subprocess.run([sys.executable, "-I", "-B", "-S", voice.__file__],
                                 env={"TELEGRAM_VOICE_DIR": str(target)}, timeout=5,
-                                input=b"hello " * 120 + b"SECRET_TAIL", capture_output=True, check=True)
+                                input=b"hello " * 499 + b"router SECRET_TAIL", capture_output=True, check=True)
         self.assertEqual(result.stdout, b"OggS---OpusHead")
 
     def test_edge_deadline_also_bounds_stalled_setup(self):
