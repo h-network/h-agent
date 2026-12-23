@@ -151,36 +151,50 @@ install_grok() {
 }
 
 install_ui() {
-    local pin=3761eaac6b4bff3ec52c41fb58a79c1b558d1a6a archive=${H_AGENT_UI_ARCHIVE:-}
+    local pin=906dc071602d8767b3dfb798e25efff7d946f42f archive=${H_AGENT_UI_ARCHIVE:-}
+    local branch="" ref=$pin
     if [ -z "$archive" ]; then
+        case "$version" in
+            main|develop) branch=$version; ref=refs/heads/$branch ;;
+        esac
         archive=$tmpdir/h-ui.tar.gz
-        download_file "https://codeload.github.com/h-network/h-ui/tar.gz/$pin" "$archive" || return 1
+        download_file "https://codeload.github.com/h-network/h-ui/tar.gz/$ref" "$archive" || return 1
     fi
-    # GitHub tarballs and local git archives may have different wrappers and
-    # timestamps. Pin the exact Python package paths and contents instead.
-    python3 -I -B - "$archive" "${destdir}${prefix%/}/lib/h-agent/h-ui/$pin" <<'PYTHON'
+    # Only an HTTPS branch download may select a new revision. Local
+    # archives and snapshot installs must match the built-in package hash.
+    python3 -I -B - "$archive" "${destdir}${prefix%/}/lib/h-agent/h-ui" "$pin" "$branch" <<'PYTHON'
 import gzip
 from hashlib import sha256
 import io
 import os
 from pathlib import Path
+import re
 import sys
 import tarfile
 import tempfile
 
-expected = "4349458fb98d5e8d9932ce60b8acaf2193f228358f21f0b763c544d0bf37e740"
-limit = 8 * 1024 * 1024
+source, base, pin, branch = sys.argv[1:]
+expected = "df07cce498892835a67335a3c47274a94e532861285523cdeb85c8ef657c1596"
+limit = 32 * 1024 * 1024
 
 
 def package(source):
     with gzip.open(source, "rb") as stream:
         contents = stream.read(limit + 1)
     if len(contents) > limit:
-        sys.exit("h-ui source archive exceeds 8 MiB")
+        sys.exit("h-ui source archive exceeds 32 MiB")
     files = {}
     with tarfile.open(fileobj=io.BytesIO(contents), mode="r:") as tar:
+        revision = pin
+        if branch:
+            # GitHub records the resolved commit in the git archive header.
+            revision = tar.pax_headers.get("comment", "")
+            if not re.fullmatch("[0-9a-f]{40}", revision):
+                sys.exit("missing h-ui branch revision")
         for item in tar:
             path = Path(item.name)
+            if branch and path.parts[:1] != ("h-ui-" + branch,):
+                sys.exit("unexpected h-ui archive root")
             if (path.is_absolute() or ".." in path.parts or item.issparse()
                     or not (item.isdir() or item.isreg())):
                 sys.exit("unsafe h-ui archive entry")
@@ -196,9 +210,13 @@ def package(source):
     digest = sha256()
     for name in sorted(files):
         digest.update(name.encode() + b"\0" + sha256(files[name]).digest())
-    if digest.hexdigest() != expected:
+    if revision == pin and digest.hexdigest() != expected:
         sys.exit("h-ui package does not match the pinned revision")
-    return files
+    if branch:
+        required = {"h_ui/__init__.py", "h_ui/core/__init__.py", "h_ui/surfaces/telegram/__main__.py"}
+        if not required <= files.keys():
+            sys.exit("incomplete h-ui branch package")
+    return revision, files
 
 
 def publish(files, target):
@@ -226,11 +244,24 @@ def publish(files, target):
         tree.rename(target)
 
 
+def select(directory, client, name):
+    # Readers see the previous complete install until publication succeeds.
+    with tempfile.TemporaryDirectory(dir=directory) as stage:
+        marker = Path(stage) / "revision"
+        marker.write_text(name + "\n", encoding="ascii")
+        marker.chmod(0o644)
+        marker.replace(directory / (client + ".ref"))
+
+
 try:
-    publish(package(sys.argv[1]), Path(sys.argv[2]))
+    revision, files = package(source)
+    directory = Path(base)
+    target = directory / revision
+    publish(files, target)
+    select(directory, "telegram", target.name)
 except (OSError, EOFError, ValueError, tarfile.TarError):
     sys.exit("cannot read the h-ui source archive or install its package")
-print("installed h-ui for h-agent at " + sys.argv[2])
+print("installed h-ui for h-agent at " + str(target))
 PYTHON
 }
 

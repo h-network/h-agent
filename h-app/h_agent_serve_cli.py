@@ -13,6 +13,7 @@ import secrets
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -34,7 +35,7 @@ USAGE = ("usage: h-agent serve [--port N] [--client telegram[:NAME] [--voice|--v
          "Use 'h-agent setup voice edge' for Ryan (--voice=edge or --voice edge SESSION).\n"
          "Microsoft receives spoken text with Ryan. '--voice edge' alone uses Bryce for session edge.\n")
 CLIENT_MODULE = "h_ui.surfaces.telegram"
-UI_REVISION = "3761eaac6b4bff3ec52c41fb58a79c1b558d1a6a"
+UI_REVISION = "906dc071602d8767b3dfb798e25efff7d946f42f"
 # The client runs isolated (-I) from an explicit checkout, the pinned
 # installation or site-packages, never through cwd or PYTHONPATH.
 CLIENT_BOOT = (
@@ -151,14 +152,40 @@ def client_env(client, token):
     return env
 
 
+def bundled_client(client):
+    directory = Path(__file__).resolve().parents[1] / "lib" / "h-agent" / "h-ui"
+    try:
+        fd = os.open(directory / (client + ".ref"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise Usage("invalid installed h-ui revision file")
+            data = os.read(fd, 46)
+        finally:
+            os.close(fd)
+    except FileNotFoundError:
+        # Upgrades that skip h-ui may still have the previous fixed package.
+        revisions = (UI_REVISION, "3761eaac6b4bff3ec52c41fb58a79c1b558d1a6a")
+        for revision in revisions:
+            target = directory / revision
+            if target.is_dir() and not target.is_symlink():
+                return str(target)
+        return ""
+    except OSError:
+        raise Usage("cannot read the installed h-ui revision") from None
+    if not re.fullmatch(rb"[a-f0-9]{40}(?:-web)?\n", data):
+        raise Usage("invalid installed h-ui revision")
+    target = directory / data[:-1].decode("ascii")
+    if target.is_symlink() or not target.is_dir():
+        raise Usage("invalid installed h-ui directory")
+    return str(target)
+
+
 def client_command(mode):
     root = os.environ.get("H_AGENT_UI_PATH", "")
     if root and not (os.path.isabs(root) and os.path.isdir(root)):
         raise Usage("H_AGENT_UI_PATH must be an absolute path to an h-ui checkout")
     if not root:
-        bundled = Path(__file__).resolve().parents[1] / "lib" / "h-agent" / "h-ui" / UI_REVISION
-        if bundled.is_dir():
-            root = str(bundled)
+        root = bundled_client("telegram")
     return [sys.executable, "-I", "-B", "-c", CLIENT_BOOT, root, mode, str(Path(__file__).resolve().parent)]
 
 
