@@ -26,6 +26,7 @@ usage: h-agent [claude|agy|codex|grok] [args...]
        h-agent probeProvider [--cli claude|codex|grok] <url> [model-id] [--save-profile NAME]
        h-agent --log [agent-name]
        h-agent session list [--json] | forget [--] NAME
+       h-agent session fork SOURCE TARGET [--turn N | --run-id ID]
        h-agent session export CLI ID [--account NAME] [--cwd DIR] [--json]
        h-agent session info CLI [--account NAME] [--cwd DIR] [--session-id ID] [--pid PID] [--json]
        h-agent setup telegram [NAME]
@@ -100,7 +101,8 @@ usage: h-agent [claude|agy|codex|grok] [args...]
            ask for a sign-in, TUI, fork or resume. It is only handed to a local
            terminal by 'h-agent serve --consent ID' run there (--requests
            lists, --deny refuses); serve neither tracks nor stops it
-  session  list or forget local 'run --session' conversations. Use
+  session  list, fork or forget local 'run --session' conversations.
+           Fork copies through the selected turn (count from 1) or the end. Use
            'session info CLI' to read native context or 'session export CLI ID' for dialogue JSON.
   --log    print the capture log (AGENT_CAPTURE_FILE); optionally filtered
            to one CLI, AGENT_NAME label, or session id

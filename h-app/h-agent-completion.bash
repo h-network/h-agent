@@ -127,8 +127,14 @@ _h_agent_complete() {
             esac ;;
         session)
             case $sub in
-                '') _h_agent_offer list forget info export --help ;;
+                '') _h_agent_offer list forget fork info export --help ;;
                 list) if (( $# == 2 )); then _h_agent_offer --json; fi ;;
+                fork)
+                    if (( $# == 2 )); then
+                        _h_agent_names "$sessions" .jsonl
+                    elif (( $# == 4 )) && [[ $used != *' -- '* && $used != *' --turn '* && $used != *' --run-id '* ]]; then
+                        _h_agent_offer --turn --run-id
+                    fi ;;
                 forget) if (( $# == 2 )) || [[ $prev == -- ]]; then _h_agent_names "$sessions" .jsonl; fi ;;
                 info|export)
                     if (( $# == 2 )); then _h_agent_offer "${providers[@]}"; return 0; fi

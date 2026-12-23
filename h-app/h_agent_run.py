@@ -23,7 +23,7 @@ import uuid
 # beside the launcher.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from h_agent_adapters import ADAPTERS, METADATA, REPEAT_THRESHOLD  # noqa: E402
-from h_agent_context import forget_session, list_sessions, prepare_context  # noqa: E402
+from h_agent_context import TurnNotFound, forget_session, fork_session, list_sessions, prepare_context  # noqa: E402
 
 MAX_LINE = 8 * 1024 * 1024
 # Seconds a cancelled CLI gets between SIGTERM and SIGKILL.
@@ -323,8 +323,39 @@ def run(argv):
 
 
 SESSION_USAGE = ("usage: h-agent session list [--json]\n       h-agent session forget [--] NAME\n"
+                 "       h-agent session fork SOURCE TARGET [--turn N | --run-id ID]\n"
                  "       h-agent session export CLI ID [--account NAME] [--cwd DIR] [--json]\n"
                  "       h-agent session info CLI [--account NAME] [--cwd DIR] [--session-id ID] [--pid PID] [--json]\n")
+
+
+def session_fork(argv):
+    import argparse
+    parser = argparse.ArgumentParser(
+        prog="h-agent session fork", allow_abbrev=False,
+        description="Copy a saved conversation to a new name, through the selected turn or the end.")
+    parser.add_argument("source", metavar="SOURCE")
+    parser.add_argument("target", metavar="TARGET")
+    point = parser.add_mutually_exclusive_group()
+    point.add_argument("--turn", type=int, metavar="N", help="include the first N successful exchanges")
+    point.add_argument("--run-id", metavar="ID", help="include exchanges through this saved run ID")
+    args = parser.parse_args(argv)
+    try:
+        fork_session(args.source, args.target, turn=args.turn, run_id=args.run_id)
+        return 0
+    except ValueError as exc:
+        parser.error(str(exc))
+    except TurnNotFound:
+        message = "no matching turn in the source session"
+    except FileNotFoundError:
+        message = "source session not found"
+    except FileExistsError:
+        message = "destination already exists"
+    except BlockingIOError:
+        message = "source or destination is busy"
+    except OSError:
+        message = "could not copy the transcript safely"
+    print("session fork: " + message, file=sys.stderr)
+    return 1
 
 
 def session(argv):
@@ -332,6 +363,8 @@ def session(argv):
     if argv[:1] in (["info"], ["export"]):
         from h_agent_session_info import main
         return main(argv[1:], export=argv[0] == "export")
+    if argv[:1] == ["fork"]:
+        return session_fork(argv[1:])
     if argv in (["-h"], ["--help"], ["help"]):
         sys.stdout.write(SESSION_USAGE)
         return 0

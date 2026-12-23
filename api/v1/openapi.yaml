@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "h-agent REST and streaming API",
-    "version": "1.4.0",
+    "version": "1.5.0",
     "description": "One server per agent. One active job across all conversations. Never automatically resubmit an uncertain POST. See docs/serve.md."
   },
   "servers": [
@@ -288,7 +288,8 @@
       "post": {
         "operationId": "fork",
         "tags": ["Sessions"],
-        "summary": "Copy the transcript to an unused ID",
+        "summary": "Copy the full transcript or a prefix to an unused ID",
+        "description": "Supply turn (one-based) or run_id to include all exchanges through that committed turn. Omit both to copy everything. Returns 404 turn_not_found for an absent exchange and 409 busy or session_exists on conflicts.",
         "responses": {
           "200": {
             "description": "Success",
@@ -313,7 +314,7 @@
         "requestBody": {
           "required": true,
           "content": {
-            "application/json": {"schema":{"$ref":"#/components/schemas/Destination"},"example":{"conversation_id":"draft"}}
+            "application/json": {"schema":{"$ref":"#/components/schemas/ForkRequest"},"example":{"conversation_id":"draft","turn":2}}
           }
         }
       }
@@ -1266,6 +1267,17 @@
         "type": "object",
         "required": ["sessions"],
         "properties": {"sessions":{"type":"array","items":{"$ref":"#/components/schemas/ConversationId"}}}
+      },
+      "ForkRequest": {
+        "type": "object",
+        "required": ["conversation_id"],
+        "properties": {
+          "conversation_id": {"$ref":"#/components/schemas/ConversationId"},
+          "turn": {"type":"integer","minimum":1,"description":"One-based number of the last included exchange, counted from the start of the source transcript. Send as a JSON integer."},
+          "run_id": {"$ref":"#/components/schemas/RunId","description":"Run ID of the last included exchange in this conversation."}
+        },
+        "not": {"required":["turn","run_id"]},
+        "additionalProperties": false
       },
       "Destination": {
         "type": "object",

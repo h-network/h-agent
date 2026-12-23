@@ -16,7 +16,7 @@ import threading
 import time
 from urllib.parse import parse_qsl, unquote
 
-from h_agent_context import ServedSessions, _external, _validate_name
+from h_agent_context import ServedSessions, TurnNotFound, _external, _validate_name
 from h_agent_messages import BATCH_SIZE, prompt_text
 from h_agent_serve_options import Launch, RequestError, capabilities, manage, selectors
 
@@ -350,10 +350,13 @@ def session_request(store, method, match, data):
         store.forget(name)
         return 200, {"forgotten": name}
     if method == "POST" and action in ("rename", "fork"):
-        if data.keys() != {"conversation_id"}:
+        allowed = {"conversation_id"}
+        if action == "fork":
+            allowed.update(("turn", "run_id"))
+        if "conversation_id" not in data or data.keys() - allowed or None in data.values():
             raise ValueError
         target = data["conversation_id"]
-        store.transfer(name, target, copy=action == "fork")
+        store.transfer(name, target, copy=action == "fork", turn=data.get("turn"), run_id=data.get("run_id"))
         return 200, {"conversation_id": target}
     raise RequestError(404, "not_found")
 
@@ -510,6 +513,8 @@ class Handler(BaseHTTPRequestHandler):
                 return 409, "busy"
             except FileExistsError:
                 return 409, "session_exists"
+            except TurnNotFound:
+                return 404, "turn_not_found"
             except FileNotFoundError:
                 return 404, "not_found"
             except OSError:

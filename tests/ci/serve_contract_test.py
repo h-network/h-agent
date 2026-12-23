@@ -52,6 +52,11 @@ events = {
     "grok": [{"type":"text", "data":reply}, {"type":"end", "stopReason":"end_turn"}],
     "agy": [{"event":"result", "result":{"status":"SUCCESS", "response":reply}}],
 }
+if cli == "claude" and prompt == "check the build":
+    for i in range(3):
+        print(json.dumps({"type": "assistant", "message": {"content": [{
+            "type": "tool_use", "name": "Read", "id": str(i),
+            "input": {"file_path": "fixture-secret-tool-argument"}}]}}))
 for event in events[cli]:
     print(json.dumps(event))
 '''
@@ -108,8 +113,10 @@ class Contract(unittest.TestCase):
                 self.process.wait()
             self.process.stderr.close()
 
-    def request(self, method, path, body=None, status=200, auth=True):
+    def request(self, method, path, body=None, status=200, auth=True, key=None):
         headers = {"Content-Type": "application/json"}
+        if key is not None:
+            headers["Idempotency-Key"] = key
         if auth:
             headers["Authorization"] = "Bearer " + self.token
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=12)
@@ -193,6 +200,28 @@ class Contract(unittest.TestCase):
         self.assertIn("fixed first", calls[-1][2])
         self.assertNotIn("question agy", calls[-1][2])
         self.assertEqual(self.request("DELETE", "/api/v1/sessions/" + name), {"forgotten": name})
+
+    def test_retry_repetition_and_fork(self):
+        runs = "/api/v1/runs"
+        source = "/api/v1/sessions/research"
+        body = {"prompt": "check the build", "provider": "claude"}
+        first = self.request("POST", runs, body, 202, key="client-1")
+        path = runs + "/" + first["run_id"]
+        events = self.request("GET", path + "/events")
+        self.assertEqual([e["repeat_count"] for e in events if "repeat_count" in e], [3])
+        self.assertEqual(events[-1]["tool_repetition"], {"tool": "Read", "count": 3})
+        self.assertEqual(self.request("GET", path)["result"], events[-1])
+        self.assertEqual(self.request("POST", runs, body, 202, key="client-1"), first)
+        self.turn({"prompt": "original only", "provider": "codex"}, "codex")
+        self.request("POST", source + "/fork", {"conversation_id": "draft", "run_id": first["run_id"]})
+        self.turn({"prompt": "branch only", "provider": "grok", "conversation_id": "draft"}, "grok")
+        calls = [json.loads(row) for row in (self.home / "calls").read_text().splitlines()]
+        self.assertEqual([c[0] for c in calls], ["claude", "codex", "grok"])
+        self.assertIn("answer-claude", calls[-1][2])
+        self.assertNotIn("original only", calls[-1][2])
+        for name, last in (("research", "original only"), ("draft", "branch only")):
+            history = self.request("GET", "/api/v1/sessions/" + name + "/history")
+            self.assertEqual([r["prompt"] for r in history["exchanges"]], [body["prompt"], last])
 
     def test_documented_examples(self):
         examples = re.findall(r"^```json\n(.+?)\n```", GUIDE, re.M | re.S)

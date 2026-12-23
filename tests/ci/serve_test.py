@@ -407,6 +407,41 @@ echo '{"type":"turn.completed"}'
         self.assertNotIn("second agent", text)
         self.assertEqual(json.loads(self.transcript.read_text())["prompt"], "shared with CLI")
 
+    def test_fork_through_selected_exchange(self):
+        source = SESSIONS + "/demo"
+        self.turn("first")
+        second = self.turn("second", history_turns=0)
+        self.turn("exclude from branch")
+        rows = self.request(source + "/history")["exchanges"]
+        for target, point in (("by-turn", {"turn": 2}), ("by-id", {"run_id": second["run_id"]})):
+            data = {"conversation_id": target, **point}
+            result = self.request(source + "/fork", data)
+            self.assertEqual(result, {"conversation_id": target})
+            history = SESSIONS + "/" + target + "/history"
+            self.assertEqual(self.request(history)["exchanges"], rows[:2])
+            self.turn("continue", conversation_id=target)
+            self.assertNotIn("exclude from branch", (self.home / "input").read_text())
+            error = self.request(source + "/fork", data, 409)
+            self.assertEqual(error["error"]["code"], "session_exists")
+        self.assertEqual(self.request(source + "/history")["exchanges"], rows)
+        self.request(SESSIONS + "/by-id/fork", {"conversation_id": "private", "turn": 1})
+        self.assertEqual(self.request(SESSIONS + "/private/history")["exchanges"], rows[:1])
+        self.assertFalse(self.transcript.with_name("private.jsonl").exists())
+
+    def test_invalid_fork_points_do_not_publish(self):
+        self.turn("first")
+        source = SESSIONS + "/demo"
+        data = {"conversation_id": "target"}
+        for opts in ({"turn": None}, {"turn": 0}, {"turn": -1}, {"turn": True}, {"turn": "1"},
+                     {"turn": 1.5}, {"turn": 1, "run_id": "a" * 32}, {"run_id": None},
+                     {"run_id": ""}, {"run_id": "X" * 32}, {"run_id": []}, {"offset": 1}):
+            self.request(source + "/fork", {**data, **opts}, 400)
+        self.request(source + "/rename", dict(data, turn=1), 400)
+        for opts in ({"turn": 2}, {"run_id": "0" * 32}):
+            error = self.request(source + "/fork", {**data, **opts}, 404)
+            self.assertEqual(error["error"]["code"], "turn_not_found")
+        self.assertEqual(self.request(SESSIONS)["sessions"], ["demo"])
+
     def test_pages_copy_move_and_busy(self):
         self.turn("one")
         self.assertEqual(self.turn("two", history_turns=0)["history_turns_included"], 0)

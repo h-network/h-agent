@@ -416,7 +416,7 @@ an account on the host.
 | [`session info CLI`](cli.md#check-interactive-context) | Host only | Reads native interactive session metrics for a local account and workspace. |
 | [`session export CLI ID`](cli.md#export-interactive-dialogue) | Host only | Native dialogue stays separate from served session history. |
 | [`AGENT_AUTO_COMPACT`](profiles.md#automatic-compaction) | Startup or selected launch profile | An unsupported off request yields `409 provider_unavailable`. Discovery reports `auto_compact_off_unsupported` for affected installed providers at startup. |
-| Read, rename or copy a transcript | `GET /sessions/ID/history`, `POST /sessions/ID/rename` or `/fork` | Independent of native CLI session IDs. |
+| Read, rename or [fork a transcript](cli.md#fork-a-saved-conversation) | `GET /sessions/ID/history`, `POST /sessions/ID/rename` or `/fork` | A fork accepts `turn` or `run_id` like `session fork`. Native CLI session IDs are separate. |
 | `account list PROVIDER` | `GET /accounts` | Shows names and preparation state for all providers. |
 | `account prepare`, `account status` | `POST /accounts/PROVIDER/NAME/prepare`, `GET /accounts/PROVIDER/NAME/status` | Requires `accounts`. Output is limited to state. |
 | `probeProvider` or `probe-provider`, `--cli`, URL, model, `--save-profile` | `POST /probe` | Requires `probe`. A job checks selected API routes. |
@@ -565,7 +565,25 @@ page, then URL-encode `next_cursor` as `before` to walk backwards.
 The default page size is 20 (1–100). A page holds up to 256 KiB of compact
 exchanges or one larger exchange up to 4 MiB.
 
-Fork copies the transcript. Rename moves it. Both return the destination
+To branch from an earlier exchange, provide one optional selector on
+`POST /sessions/ID/fork`. Use `turn` to count from 1 at the beginning
+of the entire saved conversation, or `run_id` from the history response
+to pick a specific exchange. Both include the selected prompt and reply.
+For example, after the two `routing` turns above, try this in a fresh scope.
+
+```sh
+agent_api /sessions/routing/fork -H 'Content-Type: application/json' \
+  --data '{"conversation_id":"alternative","turn":1}'
+agent_api /sessions/alternative/history
+```
+
+Omitting both selectors copies the entire transcript. Run IDs and timestamps
+are preserved even after job eviction. A missing exchange returns HTTP 404
+`turn_not_found`. Invalid or conflicting selectors return HTTP 400. Neither
+case publishes a destination. To continue the copy, set `conversation_id`
+to its name in the next run. Recall limits apply normally.
+
+Rename moves the full transcript. Both operations return the destination
 `conversation_id` and refuse to overwrite an existing destination.
 A subsequent turn at the old name after rename starts fresh. DELETE
 returns `{"forgotten":"review"}`. It cannot revoke retained job results,

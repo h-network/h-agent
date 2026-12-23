@@ -444,4 +444,35 @@ for args in '' forget 'forget --' 'forget a b' 'list --bogus' 'drop alpha'; do
     [ "$status" = 2 ] || fail "session $args: $status"
 done
 
+# Fork local history without resolving a provider or launching a vendor.
+dir=$HOME/.h-agent/sessions
+FAKE_STREAM="$tmp/claude.jsonl" "$root/h-agent" run claude --session alpha second >/dev/null
+first=$(jq -sr '.[0].run_id' "$dir/alpha.jsonl")
+rm -f "$tmp/out/argv"
+AGENT_CLI=nope AGENT_LAUNCH_PROFILE=../bad "$root/h-agent" session fork alpha draft --turn 1
+"$root/h-agent" session fork alpha by-id --run-id "$first"
+"$root/h-agent" session fork -- alpha -full
+head -n 1 "$dir/alpha.jsonl" | cmp - "$dir/draft.jsonl"
+cmp "$dir/draft.jsonl" "$dir/by-id.jsonl"
+cmp "$dir/alpha.jsonl" "$dir/-full.jsonl"
+[ ! -e "$tmp/out/argv" ] || fail 'fork started a vendor'
+for args in 'alpha draft' 'alpha missing --turn 3' 'missing copy'; do
+    status=0
+    # shellcheck disable=SC2086
+    "$root/h-agent" session fork $args 2>/dev/null || status=$?
+    [ "$status" = 1 ] || fail "session fork $args: $status"
+done
+for args in 'alpha' 'alpha missing --turn 0' 'alpha missing --run-id bad' \
+    "alpha missing --turn 1 --run-id $first"; do
+    status=0
+    # shellcheck disable=SC2086
+    "$root/h-agent" session fork $args 2>/dev/null || status=$?
+    [ "$status" = 2 ] || fail "session fork $args: $status"
+done
+[ ! -e "$dir/missing.jsonl" ] || fail 'failed fork created a transcript'
+FAKE_STREAM="$tmp/grok.jsonl" "$root/h-agent" run grok --session draft continue >/dev/null
+grep -q '^\[user\] hi$' "$tmp/out/stdin" || fail 'fork lost first exchange'
+if grep -q 'second' "$tmp/out/stdin"; then fail 'fork recalled later turns'; fi
+cmp "$dir/alpha.jsonl" "$dir/-full.jsonl"
+
 printf 'ok - run output behavior\n'

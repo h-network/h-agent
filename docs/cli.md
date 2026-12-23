@@ -14,6 +14,7 @@ command. These examples use Codex. Replace `codex` with `claude`, `grok` or
 | Ask one question | `h-agent run codex "What is OSPF?"` |
 | Get JSON for a script | `h-agent run codex --json "Summarize this project"` |
 | Stream a turn and save it | `h-agent run codex --session ospf --stream "Remember R1."` |
+| [Fork through the first turn](#fork-a-saved-conversation) | `h-agent session fork ospf draft --turn 1` |
 | Continue that conversation in a [browser](serve.md#local-web-ui) | `AGENT_CLI=codex h-agent serve --client web ospf` |
 
 With `serve`, the positional name is the session. The inline assignment
@@ -416,7 +417,37 @@ fit are quoted in chronological order. The UTF-8 byte budget includes
 headings, labels and quoting. The current prompt follows once, outside
 the budget.
 
-List or forget these local sessions:
+### Fork a saved conversation
+
+Try a different answer from a specific point in the conversation.
+After the three `research` turns above, copy the first two and continue
+in the copy with another provider.
+
+```bash
+h-agent session fork research alternative --turn 2
+h-agent run grok --session alternative "What other fix could we consider?"
+```
+
+Turn 1 is the oldest saved prompt and reply. The selected turn is included.
+The count covers the whole transcript, even if a recent run recalled only
+three turns. For a stable reference, pass the saved `run_id` instead.
+This example uses jq to select the second exchange.
+
+```bash
+id=$(jq -ser '.[1].run_id' ~/.h-agent/sessions/research.jsonl) &&
+  h-agent session fork research review --run-id "$id"
+```
+
+Omit both options to copy the whole conversation. The copy keeps the
+original IDs and timestamps. Later turns on either side stay separate.
+Forking starts no provider and changes no files in your workspace.
+Use [native fork](#resume-and-fork) for interactive vendor sessions.
+
+The destination must be unused. A busy session, missing source or missing
+turn returns exit 1 without publishing a copy. Invalid arguments return 2.
+For names starting with a dash, put flags first and `--` before both names.
+
+### List or forget local sessions
 
 ```sh
 h-agent session list            # research
