@@ -29,6 +29,65 @@ def claude_api_error(category, status, result_status=None, *, is_error=True):
     return run(Claude(), line, result)
 
 
+class ToolRepetition(unittest.TestCase):
+    def test_inputs_consecutive_and_private(self):
+        samples = {
+            Claude: lambda i, args: {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": "Read", "id": i, "input": args}]}},
+            Grok: lambda i, args: {"type": "tool_call", "toolCallId": i, "toolName": "read",
+                                  "rawInput": args},
+            Agy: lambda i, args: {"event": "step_update", "step_update": {
+                "step_type": "tool", "step_index": i, "state": "DONE", "tool_name": "read",
+                "tool_info": {"parameters": args}}},
+            Codex: lambda i, args: {"type": "item.started", "item": {
+                "id": i, "type": "mcp_tool_call", "server": "lab", "tool": "read",
+                "arguments": args}},
+        }
+        for cls, event in samples.items():
+            with self.subTest(adapter=cls):
+                adapter = cls()
+                a = {"path": "SECRET", "range": [1, 2]}
+                b = {"range": [2, 1], "path": "SECRET"}
+                reordered = dict(reversed(list(a.items())))
+                repeats = []
+                for i, args in enumerate([a, b, a, None, a, reordered, a, a, b, b, b]):
+                    line = event(str(i), args)
+                    result = adapter.feed(line)
+                    self.assertNotIn("SECRET", repr(result))
+                    self.assertEqual(adapter.feed(line), [], "replayed tool ID")
+                    repeats.extend(e["repeat_count"] for e in result if "repeat_count" in e)
+                self.assertEqual(repeats, [3, 4, 3])
+
+    def test_codex_distinguishes_targets_and_incomplete_inputs(self):
+        adapter = Codex()
+        def start(i, **item):
+            return adapter.feed({"type": "item.started", "item": {"id": str(i), **item}})[0]
+        mcp = dict(type="mcp_tool_call", server="a", tool="read", arguments={})
+        for i, overrides in enumerate([{}, {}, {"tool": "write"}, {}, {}, {"server": "b"}]):
+            self.assertNotIn("repeat_count", start(i, **{**mcp, **overrides}))
+        for i in range(6, 9):
+            self.assertNotIn("repeat_count", start(i, type="file_change", changes=[]))
+        cmd = dict(type="command_execution", command="echo SECRET")
+        for i in range(9, 12):
+            progress = start(i, **cmd)
+            self.assertNotIn("SECRET", repr(progress))
+            self.assertEqual(progress.get("repeat_count"), 3 if i == 11 else None)
+
+    def test_sidechains_and_unknown_ids_do_not_count(self):
+        claude = Claude()
+        blocks = [{"type": "tool_use", "name": name, "id": str(i), "input": {}}
+                  for i, name in enumerate(["Read", "Read", "Other", "Read", "Read"])]
+        event = {"type": "assistant", "message": {"content": blocks}}
+        self.assertEqual(claude.feed(dict(event, isSidechain=True)), [])
+        self.assertNotIn("repeat_count", repr(claude.feed(event)))
+        agy = Agy()
+        for _ in range(4):
+            progress = agy.feed({"event": "step_update", "step_update": {
+                "step_type": "tool", "state": "PENDING", "tool_name": "read",
+                "tool_info": {"parameters": {}}}})
+            self.assertNotIn("repeat_count", repr(progress))
+
+
 class RequestContext(unittest.TestCase):
     def test_latest_input_with_cache_and_no_output(self):
         usage = {"input_tokens": 6000, "cache_read_input_tokens": 19000,

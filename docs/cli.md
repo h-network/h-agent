@@ -14,6 +14,7 @@ command. These examples use Codex. Replace `codex` with `claude`, `grok` or
 | Ask one question | `h-agent run codex "What is OSPF?"` |
 | Get JSON for a script | `h-agent run codex --json "Summarize this project"` |
 | Stream a turn and save it | `h-agent run codex --session ospf --stream "Remember R1."` |
+| [Fork through the first turn](#fork-a-saved-conversation) | `h-agent session fork ospf draft --turn 1` |
 | Continue that conversation in a [browser](serve.md#local-web-ui) | `AGENT_CLI=codex h-agent serve --client web ospf` |
 
 With `serve`, the positional name is the session. The inline assignment
@@ -340,6 +341,31 @@ running three seconds later. A cancelled run adds no session row. Once the
 commit starts, a late signal does not undo it. A plain run without these
 options execs the CLI directly, so signals reach the CLI itself.
 
+### Repeated tool calls
+
+On the third consecutive call to the same tool with identical inputs,
+`--stream` adds `"repeat_count":3` to `tool.started`. Further repeats
+increment the count. The terminal event and `--json` report the longest
+streak, for example `"tool_repetition":{"tool":"Read","count":4}`.
+These fields are absent on ordinary runs. To watch for the first warning
+in each streak, use this filter.
+
+```bash
+h-agent run codex --stream "Check the build status" |
+  jq --unbuffered 'select(.type == "tool.started" and .repeat_count == 3)'
+```
+
+The runner keeps working. Repeated polling can be intentional. The
+detector compares distinct call IDs in start order, ignores JSON object
+key order and resets when a tool or its input changes. It needs a tool
+name, a call ID and comparable input from the CLI. For example, Codex
+file-change summaries can omit the patch and cannot be compared. A
+warning contains no tool arguments, output or input digest.
+
+The Python runner in text mode warns once per streak on stderr. Plain
+Bash passthrough and interactive vendor terminals keep their native
+behavior. Each new run starts with an empty count.
+
 ### Measuring a headless turn
 
 Read these fields from the JSON result or the final stream event. The byte
@@ -391,7 +417,37 @@ fit are quoted in chronological order. The UTF-8 byte budget includes
 headings, labels and quoting. The current prompt follows once, outside
 the budget.
 
-List or forget these local sessions:
+### Fork a saved conversation
+
+Try a different answer from a specific point in the conversation.
+After the three `research` turns above, copy the first two and continue
+in the copy with another provider.
+
+```bash
+h-agent session fork research alternative --turn 2
+h-agent run grok --session alternative "What other fix could we consider?"
+```
+
+Turn 1 is the oldest saved prompt and reply. The selected turn is included.
+The count covers the whole transcript, even if a recent run recalled only
+three turns. For a stable reference, pass the saved `run_id` instead.
+This example uses jq to select the second exchange.
+
+```bash
+id=$(jq -ser '.[1].run_id' ~/.h-agent/sessions/research.jsonl) &&
+  h-agent session fork research review --run-id "$id"
+```
+
+Omit both options to copy the whole conversation. The copy keeps the
+original IDs and timestamps. Later turns on either side stay separate.
+Forking starts no provider and changes no files in your workspace.
+Use [native fork](#resume-and-fork) for interactive vendor sessions.
+
+The destination must be unused. A busy session, missing source or missing
+turn returns exit 1 without publishing a copy. Invalid arguments return 2.
+For names starting with a dash, put flags first and `--` before both names.
+
+### List or forget local sessions
 
 ```sh
 h-agent session list            # research

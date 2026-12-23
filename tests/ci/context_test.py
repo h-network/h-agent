@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "h-app"))
-from h_agent_context import forget_session, list_sessions, prepare_context
+from h_agent_context import TurnNotFound, forget_session, fork_session, list_sessions, prepare_context
 
 
 class ContextTests(unittest.TestCase):
@@ -57,6 +57,50 @@ class ContextTests(unittest.TestCase):
         self.assertEqual([row["prompt"] for row in rows], ["ask0", "ask1", "ask2", "ask3", "private"])
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.path.parent.stat().st_mode & 0o777, 0o700)
+
+    def test_fork_copies_exact_prefix_independent_of_recall(self):
+        for i in range(1, 7):
+            with prepare_context(f"问{i}\n?", session="demo", history_turns=0) as ctx:
+                ctx.commit(f"✓ {i}", f"{i:032x}")
+        source = self.path.read_bytes()
+        for name, count, opts in (("first", 1, {"turn": 1}), ("middle", 4, {"run_id": f"{4:032x}"}),
+                                  ("last", 6, {"turn": 6}), ("whole", 6, {})):
+            fork_session("demo", name, **opts)
+            path = self.path.with_name(name + ".jsonl")
+            self.assertEqual(path.read_bytes(), b"".join(source.splitlines(True)[:count]))
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertNotEqual(path.stat().st_ino, self.path.stat().st_ino)
+            with prepare_context("branch", session=name, history_turns=10) as ctx:
+                self.assertEqual(ctx.history_turns_included, count)
+                self.assertNotIn(f"问{count + 1}", ctx.prompt)
+                ctx.commit("new", "branch")
+            self.assertEqual(self.path.read_bytes(), source)
+
+    def test_fork_locks_and_aborts_without_partial_copies(self):
+        with prepare_context("original", session="demo") as ctx:
+            ctx.commit("ok", "a" * 32)
+            with self.assertRaises(BlockingIOError):
+                fork_session("demo", "target", turn=1)
+        with prepare_context("busy", session="target"):
+            with self.assertRaises(BlockingIOError):
+                fork_session("demo", "target", turn=1)
+        for opts in ({"turn": 2}, {"run_id": "f" * 32}):
+            with self.assertRaises(TurnNotFound):
+                fork_session("demo", "target", **opts)
+        with self.assertRaises(FileExistsError):
+            fork_session("demo", "demo", turn=1)
+        target = self.path.with_name("target.jsonl")
+        self.assertFalse(target.exists())
+        target.symlink_to(self.path)
+        with self.assertRaises(PermissionError):
+            fork_session("demo", "target", turn=1)
+        target.unlink()
+        with self.path.open("ab") as out:
+            out.write(b'{"prompt":')
+        with self.assertRaises(OSError):
+            fork_session("demo", "target", turn=2)
+        self.assertFalse(target.exists())
+        self.assertFalse(target.with_name(".target.jsonl.pending").exists())
 
     def test_local_byte_limit_and_external_default(self):
         big = "é" * 16000

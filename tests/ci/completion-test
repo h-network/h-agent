@@ -145,6 +145,16 @@ suggest run --session os
 only ospf
 suggest session forget ''
 only ospf
+suggest session f
+only fork forget
+suggest session fork os
+only ospf
+suggest session fork ospf ''
+only
+suggest session fork ospf draft --
+only --turn --run-id
+suggest session fork ospf draft --turn ''
+only
 export H_AGENT_TEST_KEY=secret
 suggest mcp add demo --url example --token-env H_AGENT_TEST_
 only H_AGENT_TEST_KEY

@@ -200,7 +200,7 @@ def _rows(directory, path, ids):
                 ids.add(run_id)
                 _text(row["prompt"])
                 _text(row["response"])
-                yield row, _timestamp(row["completed_at"])
+                yield row, _timestamp(row["completed_at"]), line
     except (ValueError, RecursionError):
         raise OSError("invalid session data") from None
 
@@ -209,7 +209,7 @@ def _read(directory, path, turns, age):
     pairs, ids = deque(maxlen=turns), set()
     cutoff = time.time() - age if age else None
     with suppress(FileNotFoundError):
-        for row, completed in _rows(directory, path, ids):
+        for row, completed, _ in _rows(directory, path, ids):
             if cutoff is None or completed >= cutoff:
                 pairs.append((row["prompt"], row["response"], completed))
     return pairs, ids
@@ -251,7 +251,7 @@ class ServedSessions:
         size = 0
         more = found = False
         with self.lock(name) as directory:
-            for row, _ in _rows(directory, name + ".jsonl", set()):
+            for row, _, _ in _rows(directory, name + ".jsonl", set()):
                 digest.update(row["run_id"].encode() + b"\0")
                 cursor = digest.hexdigest()
                 if cursor == before:
@@ -270,38 +270,64 @@ class ServedSessions:
         return {"conversation_id": name, "exchanges": [row for _, row, _ in window],
                 "has_more": more, "next_cursor": window[0][0] if more else None}
 
-    def transfer(self, source, target, *, copy):
-        self.scope(target)
-        old, new = source + ".jsonl", target + ".jsonl"
-        with self.lock(source) as src:
-            # Check the source before creating a destination lock or directory.
-            _check_file(os.stat(old, dir_fd=src, follow_symlinks=False))
-            if source == target:
+    def transfer(self, source, target, *, copy, turn=None, run_id=None):
+        _transfer(source, target, copy=copy, turn=turn, run_id=run_id, home=self.home,
+                  source_scope=self.scope(source), target_scope=self.scope(target))
+
+
+class TurnNotFound(LookupError):
+    """No committed exchange matches the requested fork point."""
+
+
+def fork_session(source, target, *, turn=None, run_id=None):
+    """Fork local run sessions. Served conversations use their own scope."""
+    _transfer(source, target, copy=True, turn=turn, run_id=run_id)
+
+
+def _transfer(source, target, *, copy, turn, run_id, home=None, source_scope=None, target_scope=None):
+    _validate_name(source)
+    _validate_name(target)
+    if turn is not None:
+        if not copy or run_id is not None or type(turn) is not int or turn < 1:
+            raise ValueError("expected one positive turn number")
+    if run_id is not None:
+        if not copy or not isinstance(run_id, str) or not re.fullmatch("[0-9a-f]{32}", run_id):
+            raise ValueError("expected a 32-character lowercase hexadecimal run ID")
+    old, new = source + ".jsonl", target + ".jsonl"
+    with _locked(source, home=home, scope=source_scope, blocking=False) as src:
+        # Check the source before creating a destination lock or directory.
+        _check_file(os.stat(old, dir_fd=src, follow_symlinks=False))
+        if source == target:
+            raise FileExistsError
+        with _locked(target, home=home, scope=target_scope, blocking=False, create=True) as dst:
+            try:
+                info = os.stat(new, dir_fd=dst, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                _check_file(info)
                 raise FileExistsError
-            with self.lock(target, create=True) as dst:
-                try:
-                    info = os.stat(new, dir_fd=dst, follow_symlinks=False)
-                except FileNotFoundError:
-                    pass
-                else:
-                    _check_file(info)
-                    raise FileExistsError
-                if copy:
-                    _copy_transcript(src, old, dst, new)
-                else:
-                    os.rename(old, new, src_dir_fd=src, dst_dir_fd=dst)
-                    os.fsync(src)
-                os.fsync(dst)
+            if copy:
+                _copy_transcript(src, old, dst, new, turn, run_id)
+            else:
+                os.rename(old, new, src_dir_fd=src, dst_dir_fd=dst)
+                os.fsync(src)
+            os.fsync(dst)
 
 
-def _copy_transcript(src, old, dst, new):
-    # Publish only a complete copy. Keep both stable lock files in place.
+def _copy_transcript(src, old, dst, new, turn, run_id):
+    # Publish only complete, validated rows. Keep original IDs and timestamps.
     scratch = "." + new + ".pending"
     with _file(dst, scratch, os.O_WRONLY | os.O_CREAT | os.O_EXCL) as target:
         try:
-            with _file(src, old) as source, os.fdopen(source, "rb", closefd=False) as inp, \
-                    os.fdopen(target, "wb", closefd=False) as out:
-                shutil.copyfileobj(inp, out)
+            with os.fdopen(target, "wb", closefd=False) as out:
+                for index, (row, _, raw) in enumerate(_rows(src, old, set()), 1):
+                    out.write(raw)
+                    if index == turn or row["run_id"] == run_id:
+                        break
+                else:
+                    if turn is not None or run_id is not None:
+                        raise TurnNotFound
                 out.flush()
                 os.fsync(target)
             os.replace(scratch, new, src_dir_fd=dst, dst_dir_fd=dst)

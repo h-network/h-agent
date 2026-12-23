@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Loopback HTTP through the real launcher, runner and session store."""
 import fcntl
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import http.client
 import json
 import os
@@ -34,8 +36,14 @@ class ServeTests(unittest.TestCase):
         cli = self.home / "claude"
         cli.write_text(r"""#!/bin/sh
 set -eu
+echo invoked >>"$HOME/calls"
 cat >"$HOME/input"
 test -z "${H_AGENT_SERVE_TOKEN-}${BACKEND_TOKEN-}${TELEGRAM_BOT_TOKEN-}${_H_AGENT_SESSION_SCOPE-}${H_AGENT_SERVE_SESSION-}" || exit 9
+if grep -q REPEAT "$HOME/input"; then
+    for id in a b c; do
+        printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"%s","name":"Read","input":{"path":"SECRET"}}]}}\n' "$id"
+    done
+fi
 case "$(cat "$HOME/input")" in
     *BLOCK)
         echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"waiting"}}}'
@@ -64,7 +72,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"synthetic 
         self.addCleanup(listener.shutdown)
 
     def request(self, path, body=None, status=200, token=TOKEN, live=False, method=None, last=None,
-                listener=None):
+                listener=None, key=None):
         listener = listener or self.server
         if getattr(listener, "tls_context", None):
             conn = http.client.HTTPSConnection(*listener.server_address, timeout=5, context=self.trust)
@@ -72,6 +80,8 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"synthetic 
             conn = http.client.HTTPConnection(*listener.server_address, timeout=5)
         self.addCleanup(conn.close)
         headers = {"Content-Type": "application/json"}
+        if key is not None:
+            headers["Idempotency-Key"] = key
         if last is not None:
             headers["Last-Event-ID"] = str(last)
         if token:
@@ -182,6 +192,97 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"synthetic 
         with self.assertRaises(ValueError):
             service.create_server("../demo", 0, TOKEN, {})
 
+    def test_lost_response_replays_original_admission(self):
+        body = {"history_turns": 0, "prompt": "hello"}
+        conn = http.client.HTTPConnection(*self.server.server_address, timeout=5)
+        conn.request("POST", RUNS, json.dumps(body), {
+            "Authorization": "Bearer " + TOKEN, "Content-Type": "application/json",
+            "Idempotency-Key": "msg:42"})
+        conn.close()  # No 202 or run_id reaches the caller.
+        with self.server.changed:
+            self.assertTrue(self.server.changed.wait_for(lambda: self.server.runs, 4))
+            original = next(iter(self.server.runs))
+        path = RUNS + "/" + original
+        self.assertEqual(self.request(path + "/events")[-1]["status"], "completed")
+        # Object order, whitespace and later changes in provider availability
+        # must not turn a retry into another submission.
+        with patch.object(service, "selectors", side_effect=AssertionError):
+            job = self.request(RUNS, '{"prompt":"hello","history_turns":0}', 202, key="msg:42")
+        self.assertEqual(job, {"run_id": original, "status": "running"})
+        for field in ({"history_turns": 1}, {"prompt": "other"}, {"provider": "codex"},
+                      {"conversation_id": "other"}, {"history_turns": False}):
+            error = self.request(RUNS, {**body, **field}, 409, key="msg:42")
+            self.assertEqual(error["error"]["code"], "idempotency_conflict")
+        self.assertEqual((self.home / "calls").read_text().splitlines(), ["invoked"])
+        self.assertEqual(json.loads(self.transcript.read_text())["run_id"], original)
+        self.assertNotIn("msg:42", self.transcript.read_text())
+
+    def test_concurrent_retries_share_pending_worker(self):
+        body = {"prompt": "BLOCK"}
+        owner_ready, retry_ready, proceed = threading.Event(), threading.Event(), threading.Event()
+        admission = self.server.admission
+        read = service.Run.read
+
+        def delayed(run, prompt):
+            proceed.wait(4)
+            read(run, prompt)
+
+        def waiting(run, *, owner):
+            (owner_ready if owner else retry_ready).set()
+            return admission(run, owner=owner)
+
+        with patch.object(service.Run, "read", delayed), patch.object(self.server, "admission", waiting), \
+                ThreadPoolExecutor(max_workers=2) as pool:
+            try:
+                first = pool.submit(self.request, RUNS, body, 202, key="same")
+                self.assertTrue(owner_ready.wait(3))
+                again = pool.submit(self.request, RUNS, body, 202, key="same")
+                self.assertTrue(retry_ready.wait(3))
+                error = self.request(RUNS, {"prompt": "different"}, 409, key="same")
+                self.assertEqual(error["error"]["code"], "idempotency_conflict")
+                self.assertEqual(self.request(RUNS, body, 409, key="new")["error"]["code"], "busy")
+            finally:
+                proceed.set()
+            self.assertEqual(first.result(), again.result())
+        job = first.result()
+        path = RUNS + "/" + job["run_id"]
+        self.assertEqual(self.request(RUNS, body, 202, key="same"), job)
+        self.request(path + "/cancel", "", 202)
+        self.assertEqual(self.request(path + "/events")[-1]["status"], "cancelled")
+        self.assertEqual(self.request(RUNS, body, 202, key="same"), job)
+        other = self.request(RUNS, {"prompt": "FAIL"}, 202, key="new")
+        self.assertEqual(self.request(RUNS + "/" + other["run_id"] + "/events")[-1]["status"], "failed")
+        self.assertEqual(self.request(RUNS, {"prompt": "FAIL"}, 202, key="new"), other)
+
+    def test_key_scope_validation_and_eviction(self):
+        self.assertEqual(self.request("/api/v1/capabilities")["limits"]["idempotency_key_bytes"], 128)
+        local = self.server.loopback_listener("other-bearer")
+        self.serve(local)
+        data = {"messages": ["one", "two"], "store": False}
+        for invalid in ("", "has space", "x,y", "a" * 129):
+            error = self.request(RUNS, data, 400, key=invalid)
+            self.assertEqual(error["error"]["code"], "invalid_idempotency_key")
+        with closing(http.client.HTTPConnection(*self.server.server_address, timeout=5)) as conn:
+            conn.putrequest("POST", RUNS)
+            conn.putheader("Authorization", "Bearer " + TOKEN)
+            conn.putheader("Idempotency-Key", "duplicate")
+            conn.putheader("Idempotency-Key", "duplicate")
+            conn.putheader("Content-Type", "application/json")
+            conn.putheader("Content-Length", "2")
+            conn.endheaders(b"{}")
+            self.assertEqual(json.load(conn.getresponse())["error"]["code"], "invalid_idempotency_key")
+        self.assertFalse((self.home / "calls").exists())
+        key = "a" * 128
+        self.request(RUNS, {"prompt": ""}, 400, key=key)
+        with patch.object(service, "MAX_RUNS", 1):
+            jobs = []
+            for options in ({}, {"listener": local, "token": "other-bearer"}, {}):
+                job = self.request(RUNS, data, 202, key=key, **options)
+                self.request(RUNS + "/" + job["run_id"] + "/events")
+                jobs.append(job["run_id"])
+            self.assertEqual(len(set(jobs)), 3)
+            self.assertFalse(self.transcript.exists())
+
     def test_message_batch_is_one_turn(self):
         self.assertEqual(self.request("/api/v1/capabilities")["limits"]["messages"], 2)
         for data in ({"messages": []}, {"messages": ["x", "y", "z"]},
@@ -215,6 +316,24 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"synthetic 
         self.assertNotIn("private-diagnostic", str(terminal))
         self.assertIn("synthetic answer", (self.home / "input").read_text())
         self.assertEqual(json.loads(self.transcript.read_text()), row)
+
+    def test_repeated_tool_warning_survives_terminal_outcomes(self):
+        for ending, status in (("OK", "completed"), ("FAIL", "failed"), ("BLOCK", "cancelled")):
+            path = self.start("REPEAT " + ending)
+            if ending == "BLOCK":
+                stream = self.request(path + "/events?after=3", live=True)
+                self.assertEqual(stream.readline(), b"id: 4\n")
+                self.assertEqual(json.loads(stream.readline()[6:])["repeat_count"], 3)
+                stream.close()
+                self.request(path + "/cancel", "", 202)
+            events = self.request(path + "/events")
+            self.assertEqual(events[3]["repeat_count"], 3)
+            self.assertEqual(events[-1]["status"], status)
+            self.assertEqual(events[-1]["tool_repetition"], {"tool": "Read", "count": 3})
+            self.assertEqual(self.request(path)["result"], events[-1])
+            self.assertNotIn("SECRET", repr(events))
+        self.assertNotIn("SECRET", self.transcript.read_text())
+        self.assertNotIn("tool_repetition", self.transcript.read_text())
 
     def test_busy_disconnect_and_cancel(self):
         path = self.start("BLOCK")
@@ -287,6 +406,41 @@ echo '{"type":"turn.completed"}'
         self.assertIn("first agent", text)
         self.assertNotIn("second agent", text)
         self.assertEqual(json.loads(self.transcript.read_text())["prompt"], "shared with CLI")
+
+    def test_fork_through_selected_exchange(self):
+        source = SESSIONS + "/demo"
+        self.turn("first")
+        second = self.turn("second", history_turns=0)
+        self.turn("exclude from branch")
+        rows = self.request(source + "/history")["exchanges"]
+        for target, point in (("by-turn", {"turn": 2}), ("by-id", {"run_id": second["run_id"]})):
+            data = {"conversation_id": target, **point}
+            result = self.request(source + "/fork", data)
+            self.assertEqual(result, {"conversation_id": target})
+            history = SESSIONS + "/" + target + "/history"
+            self.assertEqual(self.request(history)["exchanges"], rows[:2])
+            self.turn("continue", conversation_id=target)
+            self.assertNotIn("exclude from branch", (self.home / "input").read_text())
+            error = self.request(source + "/fork", data, 409)
+            self.assertEqual(error["error"]["code"], "session_exists")
+        self.assertEqual(self.request(source + "/history")["exchanges"], rows)
+        self.request(SESSIONS + "/by-id/fork", {"conversation_id": "private", "turn": 1})
+        self.assertEqual(self.request(SESSIONS + "/private/history")["exchanges"], rows[:1])
+        self.assertFalse(self.transcript.with_name("private.jsonl").exists())
+
+    def test_invalid_fork_points_do_not_publish(self):
+        self.turn("first")
+        source = SESSIONS + "/demo"
+        data = {"conversation_id": "target"}
+        for opts in ({"turn": None}, {"turn": 0}, {"turn": -1}, {"turn": True}, {"turn": "1"},
+                     {"turn": 1.5}, {"turn": 1, "run_id": "a" * 32}, {"run_id": None},
+                     {"run_id": ""}, {"run_id": "X" * 32}, {"run_id": []}, {"offset": 1}):
+            self.request(source + "/fork", {**data, **opts}, 400)
+        self.request(source + "/rename", dict(data, turn=1), 400)
+        for opts in ({"turn": 2}, {"run_id": "0" * 32}):
+            error = self.request(source + "/fork", {**data, **opts}, 404)
+            self.assertEqual(error["error"]["code"], "turn_not_found")
+        self.assertEqual(self.request(SESSIONS)["sessions"], ["demo"])
 
     def test_pages_copy_move_and_busy(self):
         self.turn("one")
