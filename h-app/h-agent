@@ -154,6 +154,39 @@ a launch profile's provider_url and model:
 
 h-agent inherits the invoking user's environment, including HOME. Install it
 under any account; no runtime username or home directory is built in.
+
+Quick start (Bash)
+  # 1. In a trusted workspace, choose codex, claude, grok or agy.
+  # The agent can run tools as your OS user.
+  export AGENT_CLI=codex
+
+  # 2. Sign in once. Skip this if already signed in.
+  h-agent account login "$AGENT_CLI" default
+
+  # 3. Pick one interface below. Ctrl+C stops a server.
+
+  # Terminal
+  h-agent
+
+  # Telegram (Python 3.10+ and a bot from @BotFather). Pair once.
+  h-agent setup telegram work &&
+    h-agent serve --client telegram:work chat
+
+  # Web (Python 3.10+, installed with H_AGENT_INSTALL_UI=web)
+  h-agent serve --client web browser
+  # Open the link in the printed file on this computer within two minutes.
+
+  # Local REST API (the server prints the URL and bearer file path)
+  h-agent serve api
+
+  # Mac, iPhone or iPad on your LAN. Use a TLS certificate for the server IP.
+  read -rp 'Server LAN IPv4: ' ip && h-agent setup serve mobile &&
+    h-agent serve --bind "$ip" --tls-cert ~/agent-tls/lan/cert.pem \
+      --tls-key ~/agent-tls/lan/key.pem mobile
+
+  # 4. For the native app only, run this in a second terminal on the server.
+  h-agent pair mobile
+  # Scan the QR (requires qrencode) or enter the details in the app.
 EOF
 }
 
