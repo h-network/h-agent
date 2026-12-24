@@ -340,7 +340,8 @@ British English voice `en-GB-RyanNeural` at its normal speed. Microsoft
 receives the text spoken in each note, even when your model runs locally.
 Setup installs edge-tts and FFmpeg (about 180 MiB installed) and sends a
 fixed test phrase to Microsoft. It needs internet access and no API key.
-If Microsoft takes longer than 20 seconds, the bot skips the voice note.
+Each note allows up to 30 seconds for Microsoft speech within the
+client’s 40-second rendering deadline.
 
 ```sh
 h-agent setup voice edge &&
@@ -358,12 +359,20 @@ leaves `--voice` offline. Each launch selects one engine. Omit the voice
 flag for text only. If speech fails the bot keeps the text and never
 switches engines automatically.
 
-Telegram receives the full answer first, then a voice note. Long answers
-use an excerpt of up to 600 characters followed by a spoken reminder to
-read the rest. The bot skips progress and errors, and keeps audio out of
-session history. Use `/voice off` to mute or `/voice on` to resume the
-selected voice for this process. Send prompts as text. The bot does not
-transcribe incoming voice messages.
+Telegram receives the full text first. With either voice enabled, send
+`/voice` in the chat to check the current mode. Restarting resets it to
+`on`.
+
+| Telegram command | Spoken replies |
+| --- | --- |
+| `/voice on` | One note by default. For answers longer than 3,000 characters, hear an excerpt and a reminder to read the rest. |
+| `/voice full` | Hear the entire answer in consecutive notes of up to 3,000 characters each. With Edge, this sends the whole spoken answer to Microsoft. |
+| `/voice off` | Keep text replies and discard pending speech. Notes already delivered stay in the chat. |
+
+Full mode requires an h-ui Telegram client that lists `full` under
+`/voice`. Each note gets its own rendering deadline. If speech or upload
+fails, the text remains available. The bot skips progress and errors,
+keeps audio out of session history and accepts prompts as text only.
 
 ## CLI coverage
 
@@ -432,7 +441,7 @@ an account on the host.
 | `serve --requests`, `--consent ID`, `--deny ID` | Local shell only | A bearer cannot grant its own request. |
 | Other `<cli> mcp …`, arbitrary vendor flags, login options, raw command or credential bindings | Use the corresponding CLI directly on the host | Unrestricted arguments would expose program execution, files or credentials. |
 | `setup PROVIDER`, `setup telegram [NAME]` | Host only | Save provider credentials or pair each private chat locally. |
-| `setup voice [edge]`, `serve --client telegram[:NAME] [--voice\|--voice=edge]` | Host only | Select the bot and speech engine at startup. `/voice on` and `/voice off` are chat commands. SSE carries text events. |
+| `setup voice [edge]`, `serve --client telegram[:NAME] [--voice\|--voice=edge]` | Host only | Select the bot and speech engine at startup. `/voice on`, `/voice full` and `/voice off` are chat commands. SSE carries text events. |
 | `pair SESSION [--url URL]`, `--devices`, `--revoke ID` | Host only | Only invitation redemption uses HTTPS via [`POST /pair`](pairing.md). |
 | `setup serve SESSION [--rotate]`, TLS certificate and key | Host only | Change the API bearer or certificate and restart the service. |
 | `serve --client web [--web-bind HOST:PORT]` | Host only | Start a loopback browser gateway and issue a one-time link. |

@@ -23,7 +23,8 @@ sys.path.insert(0, str(Path(LAUNCHER).parent))
 import h_agent_serve_cli as cli
 # Records the client's environment by key or class only, then waits or exits.
 STUB = '''import json, os, signal, sys, time
-keep = ("BACKEND_URL", "TELEGRAM_ALLOWED_CHAT_IDS", "TELEGRAM_API_BASE", "TELEGRAM_VOICE_DIR", "HOME")
+keep = ("BACKEND_URL", "TELEGRAM_ALLOWED_CHAT_IDS", "TELEGRAM_API_BASE", "TELEGRAM_VOICE_DIR",
+        "TELEGRAM_VOICE_MAX_CHARS", "HOME")
 seen = {k: (os.environ[k] if k in keep else "<set>") for k in os.environ}
 if os.environ["TELEGRAM_BOT_TOKEN"].startswith("42:"):
     assert os.environ["TELEGRAM_BOT_TOKEN"] == "42:SYNTHETIC_" + seen["TELEGRAM_ALLOWED_CHAT_IDS"]
@@ -288,6 +289,7 @@ time.sleep(30)
         env = json.loads(record.read_text())["env"]
         self.assertIn("TELEGRAM_VOICE_HELPER", env)
         self.assertEqual(env["TELEGRAM_VOICE_DIR"], str(bundle))
+        self.assertEqual(env["TELEGRAM_VOICE_MAX_CHARS"], "3000")
         proc.terminate()
         self.assertEqual(proc.wait(10), 0)
 
@@ -330,7 +332,9 @@ time.sleep(30)
                 if record.exists() and record.stat().st_size:
                     break
                 time.sleep(0.05)
-            self.assertEqual(json.loads(record.read_text())["env"]["TELEGRAM_VOICE_DIR"], str(bundle))
+            env = json.loads(record.read_text())["env"]
+            self.assertEqual(env["TELEGRAM_VOICE_DIR"], str(bundle))
+            self.assertEqual(env["TELEGRAM_VOICE_MAX_CHARS"], "3000")
             proc.terminate()
             self.assertEqual(proc.wait(10), 0)
             record.unlink()
@@ -382,7 +386,8 @@ time.sleep(30)
         (fake / "claude").write_text("""#!/bin/sh
 cat >/dev/null
 for k in H_AGENT_SERVE_TOKEN BACKEND_URL BACKEND_TOKEN TELEGRAM_BOT_TOKEN TELEGRAM_ALLOWED_CHAT_IDS \\
-    TELEGRAM_API_BASE TELEGRAM_VOICE_HELPER TELEGRAM_VOICE_DIR H_UI_WEB_BIND H_UI_WEB_LAUNCH_TOKEN AGENT_NAME; do eval "v=\\${$k+set}"; echo "$k=$v"; done >"$HOME/run-env"
+    TELEGRAM_API_BASE TELEGRAM_VOICE_HELPER TELEGRAM_VOICE_DIR TELEGRAM_VOICE_MAX_CHARS \\
+    H_UI_WEB_BIND H_UI_WEB_LAUNCH_TOKEN AGENT_NAME; do eval "v=\\${$k+set}"; echo "$k=$v"; done >"$HOME/run-env"
 pwd >>"$HOME/run-env"
 echo '{"type":"result","subtype":"success","is_error":false,"result":"synthetic answer"}'
 """)
@@ -394,6 +399,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"synthetic 
                                   BACKEND_TOKEN="synthetic", TELEGRAM_BOT_TOKEN="synthetic",
                                   H_UI_WEB_LAUNCH_TOKEN="synthetic", H_UI_WEB_BIND="127.0.0.1:9001",
                                   TELEGRAM_VOICE_HELPER="synthetic", TELEGRAM_VOICE_DIR="synthetic",
+                                  TELEGRAM_VOICE_MAX_CHARS="123",
                                   TELEGRAM_ALLOWED_CHAT_IDS="42", TELEGRAM_API_BASE="http://127.0.0.1:2")
         request = urllib.request.Request(url + "/api/v1/runs", json.dumps({"prompt": "hi"}).encode(),
                                          {"Authorization": f"Bearer {token}", "Content-Type": "application/json"})

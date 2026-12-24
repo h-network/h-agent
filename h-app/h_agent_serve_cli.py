@@ -84,7 +84,8 @@ CLIENT_BOOT = (
 # Secrets for the API and the client never reach the CLI the service runs.
 WITHHELD = ("H_AGENT_SERVE_TOKEN", "BACKEND_URL", "BACKEND_TOKEN", "H_UI_WEB_BIND",
             "H_UI_WEB_LAUNCH_TOKEN", "TELEGRAM_BOT_TOKEN",
-            "TELEGRAM_ALLOWED_CHAT_IDS", "TELEGRAM_API_BASE", "TELEGRAM_VOICE_HELPER", "TELEGRAM_VOICE_DIR")
+            "TELEGRAM_ALLOWED_CHAT_IDS", "TELEGRAM_API_BASE", "TELEGRAM_VOICE_HELPER",
+            "TELEGRAM_VOICE_DIR", "TELEGRAM_VOICE_MAX_CHARS")
 GROUPS = ("read", "log", "accounts", "probe", "mcp", "host")
 # Host settings serve reads from the caller; all other H_AGENT_SERVE_* are its own.
 OPERATOR = ("H_AGENT_SERVE_PROBE_ORIGINS",)
@@ -507,6 +508,7 @@ def serve(argv):
                 print("h-agent serve: Edge sends spoken reply text to Microsoft.", file=sys.stderr)
             cenv["TELEGRAM_VOICE_HELPER"] = str(Path(h_agent_voice.__file__).resolve())
             cenv["TELEGRAM_VOICE_DIR"] = str(bundle)
+            cenv["TELEGRAM_VOICE_MAX_CHARS"] = str(h_agent_voice.MAX_CHARS)
     except Usage as exc:
         print(f"h-agent serve: {exc}", file=sys.stderr)
         return 2
