@@ -4,9 +4,9 @@ Run **Claude Code**, **Codex**, **Grok Build** and **agy** from one command line
 
 <a name="demo"></a>
 
-[![Watch the 90-second demo. Codex records a target, Grok recalls it and Claude checks a sample router inventory.](assets/demo/handoff.gif)](assets/demo/handoff.mp4?raw=true)
+[![Ask Claude for a change ID given only to Codex. The same question returns UNKNOWN alone and CHG-418 with --session ospf.](assets/demo/handoff.gif)](assets/demo/handoff.mp4?raw=true)
 
-[Watch the demo (MP4)](assets/demo/handoff.mp4?raw=true) · [Read the transcript](docs/demo.md) · [CLI reference](docs/cli.md) · [REST API](docs/serve.md) · [OpenAPI](api/v1/openapi.yaml)
+[Watch the terminal walkthrough (2:27)](assets/demo/handoff.mp4?raw=true) · [Copy the commands](docs/demo.md) · [CLI reference](docs/cli.md) · [REST API](docs/serve.md) · [OpenAPI](api/v1/openapi.yaml)
 
 ## Install
 

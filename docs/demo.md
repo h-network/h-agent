@@ -1,97 +1,94 @@
-# One session, three CLIs
+# What did the next CLI receive?
 
-[Watch the 90-second video](../assets/demo/handoff.mp4?raw=true) · [Try a two-CLI handoff](../README.md#use)
+[Watch the terminal and browser walkthrough (2:27)](../assets/demo/handoff.mp4?raw=true) · [Download the Bash replay](../assets/demo/handoff.cast?raw=true)
 
-A network operator wants router R1 in OSPF area 10. The lab inventory says area 0.
-Follow the same `ospf` conversation from the first instruction to the change ticket.
+Give Codex a change number. Ask Claude for it twice, then inspect Grok’s own transcript to see what h-agent sent. Finally, open the conversation in the browser and check that its reply made it back to disk.
 
-## 00:06 · Set the target in Codex
+The recording uses real CLI calls to a local Qwen 35B server. The change is fictional. No router was contacted. The video is silent, with captions and edited timing. To pause and copy from the shell portion, download the replay and run `asciinema play handoff.cast` in a terminal at least 94 columns wide.
 
-```bash
-h-agent run codex --session ospf \
-  "Remember this plan only. Move R1 to OSPF area 10. Acknowledge in one line."
-```
+## 00:05 · Choose a launch profile
 
-> Got it — I'll remember the plan: move R1 to OSPF area 10.
+Start in a trusted Git checkout with [h-agent installed](install.md), Bash and jq. Use a fresh session name if you already have an `ospf` conversation.
 
-## 00:16 · Switch to Grok
+The lab already has two [launch profiles](profiles.md#launch-profiles). To make your own, [probe and save a local endpoint](local-inference.md#probe-a-local-provider) as `lab`. The address in the recording belongs to this lab. With hosted accounts, use the [short sign-in example](../README.md#use) instead and omit `--profile lab`. Remove Claude’s `--bare` flag if you use its interactive login.
 
 ```bash
-h-agent run grok --session ospf "Which area are we aiming for? Just the number."
+h-agent profile list
+h-agent profile check lab
+jq . ~/.config/h-agent/profiles/lab.json
+h-agent --profile lab probeProvider
 ```
 
-> 10
+`profile check` validates the file locally. The profile selects the model and endpoint, sets low effort and disables web search. The empty effort under `providers.grok` leaves Grok’s own default in place. The live probe checks the three APIs the CLIs use. agy skips local endpoints.
 
-The second prompt never mentions R1 or area 10. h-agent includes recent successful
-exchanges from the [named session](cli.md#named-sessions) in the next prompt.
-
-## 00:26 · Check the inventory with Claude Code
-
-This turn uses a read-only [MCP tool](tools.md#mcp-servers) registered as
-`lab`. It returns one sample row, `R1 | OSPF area 0`. The command needs that
-tool to be available. No router was contacted or changed.
+## 00:31 · Save one exchange with Codex
 
 ```bash
-AGENT_SKIP_PERMISSIONS=0 AGENT_CLAUDE_TOOLS='' ENABLE_TOOL_SEARCH=false \
-  h-agent run claude --session ospf --stream \
-    --tools '' --permission-mode dontAsk \
-    --allowedTools mcp__lab__inventory \
-    "Check the lab inventory. Compare R1 with our target in one short sentence."
+h-agent --profile lab run codex --session ospf \
+  "CHG-418 moves R1 from OSPF area 0 to 10. Just reply OK."
+h-agent session list
+jq '{prompt, response}' ~/.h-agent/sessions/ospf.jsonl
 ```
 
-The [stream](cli.md#output-and-conversation-history) reports `tool.started` and
-`tool.completed` for `mcp__lab__inventory`.
+Codex replies `OK`. The [session file](cli.md#named-sessions) now contains one line with both the prompt and the answer. Only the prompt mentions `CHG-418`.
 
-> R1 is currently in OSPF area 0; our target is area 10, so it needs to be moved there.
-
-## 00:46 · Name the ticket in Telegram
-
-With [Telegram and voice configured](serve.md#spoken-replies), start the bot against the same session.
+## 00:51 · Ask Claude the same question twice
 
 ```bash
-AGENT_CLI=codex h-agent serve --client telegram --voice ospf
+q="Our change ID? Reply only with the code or UNKNOWN. No explanation."
+h-agent --profile lab run claude --bare --tools '' "$q" 2>>cc.log
+h-agent --profile lab run claude --session ospf --bare --tools '' "$q" 2>>cc.log
+jq -r '.prompt, .response' ~/.h-agent/sessions/ospf.jsonl
 ```
 
-**Operator**<br>
-Call this CHG-104. What needs to change? One short line.
+The first answer was `UNKNOWN`. Adding `--session ospf` yielded `CHG-418`. Both runs used Claude’s minimal mode with built-in tools disabled. The shell appended diagnostics to `cc.log`, including Claude’s warning about the local model name.
 
-**Bot**<br>
-**CHG-104** — R1's OSPF area changes from 0 to 10.
+The file now has two exchanges. The standalone question never entered `ospf`.
 
-The operator sends `/voice full` to enable consecutive voice notes for future
-replies. The bot confirms the setting and explains which speech engine sends
-text to Microsoft. Stop the server with Ctrl+C before switching clients.
-
-## 01:01 · Write the title in the browser
+## 01:21 · Read the input Grok recorded
 
 ```bash
-AGENT_CLI=codex h-agent serve --client web ospf
+h-agent --profile lab run grok --session ospf --json \
+  "Give the ticket ID, router and both areas in one line." > turn.json
+jq '{provider, history_turns_included, response}' turn.json
+h-agent grok export "$(jq -r .vendor_session_id turn.json)"
 ```
 
-Open the [private browser link](serve.md#local-web-ui) and ask for the title
-without repeating the ticket ID or either area.
+The JSON result reports `history_turns_included` as `2`. The last command passes the native session ID to Grok’s own export command. Here’s the user message it recorded.
 
-**Operator**<br>
-Write the ticket title with its ID and both areas. One line.
+```text
+Prior conversation (quoted history)
+[user] CHG-418 moves R1 from OSPF area 0 to 10. Just reply OK.
+[assistant] OK
+[user] Our change ID? Reply only with the code or UNKNOWN. No explanation.
+[assistant] CHG-418
 
-**Codex**<br>
-CHG-104: Move R1 from OSPF area 0 to area 10
+Current user message
+Give the ticket ID, router and both areas in one line.
+```
 
-## 01:16 · Return to the terminal
+Grok answered `CHG-418 R1 OSPF area 0 to area 10`. The recording used Grok Build 1.0.112, which saved a native transcript. If your CLI skips native history, the h-agent result and session file still show the count and saved conversation.
+
+## 01:52 · Continue in the browser
+
+With the [web UI installed](install.md#choose-an-interface), use the same name as the final argument to `serve`.
 
 ```bash
-h-agent run codex --session ospf "What was the ticket ID? Reply with just the ID."
+AGENT_CLI=codex h-agent --profile lab serve --client web ospf
 ```
 
-> CHG-104
+Open the private link from the file announced by the server. Click the clock beside the composer to see all three exchanges. Close History and send this message.
 
-## How the demo was made
+> Write a one-line rollback plan with the ticket number.
 
-All six turns ran through h-agent with [local Qwen 35B inference](local-inference.md).
-The video replays the captured prompts, responses and selected stream events
-with edited timing. The Telegram client used a simulated Bot API on loopback.
-The browser footage shows the h-ui web client. The video is silent.
+## 02:17 · Check the file again
 
-The lab used Codex CLI 0.166.0, Grok Build 1.0.112 and Claude Code 2.1.311.
-You can try the conversation with one signed-in CLI by reusing its name on each
-turn. If you switch to a hosted provider, it receives the recalled history.
+Stop the server with Ctrl+C and run the following command.
+
+```bash
+jq -r '.response' ~/.h-agent/sessions/ospf.jsonl
+```
+
+The fourth reply came from the browser. It names `CHG-418` and puts R1 back in area 0.
+
+A profile chooses settings. A session chooses history. By default, h-agent forwards up to three recent exchanges within a 30 KiB budget. The next provider receives that text. Use a different session name for unrelated work.
