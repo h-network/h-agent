@@ -1,94 +1,102 @@
-# What did the next CLI receive?
+# Can Claude recall a ticket number you gave Codex?
 
-[Watch the terminal and browser walkthrough (2:27)](../assets/demo/handoff.mp4?raw=true) · [Download the Bash replay](../assets/demo/handoff.cast?raw=true)
+[Watch the walkthrough (2:16)](../assets/demo/handoff.mp4?raw=true) · [Download the Bash replay](../assets/demo/handoff.cast?raw=true)
 
-Give Codex a change number. Ask Claude for it twice, then inspect Grok’s own transcript to see what h-agent sent. Finally, open the conversation in the browser and check that its reply made it back to disk.
+Try the same question twice. On the second run, add `--session ospf`. Then open Grok’s transcript to see exactly what h-agent passed along.
 
-The recording uses real CLI calls to a local Qwen 35B server. The change is fictional. No router was contacted. The video is silent, with captions and edited timing. To pause and copy from the shell portion, download the replay and run `asciinema play handoff.cast` in a terminal at least 94 columns wide.
+The demo uses a fictional router change and a [local Qwen server](local-inference.md#probe-a-local-provider). No router was contacted. Start in a trusted Git checkout with [h-agent](install.md) and jq installed. If you already signed in to the [hosted CLIs](profiles.md#vendor-accounts), skip the profile step and omit `--profile lab` throughout. Each provider you choose receives the recalled history.
 
-## 00:05 · Choose a launch profile
-
-Start in a trusted Git checkout with [h-agent installed](install.md), Bash and jq. Use a fresh session name if you already have an `ospf` conversation.
-
-The lab already has two [launch profiles](profiles.md#launch-profiles). To make your own, [probe and save a local endpoint](local-inference.md#probe-a-local-provider) as `lab`. The address in the recording belongs to this lab. With hosted accounts, use the [short sign-in example](../README.md#use) instead and omit `--profile lab`. Remove Claude’s `--bare` flag if you use its interactive login.
+## 00:05 · Pick a profile
 
 ```bash
 h-agent profile list
 h-agent profile check lab
-jq . ~/.config/h-agent/profiles/lab.json
-h-agent --profile lab probeProvider
+cat ~/.config/h-agent/profiles/lab.json
 ```
 
-`profile check` validates the file locally. The profile selects the model and endpoint, sets low effort and disables web search. The empty effort under `providers.grok` leaves Grok’s own default in place. The live probe checks the three APIs the CLIs use. agy skips local endpoints.
+The [launch profile](profiles.md#launch-profiles) picks the endpoint and model. This one sets low effort and disables web search. Grok keeps its native effort setting.
 
-## 00:31 · Save one exchange with Codex
+## 00:24 · Give Codex the ticket number
+
+Use a fresh session name if you already have an `ospf` conversation.
 
 ```bash
 h-agent --profile lab run codex --session ospf \
   "CHG-418 moves R1 from OSPF area 0 to 10. Just reply OK."
+```
+
+Codex replies `OK`. List the sessions, then read the [saved conversation](cli.md#named-sessions). The ticket number is in the first prompt.
+
+```bash
 h-agent session list
-jq '{prompt, response}' ~/.h-agent/sessions/ospf.jsonl
+jq . ~/.h-agent/sessions/ospf.jsonl
 ```
 
-Codex replies `OK`. The [session file](cli.md#named-sessions) now contains one line with both the prompt and the answer. Only the prompt mentions `CHG-418`.
-
-## 00:51 · Ask Claude the same question twice
+## 00:45 · Ask Claude twice
 
 ```bash
-q="Our change ID? Reply only with the code or UNKNOWN. No explanation."
-h-agent --profile lab run claude --bare --tools '' "$q" 2>>cc.log
-h-agent --profile lab run claude --session ospf --bare --tools '' "$q" 2>>cc.log
-jq -r '.prompt, .response' ~/.h-agent/sessions/ospf.jsonl
+h-agent --profile lab run claude "Did I give you a CHG number?"
 ```
 
-The first answer was `UNKNOWN`. Adding `--session ospf` yielded `CHG-418`. Both runs used Claude’s minimal mode with built-in tools disabled. The shell appended diagnostics to `cc.log`, including Claude’s warning about the local model name.
-
-The file now has two exchanges. The standalone question never entered `ospf`.
-
-## 01:21 · Read the input Grok recorded
+Claude says it hasn’t seen one. Press **↑** to recall the command. Move the cursor before the opening quote, type `--session ospf` followed by a space, then press **Enter**.
 
 ```bash
-h-agent --profile lab run grok --session ospf --json \
-  "Give the ticket ID, router and both areas in one line." > turn.json
-jq '{provider, history_turns_included, response}' turn.json
-h-agent grok export "$(jq -r .vendor_session_id turn.json)"
+h-agent --profile lab run claude --session ospf "Did I give you a CHG number?"
 ```
 
-The JSON result reports `history_turns_included` as `2`. The last command passes the native session ID to Grok’s own export command. Here’s the user message it recorded.
+> Yes — you gave me CHG-418 in your first message (moving R1 from OSPF area 0 to 10).
+
+## 01:08 · See what Grok received
+
+```bash
+h-agent --profile lab run grok --session ospf "Sum up our change in one line."
+```
+
+> CHG-418 moves router R1 from OSPF area 0 to OSPF area 10.
+
+To check the input yourself, list Grok’s most recent session in this folder.
+
+```bash
+h-agent grok sessions list -n 1
+```
+
+Copy the ID from the first column and paste it after `h-agent grok export`. The ID belongs to Grok. The h-agent conversation is still called `ospf`.
+
+Grok recorded the following message. The first two exchanges came from the session file. The standalone question never entered it.
 
 ```text
 Prior conversation (quoted history)
 [user] CHG-418 moves R1 from OSPF area 0 to 10. Just reply OK.
 [assistant] OK
-[user] Our change ID? Reply only with the code or UNKNOWN. No explanation.
-[assistant] CHG-418
+[user] Did I give you a CHG number?
+[assistant] Yes — you gave me CHG-418 in your first message (moving R1 from OSPF area 0 to 10).
 
 Current user message
-Give the ticket ID, router and both areas in one line.
+Sum up our change in one line.
 ```
 
-Grok answered `CHG-418 R1 OSPF area 0 to area 10`. The recording used Grok Build 1.0.112, which saved a native transcript. If your CLI skips native history, the h-agent result and session file still show the count and saved conversation.
+## 01:39 · Continue in the browser
 
-## 01:52 · Continue in the browser
-
-With the [web UI installed](install.md#choose-an-interface), use the same name as the final argument to `serve`.
+With the [web UI installed](install.md#choose-an-interface), give `serve` the same session name.
 
 ```bash
-AGENT_CLI=codex h-agent --profile lab serve --client web ospf
+h-agent --profile lab serve --client web ospf
 ```
 
-Open the private link from the file announced by the server. Click the clock beside the composer to see all three exchanges. Close History and send this message.
+Open the private link from the file announced by the server. Click the clock beside the message box to see all three exchanges. Close History and ask the following question.
 
-> Write a one-line rollback plan with the ticket number.
+> How do we roll this back? One sentence.
 
-## 02:17 · Check the file again
+## 02:05 · Find the browser reply on disk
 
-Stop the server with Ctrl+C and run the following command.
+Stop the server with Ctrl+C. Read the newest exchange.
 
 ```bash
-jq -r '.response' ~/.h-agent/sessions/ospf.jsonl
+tail -1 ~/.h-agent/sessions/ospf.jsonl | jq
 ```
 
-The fourth reply came from the browser. It names `CHG-418` and puts R1 back in area 0.
+The browser reply mentions `CHG-418` and moving R1 back to area 0. Keep the session name to continue, or choose another to start fresh.
 
-A profile chooses settings. A session chooses history. By default, h-agent forwards up to three recent exchanges within a 30 KiB budget. The next provider receives that text. Use a different session name for unrelated work.
+### Recording notes
+
+The silent video uses real Bash output and the h-ui web client. Timing is edited and local diagnostics are omitted for readability. The [terminal replay](../assets/demo/handoff.cast?raw=true) includes the diagnostics through Grok’s export. Run `asciinema play handoff.cast` to pause and copy commands. Claude Code ran in simple mode and warned about the Qwen model name. Grok Build 1.0.112 listed the local session while cloud lookup was unavailable. Native transcript availability varies by CLI and version.

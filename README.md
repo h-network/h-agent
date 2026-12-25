@@ -4,9 +4,9 @@ Run **Claude Code**, **Codex**, **Grok Build** and **agy** from one command line
 
 <a name="demo"></a>
 
-[![Ask Claude for a change ID given only to Codex. The same question returns UNKNOWN alone and CHG-418 with --session ospf.](assets/demo/handoff.gif)](assets/demo/handoff.mp4?raw=true)
+[![Two runs of the same question in Bash. Adding --session ospf lets Claude recall CHG-418 from the Codex conversation.](assets/demo/handoff.gif)](assets/demo/handoff.mp4?raw=true)
 
-[Watch the terminal walkthrough (2:27)](assets/demo/handoff.mp4?raw=true) · [Copy the commands](docs/demo.md) · [CLI reference](docs/cli.md) · [REST API](docs/serve.md) · [OpenAPI](api/v1/openapi.yaml)
+[Watch the terminal walkthrough (2:16)](assets/demo/handoff.mp4?raw=true) · [Copy the commands](docs/demo.md) · [CLI reference](docs/cli.md) · [REST API](docs/serve.md) · [OpenAPI](api/v1/openapi.yaml)
 
 ## Install
 
