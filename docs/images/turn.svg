@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="422" viewBox="0 0 1080 422" role="img" aria-labelledby="title description">
+  <title id="title">One successful h-agent run with a named session</title>
+  <desc id="description">Follow the top row from left to right. Bash sends a named turn to Python. Python reads the transcript and sends the rendered prompt to a new vendor CLI through the launcher. Follow the bottom row back. The adapter parses the CLI's output, the runner saves the successful exchange, and the caller receives the final result. Progress can stream before the save.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5L0 7Z" fill="#28736e"/></marker>
+    <style>
+      text {font-family:Arial, Helvetica, sans-serif;fill:#162f43}
+      .label {font-size:15px;letter-spacing:1.6px;font-weight:bold;fill:#14665e}
+      .name {font-size:23px;font-weight:bold}
+      .file {font:16px 'DejaVu Sans Mono',monospace;fill:#364e61}
+      .box {fill:#fff;stroke:#c6d6df;stroke-width:1.5}
+      .flow {fill:none;stroke:#28736e;stroke-width:2.5;marker-end:url(#arrow)}
+    </style>
+  </defs>
+  <rect width="1080" height="422" rx="14" fill="#f1f6f8"/>
+  <text class="label" x="30" y="34">REQUEST    /    READ LEFT TO RIGHT</text>
+  <rect class="box" x="28" y="49" width="297" height="126" rx="10"/>
+  <rect class="box" x="390" y="49" width="300" height="126" rx="10"/>
+  <rect x="755" y="49" width="297" height="126" rx="10" fill="#17394e"/>
+  <text x="49" y="79" class="label">01   BASH</text>
+  <text x="49" y="113" class="name">Parse the command</text>
+  <text x="49" y="145" class="file">h-agent run</text>
+  <text x="411" y="79" class="label">02   PYTHON</text>
+  <text x="411" y="113" class="name">Read and quote history</text>
+  <text x="411" y="145" class="file">prepare_context()</text>
+  <text x="776" y="79" class="label" style="fill:#8de1d6">03   VENDOR CLI</text>
+  <text x="776" y="113" class="name" style="fill:white">Call model and tools</text>
+  <text x="776" y="145" class="file" style="fill:#e2eef5">claude / codex / grok / agy</text>
+  <path class="flow" d="M327 113H382"/>
+  <path class="flow" d="M692 113H747"/>
+  <path class="flow" d="M903 176V244"/>
+  <text x="918" y="216" class="file">stdout</text>
+  <text x="30" y="232" class="label">REPLY    /    READ RIGHT TO LEFT</text>
+  <text x="692" y="95" class="file" style="font-size:14px">stdin</text>
+  <rect x="28" y="251" width="297" height="126" rx="10" fill="#def1eb" stroke="#aad7cf"/>
+  <rect class="box" x="390" y="251" width="300" height="126" rx="10"/>
+  <rect class="box" x="755" y="251" width="297" height="126" rx="10"/>
+  <text x="49" y="281" class="label">06   CALLER</text>
+  <text x="49" y="315" class="name">Return the final result</text>
+  <text x="49" y="347" class="file">Runner.finish()</text>
+  <text x="411" y="281" class="label">05   SESSION FILE</text>
+  <text x="411" y="315" class="name">Save one exchange</text>
+  <text x="411" y="347" class="file">Context.commit()</text>
+  <text x="776" y="281" class="label">04   PYTHON</text>
+  <text x="776" y="315" class="name">Parse native events</text>
+  <text x="776" y="347" class="file">adapter.feed()</text>
+  <path class="flow" d="M753 314H697"/>
+  <path class="flow" d="M388 314H332"/>
+  <text x="30" y="405" style="font-size:17px;fill:#425e72">Progress can stream during execution. The final success event follows the session write.</text>
+</svg>

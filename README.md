@@ -57,6 +57,7 @@ h-agent saves successful exchanges locally and sends recent history to the next 
 
 ## Documentation
 
+- [How h-agent runs a turn](docs/architecture.md) · [Source files and tests](docs/architecture.md#12-find-the-code-and-tests)
 - [Choose an account or profile](docs/profiles.md) · [Inspect context usage](docs/cli.md#check-interactive-context) · [Connect MCP tools](docs/tools.md)
 - [Fork a conversation](docs/cli.md#fork-a-saved-conversation) · [Export native chat history](docs/cli.md#export-interactive-dialogue) · [Send files](docs/serve.md#send-and-receive-files)
 - [Bash completion](docs/cli.md#bash-completion) · [Test and contribute](docs/install.md#develop) · [Hands-on tour](https://github.com/h-network/h-agent/wiki/Feature-tour)
