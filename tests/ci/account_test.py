@@ -2,15 +2,19 @@
 """Exercise named account storage without launching a vendor CLI."""
 
 from concurrent.futures import ThreadPoolExecutor
+import os
 from pathlib import Path
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 HELPER = Path(__file__).resolve().parents[2] / "h-app/h_agent_account.py"
+sys.path.insert(0, str(HELPER.parent))
+import h_agent_account as account
 
 
 class AccountTests(unittest.TestCase):
@@ -45,6 +49,25 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(self.call("prepare"), str(path))
         self.assertEqual(self.call("resolve"), str(path))
         self.assertEqual((path / "settings").read_text(), "keep")
+
+    @unittest.skipUnless(hasattr(os, "O_PATH"), "Linux traversal-only descriptors")
+    def test_sandbox_ancestor_requires_traversal_only(self):
+        real_open = os.open
+
+        def guarded_open(path, flags, **kwargs):
+            if path == "/" and not flags & os.O_PATH:
+                raise PermissionError("directory reads on / denied")
+            return real_open(path, flags, **kwargs)
+
+        config = self.home / ".config"
+        with patch.object(os, "open", guarded_open):
+            with account.account_dir("codex", "work", "prepare", config=config) as (_, fd):
+                self.assertEqual(os.listdir(fd), [])
+            link = self.home / "link"
+            link.symlink_to(self.home)
+            with self.assertRaisesRegex(PermissionError, "symlink"):
+                with account.account_dir("codex", "work", "resolve", config=link / ".config"):
+                    self.fail("followed a symlink outside the config tree")
 
     def test_default_is_private_and_unseeded(self):
         for cli in ("claude", "codex", "grok"):

@@ -1,0 +1,7 @@
+**
+!h-app/
+!h-app/h-agent*
+!h-app/h_agent_*.py
+!h-app/seedProfile
+!h-app/setupConfigDir
+h-app/__pycache__/

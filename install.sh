@@ -467,6 +467,38 @@ download_verified() {
     fi
 }
 
+case ${H_AGENT_INSTALL_MODE:-full} in
+    full) ;;
+    client)
+        # Separate Python environment. No CLI downloads, account seeding or local UI.
+        clientdir=${destdir}${prefix%/}/lib/h-agent/client
+        client_modules=(h_agent_remote.py h_agent_openshell.py h_agent_context.py h_agent_messages.py h_agent_account.py)
+        for module in "${client_modules[@]}"; do
+            download_verified "$base_download_url/$module" "$tmpdir/$module" \
+                '# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0'
+        done
+        python3 -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else "h-agent client requires Python 3.11+")'
+        install -d "$clientdir" "$bindir"
+        python3 -I -m venv "$clientdir/venv"
+        "$clientdir/venv/bin/python" -I -m pip --disable-pip-version-check install --only-binary=:all: 'openshell==0.1.12'
+        cat > "$download" <<'CLIENT'
+#!/usr/bin/env bash
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+clientdir=${BASH_SOURCE[0]%/*}/../lib/h-agent/client
+exec "$clientdir/venv/bin/python" -I -B "$clientdir/h_agent_remote.py" "$@"
+CLIENT
+        for module in "${client_modules[@]}"; do
+            install -m 0644 "$tmpdir/$module" "$clientdir/$module"
+        done
+        install -m 0755 "$download" "$bindir/h-agent"
+        echo "installed h-agent OpenShell client to $bindir/h-agent"
+        if [[ -z "$destdir" && ":${PATH:-}:" != *":${prefix%/}/bin:"* ]]; then
+            print_path_instruction
+        fi
+        exit 0 ;;
+    *) echo 'error: H_AGENT_INSTALL_MODE must be full or client' >&2; exit 2 ;;
+esac
+
 download_verified "$url" "$download"
 download_verified "$seedprofile_url" "$tmpdir/seedProfile"
 download_verified "$setupconfigdir_url" "$tmpdir/setupConfigDir"

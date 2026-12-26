@@ -75,7 +75,7 @@ def _render(pairs, prompt, turns, budget, age):
     current = "\nCurrent user message\n"
     remaining = budget - len(header + current) if budget is not None else None
     cutoff = time.time() - age if age else None
-    blocks = []
+    blocks, selected = [], []
     for user, assistant, completed in reversed(pairs):
         if len(blocks) == turns or age == 0:
             break
@@ -87,8 +87,9 @@ def _render(pairs, prompt, turns, budget, age):
             if remaining < 0:
                 break
         blocks.append(block)
+        selected.append((user, assistant))
     prefix = header + "".join(reversed(blocks)) + current if blocks else ""
-    return prefix + prompt, len(blocks), len(prefix.encode("utf-8"))
+    return prefix + prompt, selected[::-1], len(prefix.encode("utf-8"))
 
 
 def _validate_name(name):
@@ -370,9 +371,10 @@ def _limit(value, units, label):
 
 class Context:
     def __init__(self, original, pairs, limits, directory=None, path=None, ids=None):
-        self.prompt, self.history_turns_included, self.history_bytes_included = _render(
+        self.prompt, self._selected, self.history_bytes_included = _render(
             pairs, original, *limits)
         self.rendered_prompt_bytes = self.history_bytes_included + len(original.encode("utf-8"))
+        self.history_turns_included = len(self._selected)
         total = len(pairs) if ids is None else len(ids)
         self.history_truncated = self.history_turns_included < total
         self._original = original
@@ -380,6 +382,14 @@ class Context:
         self._path = path
         self._ids = ids
         self._committed = False
+
+    def external_input(self):
+        """Pass only the selected pairs to another h-agent. The caller retains the lock."""
+        history = []
+        for user, assistant in self._selected:
+            history.extend([{"role": "user", "content": user},
+                            {"role": "assistant", "content": assistant}])
+        return {"prompt": self._original, "history": history}
 
     def commit(self, final_text, run_id):
         if self._directory is None or self._committed or run_id in self._ids:

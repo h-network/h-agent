@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "h-app"))
 from h_agent_openshell import Gateway, GatewayError
@@ -145,6 +146,12 @@ class TransportTest(unittest.TestCase):
         self.assertEqual(dict(run.environment), env)
         self.assertEqual(run.execution_timeout.seconds, 42)
 
+    def test_oversize_exec_rejected_before_submission(self):
+        with self.connect() as gateway:
+            with self.assertRaisesRegex(GatewayError, "exceeds 1 MiB"):
+                list(gateway.stream("box", ["app"], bytes(1024 * 1024), {}))
+            self.assertFalse(self.service.calls)
+
     def test_workspace_lookup_errors_do_not_create(self):
         with self.connect() as gateway:
             self.service.error = grpc.StatusCode.PERMISSION_DENIED
@@ -170,14 +177,23 @@ class TransportTest(unittest.TestCase):
             with self.assertRaisesRegex(GatewayError, "COMPLETED"):
                 gateway.create("box", "image")
             self.service.outcome = pb.DELETION_OUTCOME_ACCEPTED
-            with self.assertRaisesRegex(GatewayError, "pending"):
-                gateway.delete("box")
+            with patch("h_agent_openshell.time.monotonic", side_effect=[0, 31]):
+                with self.assertRaisesRegex(GatewayError, "pending"):
+                    gateway.delete("box")
             self.service.outcome = pb.DELETION_OUTCOME_UNSPECIFIED
             with self.assertRaisesRegex(GatewayError, "unknown"):
                 gateway.delete("box")
 
+    def test_async_delete_polls_without_resending(self):
+        with self.connect() as gateway:
+            self.service.outcome = pb.DELETION_OUTCOME_ACCEPTED
+            self.service.error = grpc.StatusCode.NOT_FOUND
+            gateway.delete("box")
+        self.assertEqual([type(r) for r, _, _ in self.service.calls],
+                         [pb.DeleteSandboxRequest, pb.GetSandboxRequest])
+
     def test_network_policy(self):
-        endpoint = dict(host="local-llm", port=8000, protocol="rest",
+        endpoint = dict(host="local-llm", port=8000, protocol="rest", access="NETWORK_ACCESS_PRESET_READ_WRITE",
                         tls="NETWORK_TLS_MODE_SKIP", allowed_ips=["172.16.0.11"])
         rule = dict(endpoints=[endpoint], binaries=["/usr/bin/app"])
         policy = dict(network_allow={"llm": rule}, filesystem_read_only=["/usr"],
@@ -199,7 +215,7 @@ class TransportTest(unittest.TestCase):
         invalid = [{}, {"run_as_user": "sandbox"}, {"network_allow": []},
                    dict(network_allow={"llm": rule}, include_workdir="true"),
                    dict(network_allow={"llm": rule}, unsupported=True)]
-        for change in (dict(port=True), dict(port=65536), dict(tls="invalid"),
+        for change in (dict(port=True), dict(port=65536), dict(tls="invalid"), dict(protocol="rest"),
                        dict(allowed_ips="bad"), dict(unknown=1), dict(host="x" * 65537)):
             invalid.append(dict(network_allow={"llm": dict(rule, endpoints=[dict(endpoint, **change)])}))
         for binaries in ([], "app", ["relative"]):

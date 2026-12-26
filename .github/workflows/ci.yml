@@ -23,3 +23,17 @@ jobs:
 
       - name: Run fast regression tests
         run: make test
+
+  openshell:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install only the OpenShell client and test its gRPC contract
+        run: |
+          export PREFIX="$RUNNER_TEMP/client"
+          H_AGENT_INSTALL_MODE=client H_AGENT_INSTALL_URL="file://$PWD/h-app/h-agent" bash install.sh
+          export H_AGENT_TEST_CLIENT="$PREFIX/bin/h-agent"
+          python="$PREFIX/lib/h-agent/client/venv/bin/python"
+          "$python" -I -B tests/ci/openshell_transport_test.py
+          "$python" -I -B tests/ci/openshell_client_test.py

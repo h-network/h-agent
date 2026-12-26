@@ -118,6 +118,10 @@ class Runner:
             os.killpg(self.child.pid, sig)
         except ProcessLookupError:
             pass
+        except PermissionError:
+            # OpenShell can permit signalling our child while denying group
+            # signals. Popen checks for exit before signalling the owned PID.
+            self.child.send_signal(sig)
 
     def running(self):
         """False once a cancelled CLI has exited.

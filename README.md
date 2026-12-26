@@ -19,6 +19,8 @@ installer=$(curl -fsSL https://raw.githubusercontent.com/h-network/h-agent/devel
 
 This installs `develop` and the four CLIs. Telegram and the web UI require Python 3.10+. [Use existing CLIs, add the web UI or fix your PATH](docs/install.md) · [Install main](https://github.com/h-network/h-agent/blob/main/README.md#install)
 
+For remote execution, [install the OpenShell gRPC client](docs/openshell.md). Sessions stay on your machine and vendor CLIs run in the sandbox.
+
 ## Use
 
 In a trusted Git checkout, sign in once and start a named session. You can also [use a local model](docs/local-inference.md).

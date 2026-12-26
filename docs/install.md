@@ -43,6 +43,10 @@ Use `H_AGENT_INSTALL_UI=1` to require Telegram only or `H_AGENT_INSTALL_UI=0`
 to skip both UI packages. [Native device pairing](pairing.md) uses the
 HTTPS API. Install `qrencode` on the server for the optional QR display.
 
+### Remote execution
+
+Use [the OpenShell client installer](openshell.md#install-the-client) to run headless turns on a remote gateway. It skips vendor downloads, UI packages and local account setup. Python 3.11+ with venv and pip is required for this mode.
+
 ### Pin a snapshot
 
 To pin the installer and its h-agent files to one commit, use the

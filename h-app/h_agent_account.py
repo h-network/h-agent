@@ -56,8 +56,11 @@ def private_config_dir(action, *parts, config=None):
     if action == "path":
         yield target, None
         return
-    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
-    fd = os.open(target.anchor, flags)
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW
+    # A sandbox may allow traversal of / and /home without directory reads.
+    # Keep a readable descriptor for the config tree (listdir, flock).
+    traverse = flags | getattr(os, "O_PATH", os.O_RDONLY)
+    fd = os.open(target.anchor, traverse)
     try:
         # Open each component relative to its checked parent, even after mkdir.
         current = Path(target.anchor)
@@ -66,8 +69,9 @@ def private_config_dir(action, *parts, config=None):
             if action == "prepare":
                 with suppress(FileExistsError):
                     os.mkdir(part, 0o700, dir_fd=fd)
+            mode = traverse if current in config.parents else flags | os.O_RDONLY
             try:
-                child = os.open(part, flags, dir_fd=fd)
+                child = os.open(part, mode, dir_fd=fd)
             except FileNotFoundError:
                 raise
             except OSError:

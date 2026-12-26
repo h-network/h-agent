@@ -111,12 +111,15 @@ def _paths(values):
 
 
 def _endpoint(data):
-    if (not isinstance(data, dict) or data.keys() - {"host", "port", "protocol", "tls", "allowed_ips"}
+    if (not isinstance(data, dict) or data.keys() - {"host", "port", "protocol", "access", "tls", "allowed_ips"}
             or type(data.get("port")) is not int or not 1 <= data["port"] <= 65535):
         raise GatewayError("invalid OpenShell network endpoint or port")
     _text(data.get("host"))
-    if "protocol" in data:
-        _text(data["protocol"])
+    if "protocol" in data or "access" in data:
+        _text(data.get("protocol"))
+        if data.get("access") not in ("NETWORK_ACCESS_PRESET_READ_ONLY", "NETWORK_ACCESS_PRESET_READ_WRITE",
+                                      "NETWORK_ACCESS_PRESET_FULL"):
+            raise GatewayError("an application protocol requires an explicit network access preset")
     if "tls" in data and data["tls"] not in policy_pb.NetworkTlsMode.keys():
         raise GatewayError("invalid OpenShell network TLS mode")
     if "allowed_ips" in data:
@@ -238,6 +241,17 @@ class Gateway:
             request = pb.DeleteSandboxRequest(workspace_scope=self._scope, name=_text(name))
             result = self._stub.DeleteSandbox(request, metadata=self._metadata, timeout=30)
             if result.outcome == pb.DELETION_OUTCOME_ACCEPTED:
+                # The Docker driver can acknowledge deletion before the final
+                # container is gone. Observe the result without sending it twice.
+                deadline = time.monotonic() + 30
+                while (remaining := deadline - time.monotonic()) > 0:
+                    try:
+                        self._get(name, min(5, remaining))
+                    except grpc.RpcError as exc:
+                        if exc.code() == grpc.StatusCode.NOT_FOUND:
+                            return
+                        raise
+                    time.sleep(min(0.5, remaining))
                 raise GatewayError("OpenShell sandbox deletion is pending")
             if result.outcome not in (pb.DELETION_OUTCOME_COMPLETED, pb.DELETION_OUTCOME_ALREADY_ABSENT):
                 raise GatewayError("OpenShell sandbox deletion outcome is unknown")
@@ -252,6 +266,8 @@ class Gateway:
             request = pb.ExecSandboxRequest(workspace_scope=self._scope, sandbox=_text(name),
                                             command=argv, environment=env, stdin=stdin)
             request.execution_timeout.seconds = timeout_seconds
+            if request.ByteSize() > 1024 * 1024:
+                raise GatewayError("OpenShell exec exceeds 1 MiB. Reduce the prompt or history budget.")
             # The SDK's exec_stream buffers output and may reissue the RPC.
             call = self._stub.ExecSandbox(request, metadata=self._metadata, timeout=timeout_seconds + 10)
             code = None

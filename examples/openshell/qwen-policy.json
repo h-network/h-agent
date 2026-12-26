@@ -1,0 +1,22 @@
+{
+  "include_workdir": true,
+  "filesystem_read_only": [
+    "/bin", "/usr", "/lib", "/proc", "/dev/urandom", "/etc", "/var/log",
+    "/home/ubuntu/.local/bin",
+    "/home/ubuntu/.local/share/claude/versions",
+    "/home/ubuntu/.codex/packages"
+  ],
+  "filesystem_read_write": ["/tmp", "/dev/null"],
+  "network_allow": {
+    "inference": {
+      "binaries": [
+        "/home/ubuntu/.codex/packages/standalone/releases/0.166.0-x86_64-unknown-linux-musl/bin/codex",
+        "/home/ubuntu/.local/share/claude/versions/2.1.311"
+      ],
+      "endpoints": [
+        {"host":"192.0.2.10","port":8000,"allowed_ips":["192.0.2.10/32"],
+         "tls":"NETWORK_TLS_MODE_SKIP"}
+      ]
+    }
+  }
+}
