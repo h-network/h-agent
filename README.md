@@ -1,3 +1,13 @@
+<div align="center">
+<img src="assets/banner.png" alt="h-agent" width="640">
+
+[![CI](https://github.com/h-network/h-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/h-network/h-agent/actions/workflows/ci.yml)
+[![License: PolyForm Noncommercial 1.0.0](assets/badges/license.svg)](LICENSE)
+![Agents: Claude, Codex, agy and Grok](assets/badges/agents.svg)
+![Runtime: Bash 4+](assets/badges/bash.svg)
+
+</div>
+
 # h-agent
 
 Run **Claude Code**, **Codex**, **Grok Build** and **agy** from one command line. Keep the conversation when you switch CLIs, open Telegram or move to the browser.
