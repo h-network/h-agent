@@ -14,6 +14,7 @@ CLI    claude (default) | codex | grok | agy
 Work with an agent
   CLI [ARGS...]             Open a terminal or pass arguments to the CLI
   run [CLI] [OPTIONS] TEXT  Ask once, or use - to read stdin
+  dataset                   Review generated examples in a private lab
   session                   List, fork, inspect, export or forget a conversation
   fork [CLI] [ID]           Fork a native Claude, Codex or Grok session
   --log [FILTER]            Show captured commands
@@ -886,6 +887,13 @@ if [ "${1:-}" = serve ] || [ "${1:-}" = pair ]; then
     serve_dir=${BASH_SOURCE[0]%/*}
     [ "$serve_dir" != "${BASH_SOURCE[0]}" ] || serve_dir=.
     exec python3 -I -B "$serve_dir/h_agent_serve_cli.py" "$serve_action" "$@"
+fi
+
+if [ "${1:-}" = dataset ]; then
+    shift
+    dataset_dir=${BASH_SOURCE[0]%/*}
+    [ "$dataset_dir" != "${BASH_SOURCE[0]}" ] || dataset_dir=.
+    exec python3 -I -B "$dataset_dir/h_agent_dataset_cli.py" "$@"
 fi
 
 if [ "${1:-}" = session ]; then

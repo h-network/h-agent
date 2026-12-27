@@ -15,6 +15,7 @@ command. These examples use Codex. Replace `codex` with `claude`, `grok` or
 | Get JSON for a script | `h-agent run codex --json "Summarize this project"` |
 | Stream a turn and save it | `h-agent run codex --session ospf --stream "Remember R1."` |
 | [Fork through the first turn](#fork-a-saved-conversation) | `h-agent session fork ospf draft --turn 1` |
+| [Review generated training examples](dataset.md) | `h-agent dataset init` |
 | Continue that conversation in a [browser](serve.md#local-web-ui) | `AGENT_CLI=codex h-agent serve --client web ospf` |
 
 With `serve`, the positional name is the session. The inline assignment

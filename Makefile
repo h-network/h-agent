@@ -3,7 +3,7 @@ bindir ?= $(PREFIX)/bin
 completiondir ?= $(PREFIX)/share/bash-completion/completions
 python_modules := h_agent_run.py h_agent_adapters.py h_agent_context.py h_agent_session_info.py h_agent_dialogue.py h_agent_account.py \
 	h_agent_client.py h_agent_setup.py h_agent_voice.py h_agent_messages.py h_agent_telegram.py h_agent_profile.py \
-	h_agent_attachments.py h_agent_serve.py h_agent_serve_cli.py h_agent_serve_options.py h_agent_manage.py h_agent_pair.py
+	h_agent_attachments.py h_agent_serve.py h_agent_serve_cli.py h_agent_serve_options.py h_agent_manage.py h_agent_pair.py h_agent_dataset.py h_agent_dataset_cli.py
 DESTDIR ?=
 
 .PHONY: all install uninstall test test-offline
@@ -43,6 +43,7 @@ test:
 	./tests/ci/profile-test
 	./tests/ci/run-output-test
 	python3 -I -B tests/ci/context_test.py
+	python3 -I -B tests/ci/dataset_test.py
 	python3 -I -B tests/ci/session_info_test.py
 	python3 -I -B tests/ci/messages_test.py
 	python3 -I -B tests/ci/account_test.py

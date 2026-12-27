@@ -171,6 +171,18 @@ def list_sessions(*, home=None, scope=None):
     return sorted(names)
 
 
+def _clear_enrollment(directory, path):
+    """Invalidate an opt-in dataset approval before changing a session's lifetime."""
+    marker = "." + path[:-len(".jsonl")] + ".enrollment"
+    try:
+        info = os.stat(marker, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    _check_file(info)
+    os.unlink(marker, dir_fd=directory)
+    os.fsync(directory)
+
+
 def forget_session(name, *, home=None, scope=None):
     with _locked(name, blocking=False, home=home, scope=scope) as fd:
         path = name + ".jsonl"
@@ -180,13 +192,16 @@ def forget_session(name, *, home=None, scope=None):
             _check_file(os.stat(pending, dir_fd=fd, follow_symlinks=False))
             os.unlink(pending, dir_fd=fd)
         _check_file(os.stat(path, dir_fd=fd, follow_symlinks=False))
+        _clear_enrollment(fd, path)
         os.unlink(path, dir_fd=fd)
         os.fsync(fd)
 
 
-def _rows(directory, path, ids):
+def _rows(directory, path, ids, *, max_bytes=None):
     try:
         with _file(directory, path) as fd, os.fdopen(fd, "rb", closefd=False) as src:
+            if max_bytes is not None and os.fstat(fd).st_size > max_bytes:
+                raise OSError("session too large")
             for line in src:
                 if not line.endswith(b"\n"):
                     raise ValueError("incomplete session record")
@@ -310,6 +325,8 @@ def _transfer(source, target, *, copy, turn, run_id, home=None, source_scope=Non
             if copy:
                 _copy_transcript(src, old, dst, new, turn, run_id)
             else:
+                _clear_enrollment(dst, new)
+                _clear_enrollment(src, old)
                 os.rename(old, new, src_dir_fd=src, dst_dir_fd=dst)
                 os.fsync(src)
             os.fsync(dst)
@@ -330,10 +347,15 @@ def _copy_transcript(src, old, dst, new, turn, run_id):
                         raise TurnNotFound
                 out.flush()
                 os.fsync(target)
+            _clear_enrollment(dst, new)
             os.replace(scratch, new, src_dir_fd=dst, dst_dir_fd=dst)
         finally:
             with suppress(FileNotFoundError):
                 os.unlink(scratch, dir_fd=dst)
+
+
+def _row_bytes(row):
+    return (json.dumps(row, ensure_ascii=False) + "\n").encode()
 
 
 def _append(directory, path, row):
@@ -348,8 +370,8 @@ def _append(directory, path, row):
                     with _file(directory, path) as old, os.fdopen(old, "rb", closefd=False) as src:
                         shutil.copyfileobj(src, out)
                 except FileNotFoundError:
-                    pass
-                out.write((json.dumps(row, ensure_ascii=False) + "\n").encode())
+                    _clear_enrollment(directory, path)
+                out.write(_row_bytes(row))
                 out.flush()
                 os.fsync(target)
         os.replace(scratch, path, src_dir_fd=directory, dst_dir_fd=directory)

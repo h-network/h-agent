@@ -96,7 +96,7 @@ _h_agent_complete() {
     local cmd=${1-} sub=${2-} prev=${!#}
     used=" $* "
     case $cmd in
-        '') _h_agent_offer "${providers[@]}" run fork serve setup pair account session \
+        '') _h_agent_offer "${providers[@]}" run fork serve setup pair account session dataset \
                 profile probeProvider mcp --profile --log --help ;;
         --log|log)
             if (( $# == 1 )); then
@@ -125,6 +125,8 @@ _h_agent_complete() {
                 2:check) _h_agent_names "$config/profiles" .json; _h_agent_offer --json ;;
                 2:list|3:check) _h_agent_offer --json ;;
             esac ;;
+        dataset)
+            if (( $# == 1 )); then _h_agent_offer init enroll review build verify withdraw audit --help; fi ;;
         session)
             case $sub in
                 '') _h_agent_offer list forget fork info export --help ;;
