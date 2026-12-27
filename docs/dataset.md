@@ -58,6 +58,8 @@ only. The original model, provider, usage and exact model input remain unknown.
 Withdrawal invalidates both versions immediately. The failed verification is
 expected. Audit moves matching withdrawn exports into hidden quarantine
 directories inside the lab and reports files that require manual cleanup.
+If a session is locked, audit reports `busy` for that version and continues
+checking the others. Run audit again after the lock is released.
 For a cross-fork withdrawal use `dataset withdraw --lab "$lab" --origin ID`
 with an origin from the manifest. That origin stays ineligible in this lab.
 Withdrawing one review leaves other independent reviews intact.
@@ -84,7 +86,9 @@ For example, in the same shell after checking the printed lab path, run
   the registry lock. Withdrawal takes just the registry lock. It either prevents
   issuance or invalidates a version issued first. Withdrawal flags are reserved
   up front. A full registry cannot consume their space.
-- Each builder registers the private stage before writing content, then
+- If stage setup or registration fails, the builder checks the directory and
+  file identities before removing its empty stage. Each builder registers
+  the private stage before writing content, then
   records a pending version before atomic rename. Only a verified, issued
   version is usable. After interruption run `dataset audit --lab "$lab"`
   and rebuild with a fresh name. Audit skips live stages, removes abandoned

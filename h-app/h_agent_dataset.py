@@ -343,12 +343,24 @@ class Lab:
             require(out not in state["versions"] and not os.path.lexists(self.exports / out),
                     "destination already used")
             stage = Path(tempfile.mkdtemp(dir=self.exports, prefix=".stage-"))
+            ids = {"directory": _directory(stage)}
             with ExitStack() as stack:
-                files = {name: stack.enter_context(_private(stage / name, create=True)) for name in artifacts}
-                _sync(stage)
-                _sync(self.exports)
-                state["stages"][stage.name] = dict(out=out, review=review_id, ids=_stage_ids(stage))
-                self._commit(state)
+                files = {}
+                try:
+                    for name in artifacts:
+                        handle = stack.enter_context(_private(stage / name, create=True))
+                        files[name] = handle
+                        ids[name] = _identity(os.fstat(handle.fileno()))
+                    _sync(stage)
+                    _sync(self.exports)
+                    require(_stage_ids(stage) == ids, "replaced stage")
+                    state["stages"][stage.name] = dict(out=out, review=review_id, ids=ids)
+                    self._commit(state)
+                except BaseException:
+                    # Audit cannot discover an unregistered stage. Check ownership
+                    # while the original file descriptors still pin their inodes.
+                    _remove_stage(stage, ids)
+                    raise
                 for name, handle in files.items():
                     handle.write(artifacts[name])
         try:
@@ -362,15 +374,7 @@ class Lab:
     def _recover_stage(self, state, leaf):
         entry = state["stages"][leaf]
         require(re.fullmatch(r"\.stage-[a-z0-9_]{8}", leaf))
-        path = self.exports / leaf
-        if os.path.lexists(path):
-            # A second audit can finish an interrupted cleanup.
-            ids = _stage_ids(path, partial=True)
-            require(ids.items() <= entry["ids"].items(), "replaced stage, manual cleanup required")
-            for filename in ids.keys() - {"directory"}:
-                (path / filename).unlink()
-            path.rmdir()
-            _sync(self.exports)
+        _remove_stage(self.exports / leaf, entry["ids"])
         del state["stages"][leaf]
         self._commit(state)
 
@@ -441,7 +445,7 @@ class Lab:
             try:
                 self.verify(out)
             except BlockingIOError:
-                raise Denied("session busy, retry audit") from None
+                report[out] = "busy"
             except (Denied, OSError):
                 with self.registry() as state:
                     version = state["versions"][out]
@@ -508,6 +512,17 @@ def _stage_ids(path, *, partial=False):
         with _private(path / name) as handle:
             ids[name] = _identity(os.fstat(handle.fileno()))
     return ids
+
+
+def _remove_stage(path, expected):
+    if os.path.lexists(path):
+        # A partial set is possible during both initialization and interrupted cleanup.
+        ids = _stage_ids(path, partial=True)
+        require(ids.items() <= expected.items(), "replaced stage, manual cleanup required")
+        for filename in ids.keys() - {"directory"}:
+            (path / filename).unlink()
+        path.rmdir()
+        _sync(path.parent)
 
 
 def _fingerprint(path, expected=None):

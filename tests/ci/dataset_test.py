@@ -275,6 +275,44 @@ class DatasetTests(unittest.TestCase):
         self.assertEqual(self.lab.verify("three"), 3)
         self.assertEqual(self.lab.audit(), dict(one="withdrawn", two="withdrawn", three="issued"))
 
+    def test_full_registry_does_not_leave_empty_stages(self):
+        rid = self.approve()
+        registry = self.lab.state / "registry"
+        original = registry.read_bytes()
+        with patch.object(data, "LIMIT", len(original)):
+            for _ in range(2):
+                with self.assertRaisesRegex(data.Denied, "lab registry full"):
+                    self.lab.build(rid, "one")
+                self.assertEqual(registry.read_bytes(), original)
+                self.assertFalse(list(self.lab.exports.iterdir()))
+
+    def test_partial_stage_creation_checks_ownership_on_failure(self):
+        rid = self.approve()
+        private = data._private
+
+        def fail_second(path, *, create=False):
+            if create and path.name == "manifest.json":
+                if replace:
+                    sentinel = path.with_name("messages.jsonl")
+                    sentinel.unlink()
+                    sentinel.touch(mode=0o600)
+                    sentinel.write_text("unrelated")
+                raise OSError("second file failed")
+            return private(path, create=create)
+
+        with patch.object(data, "_private", fail_second):
+            replace = False
+            with self.assertRaisesRegex(OSError, "second file failed"):
+                self.lab.build(rid, "one")
+            self.assertFalse(list(self.lab.exports.iterdir()))
+            replace = True
+            with self.assertRaisesRegex(data.Denied, "replaced stage"):
+                self.lab.build(rid, "one")
+        stage, = self.lab.exports.iterdir()
+        self.assertEqual((stage / "messages.jsonl").read_text(), "unrelated")
+        with self.lab.registry() as state:
+            self.assertFalse(state["stages"])
+
     def test_no_overwrite_or_unsupported_publication(self):
         rid = self.approve()
         with patch.object(sys, "platform", "unsupported"), self.assertRaises(data.Denied):
@@ -490,6 +528,22 @@ class InstalledTests(unittest.TestCase):
         self.assertNotIn("lab@example.invalid", result.stderr + result.stdout)
         self.assertNotIn("Traceback", result.stderr)
         return result.stdout.strip()
+
+    @unittest.skipUnless(sys.platform == "linux", "publication requires Linux")
+    def test_busy_version_does_not_block_unrelated_withdrawal(self):
+        lab = generated_lab(self)
+        sessions._transfer("demo", "copy", copy=True, home=lab.home, turn=None, run_id=None)
+        for name, out in (("demo", "a-valid"), ("copy", "b-withdrawn")):
+            lab.enroll(name)
+            rid = lab.review(name, "train", lambda pair: True)
+            lab.build(rid, out)
+        lab.withdraw(review_id=rid)
+        with lab.session("demo"):
+            report = json.loads(self.cli("audit", "--lab", lab.home))
+            self.assertEqual(report, {"a-valid": "busy", "b-withdrawn": "withdrawn"})
+            self.assertFalse((lab.exports / "b-withdrawn").exists())
+        self.assertEqual(lab.verify("a-valid"), 4)
+        self.assertEqual(lab.audit(), {"a-valid": "issued", "b-withdrawn": "withdrawn"})
 
     def test_missing_lab_and_ambient_home(self):
         self.cli("--help")
