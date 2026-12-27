@@ -62,7 +62,10 @@ def main():
     elif args.action == "withdraw":
         print(json.dumps(dict(withdrawn=lab.withdraw(review_id=args.review, origin=args.origin))))
     elif args.action == "audit":
-        print(json.dumps(lab.audit(), sort_keys=True))
+        report = lab.audit()
+        print(json.dumps(report, sort_keys=True))
+        if "retry" in report.values():
+            sys.exit(1)
 
 
 if __name__ == "__main__":

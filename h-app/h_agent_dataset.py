@@ -4,6 +4,7 @@
 from collections import Counter
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
+import errno
 import fcntl
 import hashlib
 import json
@@ -344,23 +345,21 @@ class Lab:
                     "destination already used")
             stage = Path(tempfile.mkdtemp(dir=self.exports, prefix=".stage-"))
             ids = {"directory": _directory(stage)}
-            with ExitStack() as stack:
+            # Release file descriptors before checking ownership on failure.
+            # Opening the second file can itself exhaust the descriptor limit.
+            with ExitStack() as cleanup, ExitStack() as stack:
+                cleanup.callback(_remove_stage, stage, ids)
                 files = {}
-                try:
-                    for name in artifacts:
-                        handle = stack.enter_context(_private(stage / name, create=True))
-                        files[name] = handle
-                        ids[name] = _identity(os.fstat(handle.fileno()))
-                    _sync(stage)
-                    _sync(self.exports)
-                    require(_stage_ids(stage) == ids, "replaced stage")
-                    state["stages"][stage.name] = dict(out=out, review=review_id, ids=ids)
-                    self._commit(state)
-                except BaseException:
-                    # Audit cannot discover an unregistered stage. Check ownership
-                    # while the original file descriptors still pin their inodes.
-                    _remove_stage(stage, ids)
-                    raise
+                for name in artifacts:
+                    handle = stack.enter_context(_private(stage / name, create=True))
+                    files[name] = handle
+                    ids[name] = _identity(os.fstat(handle.fileno()))
+                _sync(stage)
+                _sync(self.exports)
+                require(_stage_ids(stage) == ids, "replaced stage")
+                state["stages"][stage.name] = dict(out=out, review=review_id, ids=ids)
+                self._commit(state)
+                cleanup.pop_all()  # Audit now owns recovery if writing fails.
                 for name, handle in files.items():
                     handle.write(artifacts[name])
         try:
@@ -446,7 +445,14 @@ class Lab:
                 self.verify(out)
             except BlockingIOError:
                 report[out] = "busy"
-            except (Denied, OSError):
+            except (Denied, OSError) as exc:
+                # Missing or unsafe paths and rejected data invalidate an issuance.
+                # Other OS errors provide no evidence about the approved content.
+                if (isinstance(exc, OSError) and exc.errno != errno.ELOOP
+                        and not isinstance(exc, (sessions.InvalidSessionData, FileNotFoundError,
+                                                 PermissionError, NotADirectoryError, IsADirectoryError))):
+                    report[out] = "retry"
+                    continue
                 with self.registry() as state:
                     version = state["versions"][out]
                     version["withdrawn"] = True

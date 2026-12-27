@@ -60,6 +60,10 @@ expected. Audit moves matching withdrawn exports into hidden quarantine
 directories inside the lab and reports files that require manual cleanup.
 If a session is locked, audit reports `busy` for that version and continues
 checking the others. Run audit again after the lock is released.
+If a resource or device error prevents verification, audit reports `retry`
+for that version, preserves its approval and exits with status 1. Resolve the
+error and rerun audit. Missing files, unsafe permissions and confirmed
+corruption still invalidate the affected version.
 For a cross-fork withdrawal use `dataset withdraw --lab "$lab" --origin ID`
 with an origin from the manifest. That origin stays ineligible in this lab.
 Withdrawing one review leaves other independent reviews intact.

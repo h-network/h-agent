@@ -197,11 +197,15 @@ def forget_session(name, *, home=None, scope=None):
         os.fsync(fd)
 
 
+class InvalidSessionData(OSError):
+    """The stored transcript failed validation, distinct from a failed read."""
+
+
 def _rows(directory, path, ids, *, max_bytes=None):
     try:
         with _file(directory, path) as fd, os.fdopen(fd, "rb", closefd=False) as src:
             if max_bytes is not None and os.fstat(fd).st_size > max_bytes:
-                raise OSError("session too large")
+                raise InvalidSessionData("session too large")
             for line in src:
                 if not line.endswith(b"\n"):
                     raise ValueError("incomplete session record")
@@ -217,7 +221,7 @@ def _rows(directory, path, ids, *, max_bytes=None):
                 _text(row["response"])
                 yield row, _timestamp(row["completed_at"]), line
     except (ValueError, RecursionError):
-        raise OSError("invalid session data") from None
+        raise InvalidSessionData("invalid session data") from None
 
 
 def _read(directory, path, turns, age):

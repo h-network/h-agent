@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Synthetic labs only. Exercise the real session locks, Unix processes and installed CLI."""
 
+import errno
 import fcntl
 import json
 import multiprocessing
@@ -313,6 +314,29 @@ class DatasetTests(unittest.TestCase):
         with self.lab.registry() as state:
             self.assertFalse(state["stages"])
 
+    @unittest.skipUnless(sys.platform == "linux", "publication requires Linux")
+    def test_inconclusive_audit_preserves_valid_version(self):
+        self.lab.build(self.approve(), "one")
+        registry = self.lab.state / "registry"
+        original = registry.read_bytes()
+        for error in (errno.EMFILE, errno.EIO):
+            with patch.object(data, "_fingerprint", side_effect=OSError(error, "read failed")):
+                self.assertEqual(self.lab.audit(), {"one": "retry"})
+            self.assertEqual(registry.read_bytes(), original)
+            self.assertEqual(self.lab.verify("one"), 4)
+        self.path.chmod(0o644)
+        self.assertEqual(self.lab.audit(), {"one": "withdrawn"})
+        self.path.chmod(0o600)
+        with self.assertRaises(DENIED):
+            self.lab.verify("one")
+
+    @unittest.skipUnless(sys.platform == "linux", "publication requires Linux")
+    def test_audit_withdraws_on_confirmed_session_corruption(self):
+        self.lab.build(self.approve(), "one")
+        self.path.write_bytes(b"{}\n")
+        self.assertEqual(self.lab.audit(), {"one": "withdrawn"})
+        self.assertFalse(self.out.exists())
+
     def test_no_overwrite_or_unsupported_publication(self):
         rid = self.approve()
         with patch.object(sys, "platform", "unsupported"), self.assertRaises(data.Denied):
@@ -476,6 +500,52 @@ class ProcessTests(unittest.TestCase):
             with self.lab.registry() as state:
                 self.assertTrue(all(state["revoked"][key] for key in origins))
                 self.assertTrue(state["reviews"][self.rid]["withdrawn"])
+
+    def test_descriptor_exhaustion_during_stage_creation(self):
+        import resource
+
+        def build(replace):
+            private = data._private
+            limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+
+            def exhaust(path, *, create=False):
+                if create and path.name == "manifest.json":
+                    if replace == "directory":
+                        path.parent.rename(self.lab.exports / "moved")
+                        path.parent.mkdir(mode=0o700)
+                    if replace:
+                        sentinel = path.with_name("messages.jsonl")
+                        sentinel.unlink(missing_ok=True)
+                        sentinel.touch(mode=0o600)
+                        sentinel.write_text("unrelated")
+                    # Exhaust this child's descriptors regardless of the test runner's FDs.
+                    probe = os.open(os.devnull, os.O_RDONLY)
+                    os.close(probe)
+                    resource.setrlimit(resource.RLIMIT_NOFILE, (probe, limits[1]))
+                return private(path, create=create)
+
+            try:
+                with patch.object(data, "_private", exhaust):
+                    if replace:
+                        with self.assertRaisesRegex(data.Denied, "replaced stage"):
+                            self.lab.build(self.rid, "one")
+                    else:
+                        with self.assertRaises(OSError) as failure:
+                            self.lab.build(self.rid, "one")
+                        self.assertEqual(failure.exception.errno, errno.EMFILE)
+            finally:
+                resource.setrlimit(resource.RLIMIT_NOFILE, limits)
+
+        for replace in (None, "file", "directory"):
+            with self.subTest(replace=replace):
+                before = set(self.lab.exports.glob(".stage-*"))
+                self.finished(self.start(lambda: build(replace)))
+                added = set(self.lab.exports.glob(".stage-*")) - before
+                if replace:
+                    stage, = added
+                    self.assertEqual((stage / "messages.jsonl").read_text(), "unrelated")
+                else:
+                    self.assertFalse(added)
 
     def test_crash_before_and_after_rename(self):
         rename = data._rename_new
