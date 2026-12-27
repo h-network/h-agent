@@ -86,13 +86,16 @@ For example, in the same shell after checking the printed lab path, run
   the registry lock. Withdrawal takes just the registry lock. It either prevents
   issuance or invalidates a version issued first. Withdrawal flags are reserved
   up front. A full registry cannot consume their space.
-- If stage setup or registration fails, the builder checks the directory and
-  file identities before removing its empty stage. Each builder registers
-  the private stage before writing content, then
+- Each builder registers its private stage before writing content, then
   records a pending version before atomic rename. Only a verified, issued
   version is usable. After interruption run `dataset audit --lab "$lab"`
   and rebuild with a fresh name. Audit skips live stages, removes abandoned
   staged files after ownership checks and never promotes pending versions.
+- On a setup or registration error, the builder checks directory and file
+  identities before removing its empty stage. A `SIGKILL` before registration
+  can leave an untracked `.stage-*` directory containing only empty files.
+  Audit leaves untracked paths alone. Dispose of the entire lab as described
+  above to remove them.
 - This is a cooperating-writer experiment. File permissions do not protect
   against another process acting as the same OS user. Restoring a registry
   and session files together can roll back local withdrawal information.
