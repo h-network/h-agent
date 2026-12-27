@@ -64,6 +64,15 @@ If a resource or device error prevents verification, audit reports `retry`
 for that version, preserves its approval and exits with status 1. Resolve the
 error and rerun audit. Missing files, unsafe permissions and confirmed
 corruption still invalidate the affected version.
+
+Audit also reports recovery failures per stage or version and continues
+unrelated cleanup. A failed storage operation returns `retry`. Unexpected
+files or changed identities require manual cleanup. Either result gives
+exit status 1. Audit retains the recovery record and leaves foreign files
+alone. Resolve the cause and rerun audit, even if some staged files have
+already been removed. Only a confirmed missing path counts as absent.
+Withdrawal stays in effect throughout recovery.
+
 For a cross-fork withdrawal use `dataset withdraw --lab "$lab" --origin ID`
 with an origin from the manifest. That origin stays ineligible in this lab.
 Withdrawing one review leaves other independent reviews intact.

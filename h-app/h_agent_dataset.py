@@ -341,7 +341,7 @@ class Lab:
             require(not any(v["status"] == "pending" for v in state["versions"].values())
                     and not any(s["out"] == out or s["review"] == review_id for s in state["stages"].values()),
                     "audit interrupted issuance first")
-            require(out not in state["versions"] and not os.path.lexists(self.exports / out),
+            require(out not in state["versions"] and not _present(self.exports / out),
                     "destination already used")
             stage = Path(tempfile.mkdtemp(dir=self.exports, prefix=".stage-"))
             ids = {"directory": _directory(stage)}
@@ -365,7 +365,7 @@ class Lab:
         try:
             yield stage
         finally:
-            if os.path.lexists(stage):
+            if _present(stage):
                 with self.registry() as state:
                     if stage.name in state["stages"]:
                         self._recover_stage(state, stage.name)
@@ -383,7 +383,7 @@ class Lab:
             require(self._grant(directory, state, review_id) == review)
             require(not any(v["status"] == "pending" for v in state["versions"].values()),
                     "audit interrupted issuance first")
-            require(out not in state["versions"] and not os.path.lexists(self.exports / out),
+            require(out not in state["versions"] and not _present(self.exports / out),
                     "destination already used")
             require(state["stages"].pop(stage.name)["ids"] == _stage_ids(stage), "replaced stage")
             version = dict(status="pending", withdrawn=False, review=review_id, stage=stage.name,
@@ -440,40 +440,66 @@ class Lab:
                         report[out] = "interrupted stage reconciled"
             except BlockingIOError:
                 report[out] = "busy"
+            except (Denied, OSError) as exc:
+                report[out] = "retry" if _retryable(exc) else "manual cleanup required"
         for out in names:
             try:
-                self.verify(out)
+                report[out] = self._audit_version(out)
             except BlockingIOError:
                 report[out] = "busy"
             except (Denied, OSError) as exc:
-                # Missing or unsafe paths and rejected data invalidate an issuance.
-                # Other OS errors provide no evidence about the approved content.
-                if (isinstance(exc, OSError) and exc.errno != errno.ELOOP
-                        and not isinstance(exc, (sessions.InvalidSessionData, FileNotFoundError,
-                                                 PermissionError, NotADirectoryError, IsADirectoryError))):
-                    report[out] = "retry"
-                    continue
-                with self.registry() as state:
-                    version = state["versions"][out]
-                    version["withdrawn"] = True
-                    self._commit(state)
-                    report[out] = "withdrawn"
-                    require(re.fullmatch(r"\.stage-[a-z0-9_]{8}", version["stage"]))
-                    for leaf in (out, version["stage"]):
-                        path = self.exports / leaf
-                        if not os.path.lexists(path):
-                            continue
-                        try:
-                            require(_fingerprint(path) == version["files"])
-                            _quarantine(path)
-                        except (Denied, OSError):
-                            report[out] = "withdrawn, manual cleanup required"
-                    if version["status"] == "pending" and report[out] == "withdrawn":
-                        version["status"] = "void"
-                        self._commit(state)
-            else:
-                report[out] = "issued"
+                report[out] = "retry" if _retryable(exc) else "manual cleanup required"
         return report
+
+    def _audit_version(self, out):
+        try:
+            self.verify(out)
+            return "issued"
+        except (Denied, OSError) as exc:
+            if _retryable(exc):
+                raise
+
+        with self.registry() as state:
+            version = state["versions"][out]
+            if not version["withdrawn"]:
+                version["withdrawn"] = True
+                self._commit(state)
+            require(re.fullmatch(r"\.stage-[a-z0-9_]{8}", version["stage"]))
+            result = "withdrawn"
+            for leaf in (out, version["stage"]):
+                path = self.exports / leaf
+                try:
+                    if _present(path):
+                        require(_fingerprint(path) == version["files"])
+                        _quarantine(path)
+                except (Denied, OSError) as exc:
+                    if _retryable(exc):
+                        result = "retry"
+                    elif result != "retry":
+                        result = "withdrawn, manual cleanup required"
+            if version["status"] == "pending" and result == "withdrawn":
+                # A previous attempt may have moved the files but failed to sync.
+                _sync(self.exports)
+                version["status"] = "void"
+                self._commit(state)
+            return result
+
+
+def _retryable(exc):
+    # Missing or unsafe paths and rejected data invalidate an issuance.
+    # Other OS errors provide no evidence about the approved content.
+    return (isinstance(exc, OSError) and exc.errno != errno.ELOOP
+            and not isinstance(exc, (sessions.InvalidSessionData, FileNotFoundError,
+                                     PermissionError, NotADirectoryError, IsADirectoryError)))
+
+
+def _present(path):
+    """Only ENOENT on this exact path establishes absence, including during recovery."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def render(source, review_id, review):
@@ -521,14 +547,15 @@ def _stage_ids(path, *, partial=False):
 
 
 def _remove_stage(path, expected):
-    if os.path.lexists(path):
+    if _present(path):
         # A partial set is possible during both initialization and interrupted cleanup.
         ids = _stage_ids(path, partial=True)
         require(ids.items() <= expected.items(), "replaced stage, manual cleanup required")
         for filename in ids.keys() - {"directory"}:
             (path / filename).unlink()
         path.rmdir()
-        _sync(path.parent)
+    # Retry the sync even if a previous attempt already removed the directory.
+    _sync(path.parent)
 
 
 def _fingerprint(path, expected=None):

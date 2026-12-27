@@ -64,7 +64,8 @@ def main():
     elif args.action == "audit":
         report = lab.audit()
         print(json.dumps(report, sort_keys=True))
-        if "retry" in report.values():
+        if any(result == "retry" or result.endswith("manual cleanup required")
+               for result in report.values()):
             sys.exit(1)
 
 

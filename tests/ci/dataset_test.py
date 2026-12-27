@@ -30,6 +30,17 @@ def generated_lab(case):
     return lab
 
 
+def fail_on_path(operation, target, error):
+    original = getattr(os, operation)
+
+    def fail(path, *args, **kwargs):
+        if path == target:
+            raise OSError(error, "injected recovery failure")
+        return original(path, *args, **kwargs)
+
+    return patch.object(os, operation, fail)
+
+
 class DatasetTests(unittest.TestCase):
     def setUp(self):
         self.lab = generated_lab(self)
@@ -501,6 +512,84 @@ class ProcessTests(unittest.TestCase):
                 self.assertTrue(all(state["revoked"][key] for key in origins))
                 self.assertTrue(state["reviews"][self.rid]["withdrawn"])
 
+    def interrupted_stage(self):
+        def crash():
+            with patch.object(self.lab, "_publish", lambda *args: os._exit(44)):
+                self.lab.build(self.rid, "interrupted")
+
+        other = self.lab.review("demo", "train", lambda pair: True)
+        self.lab.build(other, "other")
+        self.finished(self.start(crash), 44)
+        self.lab.withdraw(review_id=other)
+        with self.lab.registry() as state:
+            leaf, = state["stages"]
+        return self.lab.exports / leaf
+
+    def check_stage_recovery(self, stage, expected):
+        self.assertEqual(self.lab.audit(), {"interrupted": expected, "other": "withdrawn"})
+        self.assertFalse((self.lab.exports / "other").exists())
+        self.assertTrue((stage / "messages.jsonl").read_bytes())
+        with self.lab.registry() as state:
+            self.assertIn(stage.name, state["stages"])
+
+    def test_stage_stat_failure_keeps_tracking(self):
+        stage = self.interrupted_stage()
+        with fail_on_path("lstat", stage, errno.EIO):
+            self.check_stage_recovery(stage, "retry")
+        self.assertIn("reconciled", data.Lab(self.lab.home).audit()["interrupted"])
+        self.assertFalse(stage.exists())
+
+    def test_stage_list_failure_does_not_block_withdrawal(self):
+        stage = self.interrupted_stage()
+        with fail_on_path("listdir", stage, errno.EMFILE):
+            self.check_stage_recovery(stage, "retry")
+        self.assertIn("reconciled", self.lab.audit()["interrupted"])
+        self.assertFalse(stage.exists())
+
+    def test_partial_stage_removal_retries_only_remaining_file(self):
+        stage = self.interrupted_stage()
+        unlink = os.unlink
+        removed = []
+
+        def fail_second(path, *args, **kwargs):
+            if isinstance(path, Path) and path.parent == stage:
+                if removed:
+                    raise OSError(errno.EIO, "second unlink failed")
+                removed.append(path)
+            return unlink(path, *args, **kwargs)
+
+        with patch.object(os, "unlink", fail_second):
+            self.assertEqual(self.lab.audit(), {"interrupted": "retry", "other": "withdrawn"})
+        self.assertFalse((self.lab.exports / "other").exists())
+        self.assertEqual(len(list(stage.iterdir())), 1)
+        self.assertFalse(removed[0].exists())
+        self.assertIn("reconciled", data.Lab(self.lab.home).audit()["interrupted"])
+        self.assertFalse(stage.exists())
+
+    def test_foreign_stage_file_requires_manual_cleanup(self):
+        stage = self.interrupted_stage()
+        sentinel = stage / "foreign"
+        sentinel.write_text("unrelated")
+        self.check_stage_recovery(stage, "manual cleanup required")
+        self.assertEqual(sentinel.read_text(), "unrelated")
+        saved = self.lab.exports / "saved"
+        sentinel.rename(saved)
+        self.assertIn("reconciled", self.lab.audit()["interrupted"])
+        self.assertFalse(stage.exists())
+        self.assertEqual(saved.read_text(), "unrelated")
+
+    def test_withdrawn_quarantine_stat_error_is_retryable(self):
+        for out in ("first", "other"):
+            self.lab.build(self.rid, out)
+        self.lab.withdraw(review_id=self.rid)
+        first = self.lab.exports / "first"
+        with fail_on_path("lstat", first, errno.EIO):
+            self.assertEqual(self.lab.audit(), {"first": "retry", "other": "withdrawn"})
+        self.assertTrue(first.is_dir())
+        self.assertFalse((self.lab.exports / "other").exists())
+        self.assertEqual(self.lab.audit()["first"], "withdrawn")
+        self.assertFalse(first.exists())
+
     def test_descriptor_exhaustion_during_stage_creation(self):
         import resource
 
@@ -566,6 +655,12 @@ class ProcessTests(unittest.TestCase):
                 self.assertEqual((lab.exports / out).exists(), after)
                 with lab.registry() as state:
                     self.assertEqual(state["versions"][out]["status"], "pending")
+                    path = lab.exports / (out if after else state["versions"][out]["stage"])
+                with fail_on_path("lstat", path, errno.EIO):
+                    self.assertEqual(lab.audit()[out], "retry")
+                with lab.registry() as state:
+                    self.assertEqual(state["versions"][out]["status"], "pending")
+                self.assertTrue((path / "messages.jsonl").read_bytes())
                 with self.assertRaises(DENIED):
                     lab.verify(out)
                 with self.assertRaisesRegex(data.Denied, "audit"):
